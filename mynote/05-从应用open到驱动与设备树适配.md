@@ -22,6 +22,159 @@ DMA 写入图像缓冲 → 中断/完成处理 → DQBUF → 应用使用数据 
 
 当前第一路已用原厂内核短时采帧成功。本篇解释原理并规划“如果新板尚未适配”的流程，不实际修改设备树、刷机或执行新测试。单项属性详解见 [04 IMX415 学习](04-IMX415适配与出图学习.md)。
 
+## 阅读地图：先沿图找阶段，再点源码
+
+下面四张图是总体地图。图中 B/P/O/S/F/D 编号对应后面的可点击源码表，先找阶段，再点相应函数；无需一次读完全部文件。文件链接指向当前工作区绝对路径和已核对行号。源码基线为 `a04e4b3c96aaead0a6049d5d76416bc8ca3d93d1`；修改源码后行号可能变化，可用函数名重新搜索。普通 Markdown 阅读器是否支持点击后跳到指定行，取决于编辑器集成。
+
+### 图 A：开发、启动、运行是三个阶段
+
+```mermaid
+flowchart TD
+    A[硬件原理图与模组手册] --> B[板级 DTS/DTSI 和 sensor 驱动]
+    B --> C[交叉编译：内核、DTB、必要模块]
+    C --> D[按启动方案打包与部署，先确认权限和恢复]
+    D --> E[上电：BootROM / loader / U-Boot 等启动链]
+    E --> F[启动 Linux，传递 DTB]
+    F --> G[图 B：解析硬件描述、匹配驱动并 probe]
+    G --> H[图 C：应用打开视频节点并启动采集]
+    H --> I[图 D：硬件帧完成，应用取得缓冲]
+```
+
+BootROM/loader/固件的具体组织、DTB 选择和启动参数要以当前启动配置核对；此图不声称已经反汇编或验证全部启动阶段。
+
+### 图 B：上电后怎样发现并初始化摄像头
+
+```mermaid
+flowchart TD
+    B1[B1/B2：start_kernel / setup_arch 读取并展开 DTB] --> B3[B3/B4：创建 SoC 设备并匹配控制器驱动]
+    B3 --> B5[B5/B6：I2C 控制器 probe，注册 adapter]
+    B5 --> B7[B7/B8：枚举 sensor 子节点，按 reg 创建 client]
+    B9[B9/B11：注册 IMX415 驱动及匹配表] --> B10[B10：按 compatible 匹配 client 与 driver]
+    B7 --> B10
+    B10 --> B12[B12/B13：设备核心处理 pinctrl 等准备]
+    B12 --> B14[B14/P1：I2C 核心调用 imx415_probe]
+    B14 --> P2[P2：解析属性、时钟、GPIO、pinctrl 和电源]
+    P2 --> P3[P3：执行上电动作与等待时序]
+    P3 --> P4[P4/P5：通过 I2C 读取芯片 ID]
+    P4 --> Q{读取成功且 ID 匹配？}
+    Q -->|否| R[返回错误，清理资源，保留日志]
+    Q -->|是| P6[P6：注册 V4L2 sensor subdev]
+    P6 --> P7[P7：接收侧异步匹配媒体组件]
+    P8[P8：ISP 注册视频输出节点] --> T[节点和链路分别验证]
+    P7 --> T
+```
+
+**“发现”包含两层**：设备树让内核知道“预期在这里有一颗设备”；实际 I2C 读取并校验 ID 才验证该地址上的硬件是否符合驱动预期。它不是启动时自动扫描所有地址猜出摄像头型号。其他候选 sensor、第二个接口未连接和 probe 顺序另看板级策略。
+
+图中不是全系统严格时序图：GPIO/CRU/pinctrl 等提供者各自初始化，可能触发资源依赖；ISP 注册 video_device 与 sensor 异步绑定不保证固定先后。节点创建或 open 成功都不能代替出帧验证。
+
+### 图 C：应用 open 后，怎样请求第一帧
+
+```mermaid
+sequenceDiagram
+    participant U as 应用 / 媒体库
+    participant K as 系统调用 / VFS
+    participant V as 字符设备 / V4L2
+    participant I as RKISP / VB2
+    participant P as CSI/CIF 等媒体管线
+    participant S as IMX415 驱动
+    U->>K: open，C 库可能转成 openat（O1/O2）
+    K->>V: 按路径与设备号找到已注册字符设备（O3/O4）
+    V->>I: v4l2_open 转发 rkisp_fh_open（O5/O6）
+    I->>I: 文件上下文和管线电源引用（O7）
+    I-->>U: 返回打开结果，成功得到 fd
+    U->>I: ioctl 查询/配置、REQBUFS，mmap，QBUF
+    U->>I: ioctl STREAMON（S1/S2/S3）
+    I->>P: start_streaming / pipe.set_stream（S4/S5）
+    P->>S: 经实际 subdev 链调用 s_stream（S6）
+    S->>S: runtime PM、写模式/控制寄存器（S7/S8）
+    S-->>P: sensor 启动后在 CSI-2 链路发送像素
+```
+
+图中的箭头表示控制关系，**不是每个箭头都代表 syscall**。系统调用发生在用户态进入内核的边界；进入内核后，V4L2、VB2、RKISP 与 sensor 之间主要是内核函数/回调调用。实际管线可能经中间子设备或其他分支，不能据示意图宣称 RKISP 永远直接调用 sensor。
+
+### 图 D：已经曝光的像素怎样回到应用
+
+```mermaid
+flowchart TD
+    U[应用 QBUF：空缓冲交给采集队列] --> H[驱动配置下一帧 DMA 目标]
+    S[Sensor 输出 RAW 像素] --> C[CSI/DPHY/CIF 接收]
+    C --> I[ISP 处理并输出目标格式]
+    I --> H
+    H --> M[硬件 DMA 写入采集缓冲]
+    M --> IRQ[F1/F2：中断或后续完成处理]
+    IRQ --> DONE[F3/F4/F5：更新序号/时间戳/有效长度，提交完成缓冲]
+    DONE --> W[VB2 完成队列，唤醒等待者]
+    W --> DQ[F6/F7：poll 或 DQBUF 获知可用缓冲]
+    DQ --> READ[应用在 mmap 内存中访问数据]
+    READ --> Q{仍继续采集？}
+    Q -->|是| U
+    Q -->|否| OFF[STREAMOFF、munmap、close，F8 释放引用]
+```
+
+不同模式可能采用提前完成、tasklet、workqueue 或其他处理分支。图 D 按普通 VB2 mmap 采集帮助理解，具体路径以模式和版本核对。共享 DMA、内存可见性与缓存同步也由相关框架/驱动管理，不能把 mmap 宣传成全链路必然零拷贝。
+
+### 可以直接点开的源码表
+
+B=启动/匹配，P=probe，O=open，S=推流，F=帧完成，D=资源与引脚。每个链接跳到一个起始行，不要求现在全文通读。
+
+| 编号 | 代码入口（可点击） | 内核相对路径 |
+| --- | --- | --- |
+| B1 | [内核启动](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/init/main.c:939) | `init/main.c` |
+| B2 | [ARM64 读取 DTB/展开设备树](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/arch/arm64/kernel/setup.c:290) | `arch/arm64/kernel/setup.c` |
+| B3 | [OF 创建设备入口](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/of/platform.c:517) | `drivers/of/platform.c` |
+| B4 | [平台总线匹配](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/base/platform.c:1331) | `drivers/base/platform.c` |
+| B5 | [I2C 控制器 probe](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/i2c/busses/i2c-rk3x.c:1923) | `drivers/i2c/busses/i2c-rk3x.c` |
+| B6 | [I2C adapter 注册](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/i2c/busses/i2c-rk3x.c:2095) | `drivers/i2c/busses/i2c-rk3x.c` |
+| B7 | [枚举 I2C 子节点](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/i2c/i2c-core-of.c:85) | `drivers/i2c/i2c-core-of.c` |
+| B8 | [读 I2C reg 和 of_node](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/i2c/i2c-core-of.c:22) | `drivers/i2c/i2c-core-of.c` |
+| B9 | [注册 sensor 驱动](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/i2c/imx415.c:3389) | `drivers/media/i2c/imx415.c` |
+| B10 | [I2C 设备与驱动匹配](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/i2c/i2c-core-base.c:139) | `drivers/i2c/i2c-core-base.c` |
+| B11 | [IMX415 OF 匹配表](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/i2c/imx415.c:3366) | `drivers/media/i2c/imx415.c` |
+| B12 | [设备核心准备 pinctrl](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/base/dd.c:616) | `drivers/base/dd.c` |
+| B13 | [默认 pinctrl 状态处理](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/base/pinctrl.c:21) | `drivers/base/pinctrl.c` |
+| B14 | [I2C probe 分派](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/i2c/i2c-core-base.c:489) | `drivers/i2c/i2c-core-base.c` |
+| P1 | [IMX415 probe](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/i2c/imx415.c:3163) | `drivers/media/i2c/imx415.c` |
+| P2 | [获取时钟和 GPIO](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/i2c/imx415.c:3238) | `drivers/media/i2c/imx415.c` |
+| P3 | [上电函数](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/i2c/imx415.c:1472) | `drivers/media/i2c/imx415.c` |
+| P4 | [读取并校验 ID](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/i2c/imx415.c:3127) | `drivers/media/i2c/imx415.c` |
+| P5 | [I2C 读寄存器](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/i2c/imx415.c:1408) | `drivers/media/i2c/imx415.c` |
+| P6 | [注册 sensor 子设备](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/i2c/imx415.c:3319) | `drivers/media/i2c/imx415.c` |
+| P7 | [CIF 异步图解析](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/platform/rockchip/cif/dev.c:2258) | `drivers/media/platform/rockchip/cif/dev.c` |
+| P8 | [ISP 视频节点注册](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/platform/rockchip/isp/capture.c:1888) | `drivers/media/platform/rockchip/isp/capture.c` |
+| O1 | [ARM64 SVC 分派](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/arch/arm64/kernel/syscall.c:201) | `arch/arm64/kernel/syscall.c` |
+| O2 | [内核 open 实现](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/fs/open.c:1302) | `fs/open.c` |
+| O3 | [VFS 路径打开](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/fs/namei.c:3802) | `fs/namei.c` |
+| O4 | [字符设备 open](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/fs/char_dev.c:373) | `fs/char_dev.c` |
+| O5 | [V4L2 open](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/v4l2-core/v4l2-dev.c:409) | `drivers/media/v4l2-core/v4l2-dev.c` |
+| O6 | [RKISP open](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/platform/rockchip/isp/capture.c:1004) | `drivers/media/platform/rockchip/isp/capture.c` |
+| O7 | [管线电源引用](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/v4l2-core/v4l2-mc.c:543) | `drivers/media/v4l2-core/v4l2-mc.c` |
+| S1 | [V4L2 ioctl 通用入口](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/v4l2-core/v4l2-ioctl.c:3433) | `drivers/media/v4l2-core/v4l2-ioctl.c` |
+| S2 | [VB2 STREAMON 入口](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/common/videobuf2/videobuf2-v4l2.c:1078) | `drivers/media/common/videobuf2/videobuf2-v4l2.c` |
+| S3 | [VB2 核心 STREAMON](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/common/videobuf2/videobuf2-core.c:2115) | `drivers/media/common/videobuf2/videobuf2-core.c` |
+| S4 | [V35 采集回调](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/platform/rockchip/isp/capture_v35.c:1596) | `drivers/media/platform/rockchip/isp/capture_v35.c` |
+| S5 | [RKISP 管线推流](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/platform/rockchip/isp/dev.c:385) | `drivers/media/platform/rockchip/isp/dev.c` |
+| S6 | [sensor 推流入口](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/i2c/imx415.c:2530) | `drivers/media/i2c/imx415.c` |
+| S7 | [写模式与启动输出](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/i2c/imx415.c:2487) | `drivers/media/i2c/imx415.c` |
+| S8 | [I2C 写寄存器](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/i2c/imx415.c:1358) | `drivers/media/i2c/imx415.c` |
+| F1 | [V35 MI 中断处理](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/platform/rockchip/isp/capture_v35.c:1851) | `drivers/media/platform/rockchip/isp/capture_v35.c` |
+| F2 | [V35 帧结束处理](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/platform/rockchip/isp/capture_v35.c:1046) | `drivers/media/platform/rockchip/isp/capture_v35.c` |
+| F3 | [ISP 提交完成缓冲](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/platform/rockchip/isp/capture.c:1815) | `drivers/media/platform/rockchip/isp/capture.c` |
+| F4 | [完成 tasklet](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/platform/rockchip/isp/capture.c:1785) | `drivers/media/platform/rockchip/isp/capture.c` |
+| F5 | [VB2 完成与唤醒](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/common/videobuf2/videobuf2-core.c:1062) | `drivers/media/common/videobuf2/videobuf2-core.c` |
+| F6 | [应用 DQBUF 分派](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/common/videobuf2/videobuf2-v4l2.c:1068) | `drivers/media/common/videobuf2/videobuf2-v4l2.c` |
+| F7 | [取完成队列缓冲](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/common/videobuf2/videobuf2-core.c:1954) | `drivers/media/common/videobuf2/videobuf2-core.c` |
+| F8 | [RKISP close 清理](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/platform/rockchip/isp/capture.c:1026) | `drivers/media/platform/rockchip/isp/capture.c` |
+| D1 | [板级 sensor 节点](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/arch/arm64/boot/dts/rockchip/rv1126b-alientek.dtsi:493) | `arch/arm64/boot/dts/rockchip/rv1126b-alientek.dtsi` |
+| D2 | [SoC I2C3 资源](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/arch/arm64/boot/dts/rockchip/rv1126b.dtsi:2539) | `arch/arm64/boot/dts/rockchip/rv1126b.dtsi` |
+| D3 | [I2C3 SCL/SDA 复用](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/arch/arm64/boot/dts/rockchip/rv1126b-pinctrl.dtsi:653) | `arch/arm64/boot/dts/rockchip/rv1126b-pinctrl.dtsi` |
+| D4 | [摄像头时钟引脚](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/arch/arm64/boot/dts/rockchip/rv1126b-pinctrl.dtsi:25) | `arch/arm64/boot/dts/rockchip/rv1126b-pinctrl.dtsi` |
+| D5 | [GPIO4 提供者](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/arch/arm64/boot/dts/rockchip/rv1126b.dtsi:3982) | `arch/arm64/boot/dts/rockchip/rv1126b.dtsi` |
+| D6 | [按名称解析 clocks](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/clk/clk.c:419) | `drivers/clk/clk.c` |
+| D7 | [GPIO 属性解析](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/gpio/gpiolib-of.c:504) | `drivers/gpio/gpiolib-of.c` |
+| D8 | [逻辑 GPIO 极性转换](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/gpio/gpiolib.c:2416) | `drivers/gpio/gpiolib.c` |
+| D9 | [pinctrl 状态解析](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/pinctrl/devicetree.c:200) | `drivers/pinctrl/devicetree.c` |
+
 ## 1. 先用命令把当前对象对上（WSL）
 
 在你普通 adb 已可用的终端执行，只读查询：
@@ -42,6 +195,8 @@ adb shell 'media-ctl -d /dev/media3 -p'
 这些命令供用户复现；本篇没有重新执行板端查询，已有识别与拓扑证据在 02 的现场记录中。若 adb 不通，先处理连接，不继续以空输出推断摄像头故障。
 
 ## 2. 应用调用 open 后，怎样进入内核
+
+源码阅读顺序：[ARM64 SVC 分派](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/arch/arm64/kernel/syscall.c:201) → [内核 open 实现](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/fs/open.c:1302) → [VFS 路径打开](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/fs/namei.c:3802) → [字符设备 open](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/fs/char_dev.c:373)。先看各层输入输出，再读内部细节。
 
 应用代码常见写法是：
 
@@ -87,6 +242,8 @@ openat 对应内核入口
 
 ## 3. V4L2 怎样转交给 RKISP，而非直接调用 IMX415 open
 
+源码阅读顺序：[ISP 视频节点注册](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/platform/rockchip/isp/capture.c:1888)注册回调 → [V4L2 open](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/v4l2-core/v4l2-dev.c:409)按回调转发 → [RKISP open](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/platform/rockchip/isp/capture.c:1004)处理打开 → [管线电源引用](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/v4l2-core/v4l2-mc.c:543)管理管线电源引用。
+
 本次 `/dev/video23` 是 ISP 主输出节点，主要路径：
 
 ```text
@@ -124,6 +281,8 @@ IMX415 是另一个 V4L2 subdev，主要负责 sensor 控制；ISP 主输出是�
 
 ## 4. 真正开始采集：ioctl、VB2、管线与 sensor
 
+源码阅读顺序：[V4L2 ioctl 通用入口](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/v4l2-core/v4l2-ioctl.c:3433) → [VB2 STREAMON 入口](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/common/videobuf2/videobuf2-v4l2.c:1078) → [VB2 核心 STREAMON](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/common/videobuf2/videobuf2-core.c:2115) → [V35 采集回调](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/platform/rockchip/isp/capture_v35.c:1596)（版本示例）→ [RKISP 管线推流](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/platform/rockchip/isp/dev.c:385) → [sensor 推流入口](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/i2c/imx415.c:2530) → [写模式与启动输出](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/i2c/imx415.c:2487)。
+
 用户态 mmap 采集的典型顺序如下；实际应用可能由 RK 媒体库封装，但底层采用什么路径应结合实现核对：
 
 | 操作 | 目的 |
@@ -159,9 +318,35 @@ IMX415 是另一个 V4L2 subdev，主要负责 sensor 控制；ISP 主输出是�
 
 帧结束后驱动把缓冲标记完成并唤醒等待者，DQBUF 取得缓冲描述与时间戳；mmap 方式下应用通过已映射内存访问数据。中断、完成和锁的更细实现留待后续单独跟读，不在此伪造完整逐函数栈。
 
+### 4.1 帧完成源码：为何 DQBUF 有数据可取
+
+读图 D 后依次点源码表 F1—F7。以 V35 普通完成分支为例：
+
+1. `rkisp_mi_v35_isr()` 根据中断状态处理相应 stream，调用 `mi_frame_end()`；其他硬件版本有不同实现。
+2. 帧结束处理中选择当前缓冲、填写 payload/sequence/timestamp，按模式走普通或 AI ISP/虚拟通道等分支。
+3. 普通 VB2 分支会调用 `rkisp_stream_buf_done()`，把缓冲挂到完成列表并调度 tasklet；`rkisp_buf_done_task()` 再调用 `vb2_buffer_done()`。
+4. `vb2_buffer_done()` 更新状态、处理内存完成操作，将 DONE/ERROR 缓冲加入完成队列，并 `wake_up(&q->done_wq)`。ERROR 缓冲不应当作正常图像。
+5. `vb2_ioctl_dqbuf()` 调用 VB2 出队逻辑，把索引/有效长度/序号等交给应用。阻塞模式会等待完成条件；O_NONBLOCK 模式下暂时没有帧时可返回 EAGAIN，不能直接判定 sensor 故障。
+
+这些是静态核对的具体分支；本次没有用 ftrace 验证帧是否恰好走了这套版本回调或每个中断。此前记录到连续 seq 和时间戳，证明用户态有完成帧可取，不能单独证明所有内部分支。
+
+### 4.2 3A、ISP 输出与应用展示也在链路中
+
+内核负责设备和缓冲机制，ISP 硬件执行处理；现有 RKAIQ 用户态 3A 服务则可通过统计/参数接口参与算法和控制更新。本次采帧保留了该服务，因此结论是“默认固件及现有用户态服务下可以出图”，不能简化成“只有 sensor 驱动就输出正确彩色照片”。
+
+应用拿到 NV12 后还要知道分辨率、stride、颜色范围等，才能正确显示或转码。后续 JPEG、H.264/H.265 和文件封装属于其他处理阶段，既不由 open 完成，也不是把 NV12 扩展名改成 jpg。
+
+### 4.3 停止和错误同样是链路的一部分
+
+正常结束时 STREAMOFF 让队列和管线停止；sensor 的 s_stream(0) 写停止寄存器并释放运行期电源引用。具体是否立即断电取决于其他引用和 PM 策略。随后应用解除映射、close；RKISP release 中处理 VB2 文件资源并释放管线电源引用。不要关闭共享 3A 服务来代替自己的采集资源清理。
+
+若应用异常退出，内核会关闭相关文件并执行 release，但这不是忽略正确错误处理的理由。后续应以反复启停、失败退出和资源对照验证清理，不在本篇未测试时声称“绝无泄漏”。
+
 ## 5. 设备树、probe 与引脚为什么在此之前就能对应
 
 ### 5.1 控制器和 sensor 各有自己的驱动与 probe
+
+先对照 [I2C 控制器 probe](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/i2c/busses/i2c-rk3x.c:1923)和 [IMX415 probe](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/i2c/imx415.c:3163)：它们操作的设备对象和硬件不同。然后看 [枚举 I2C 子节点](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/i2c/i2c-core-of.c:85)、[I2C 设备与驱动匹配](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/i2c/i2c-core-base.c:139)、[I2C probe 分派](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/i2c/i2c-core-base.c:489)如何把二者衔接。
 
 | 对象 | 描述/匹配 | probe 的责任 |
 | --- | --- | --- |
@@ -183,6 +368,43 @@ sensor 驱动通过 i2c_add_driver 注册
 
 谁先注册不保证固定，资源提供者未就绪也可能延迟 probe。probe 是驱动接手设备时的初始化回调，不是应用每次 open 都调用一次。解绑、重新注册等情况下可能再次 probe，但不是本次教学默认操作。
 
+### 5.1 补充：按 probe 函数的实际顺序读
+
+点击源码表 P1 进入 `imx415_probe()`，按下面十步阅读，每一步问“输入在哪里、存到哪里、失败怎么办”：
+
+| 步骤 | 读取/执行什么 | 建立的联系与失败线索 |
+| --- | --- | --- |
+| 1 | `devm_kzalloc()` 分配 `struct imx415` | 保存这颗 sensor 的资源、当前模式和状态；分配失败返回 ENOMEM |
+| 2 | `of_property_read_u32/string()` 读取四项模组信息 | 属性保存到 module_index/facing/name/lens；缺失时报模组信息错误 |
+| 3 | 读可选 HDR 设置、取得 endpoint 并解析 | 保存 bus_cfg，据 lane 数选择模式表；不是靠 compatible 自动选所有模式 |
+| 4 | `devm_clk_get`、`devm_gpiod_get`、pinctrl 查找 | 由节点引用找到已注册提供者；先得到句柄，不等于已启用全部硬件 |
+| 5 | `imx415_configure_regulators()` | 取得 dvdd/dovdd/avdd 的电源资源，结合实际板级供电解释 dummy regulator 日志 |
+| 6 | `v4l2_i2c_subdev_init()`、controls 初始化 | 把 I2C client、subdev、sensor 操作表和控制处理关联起来 |
+| 7 | `__imx415_power_on()` | 应用本驱动的 pinctrl/GPIO/时钟/电源和延时顺序，不能用属性名代替时序分析 |
+| 8 | `imx415_check_sensor_id()` | 使用 client 的 adapter/address 发起 I2C 读；本次已实测读到 0xe0 |
+| 9 | 建立 media entity/pad、命名、注册 subdev | 异步媒体匹配能找到 sensor；这不代表视频输出已经开始 |
+| 10 | 配置 runtime PM，返回成功 | 后续管线电源引用、开始/停止推流可复用电源回调；具体状态变化还受引用与模式影响 |
+
+这是正常路径导读。当前源码 `imx415_check_sensor_id()` 中还有 thunderboot 跳过 ID 检查的分支；不能对所有启动模式声称一定执行了硬件 ID 读取。本次默认固件存在 Detected imx415 日志，才有实际读取成功的证据。
+
+失败时顺着 `goto err_power_off / err_free_handler / err_destroy_mutex` 等标签读清理。并非所有错误都致命：例如本实现 GPIO 获取失败会打印警告，而时钟获取失败会返回错误。把每项 API 的返回值与使用前检查连起来看，不能凭 devm 自动管理就推断上电和回退一定正确，也不据静态阅读宣称已测完所有错误分支。
+
+### 把内核里的几个对象认清
+
+| 对象 | 可以理解为 | 与本项目的关系 |
+| --- | --- | --- |
+| `device_node` | 一份硬件描述节点 | 来自展开后的设备树，供属性查询 |
+| `i2c_adapter` | 一条能发 I2C 事务的控制器/总线接口 | 控制器驱动注册，持有控制器传输方法 |
+| `i2c_client` | 某条 I2C 总线某个地址的设备对象 | 当前 3-001a，关联 adapter、地址和 sensor 的 device/of_node |
+| `i2c_driver` | 能控制某类器件的代码与回调表 | 匹配后提供 imx415_probe、remove 等入口 |
+| `struct imx415` | 这颗 sensor 的驱动私有状态 | 保存 clk/GPIO、cur_mode、controls 和内嵌 subdev |
+| `v4l2_subdev` | 媒体链中的一个硬件功能组件 | sensor、ISP 等通过各自操作表参与管线 |
+| `video_device` | 应用可以打开的一个视频接口 | ISP 输出、统计等节点用途不同，使用前应查询 |
+| `struct file` / fd | 一次打开的内核上下文 / 用户态句柄 | open 同一设备可有多个 file；底层硬件和某些队列资源仍可能共享 |
+| `vb2_queue` / buffer | 采集队列及其内存/状态 | 驱动填充图像、应用取帧的交接点，不是 I2C 设备对象 |
+
+例如“这个 fd 对应哪个 sensor”不是简单做数字映射，而是沿 file → video_device/driver data → ISP stream/pipeline → 媒体子设备关系找到 sensor。`/dev/video23` 不等于 `imx415_23`，3-001a 的 3 也不等于 video3。
+
 ### 5.2 驱动从哪里取回这个节点
 
 client 的 device 保存 of_node。IMX415 probe 中：
@@ -202,6 +424,8 @@ struct device_node *node = dev->of_node;
 | remote-endpoint | 解析对端 phandle，媒体异步匹配关联子设备 | 描述图像连接，不是直接给数据线写电平 |
 
 ### 5.3 从源码引脚名到硬件针脚，中间还差原理图
+
+配置入口：[板级 sensor 节点](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/arch/arm64/boot/dts/rockchip/rv1126b-alientek.dtsi:493)、[SoC I2C3 资源](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/arch/arm64/boot/dts/rockchip/rv1126b.dtsi:2539)、[I2C3 SCL/SDA 复用](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/arch/arm64/boot/dts/rockchip/rv1126b-pinctrl.dtsi:653)、[摄像头时钟引脚](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/arch/arm64/boot/dts/rockchip/rv1126b-pinctrl.dtsi:25)、[GPIO4 提供者](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/arch/arm64/boot/dts/rockchip/rv1126b.dtsi:3982)。解析入口：[按名称解析 clocks](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/clk/clk.c:419)、[GPIO 属性解析](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/gpio/gpiolib-of.c:504)、[逻辑 GPIO 极性转换](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/gpio/gpiolib.c:2416)、[pinctrl 状态解析](/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/pinctrl/devicetree.c:200)。
 
 本板 SDK 配置的对应关系：
 
