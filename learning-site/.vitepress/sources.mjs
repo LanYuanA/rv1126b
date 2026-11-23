@@ -5,6 +5,14 @@ const sensor = kernel + 'drivers/media/i2c/imx415.c'
 const i2cCore = kernel + 'drivers/i2c/i2c-core-base.c'
 const i2cController = kernel + 'drivers/i2c/busses/i2c-rk3x.c'
 export const sources = {
+  'arm64-svc': [kernel + 'arch/arm64/kernel/entry-common.c', 649],
+  'arm64-dispatch': [kernel + 'arch/arm64/kernel/syscall.c', 201],
+  'vfs-path-open': [kernel + 'fs/namei.c', 3763],
+  'register-chr-wrapper': [kernel + 'include/linux/fs.h', 2913],
+  'mem-chr-init': [kernel + 'drivers/char/mem.c', 758],
+  'mem-minor': [kernel + 'drivers/char/mem.c', 722],
+  'iio-cdev': [kernel + 'drivers/iio/industrialio-core.c', 1994],
+  'cdev-publish': [kernel + 'fs/char_dev.c', 537],
   'board-i2c-pins': [kernel + 'arch/arm64/boot/dts/rockchip/rv1126b-pinctrl.dtsi', 653],
   'board-xclk-pin': [kernel + 'arch/arm64/boot/dts/rockchip/rv1126b-pinctrl.dtsi', 25],
   'board-open-check': [kernel + 'fs/namei.c', 3218],

@@ -13,8 +13,8 @@ const sections = [
     ['1.7　从上电读到 PID 1', 'board#boot'],
   ]],
   ['卷2　从应用接口到第一个字符驱动', [
-    ['fd、系统调用与 VFS', 'first-lesson'],
-    ['编写、注册与构建字符驱动', 'char-driver'],
+    ['2.1–2.3　应用 I/O、系统调用与 VFS', 'first-lesson'],
+    ['2.4–2.10　字符驱动的注册与寿命', 'char-driver'],
   ]],
   ['卷3　Linux 内核核心子系统', [
     ['GIC、中断与并发锁', 'interrupts'],

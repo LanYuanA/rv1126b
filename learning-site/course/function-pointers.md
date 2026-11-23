@@ -224,7 +224,7 @@ if (file->f_op->open)
 
 <Sdk id="misc-open" />
 
-4. **在表里读出调用目标和返回约定。** 打开 `rvnote.c`，`note_dev.fops` 指向 `note_ops`，其中 `.open = note_open`。所以刚才的 `file->f_op->open(inode, file)` 实际执行 `note_open(inode, file)`。`struct file_operations` 里 `open` 的返回类型是 `int`，驱动成功时返回 0，失败时返回负的错误码。应用得到的 fd 来自上层打开流程，只有成功打开的 `file` 才会安装到预留的 fd 槽位。**驱动回调返回 0** 和 **应用收到一个 fd** 属于两次不同的返回。[便笺字符驱动完整实现](char-driver.md#_4-1-驱动至少有哪几块)
+4. **在表里读出调用目标和返回约定。** 打开 `rvnote.c`，`note_dev.fops` 指向 `note_ops`，其中 `.open = note_open`。所以刚才的 `file->f_op->open(inode, file)` 实际执行 `note_open(inode, file)`。`struct file_operations` 里 `open` 的返回类型是 `int`，驱动成功时返回 0，失败时返回负的错误码。应用得到的 fd 来自上层打开流程，只有成功打开的 `file` 才会安装到预留的 fd 槽位。**驱动回调返回 0** 和 **应用收到一个 fd** 属于两次不同的返回。[便笺字符驱动完整实现](char-driver.md#misc)
 
 <Sdk id="file-ops" />
 

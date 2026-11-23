@@ -14,8 +14,9 @@
 
 ### 卷2　从应用接口到第一个字符驱动
 
-- [fd、系统调用与 VFS](first-lesson.md)
-- [编写、注册与构建字符驱动](char-driver.md)
+- [2.1 I/O 与 errno](first-lesson.md#io) · [2.2 ARM64 系统调用](first-lesson.md#svc) · [2.3 VFS 与一次打开](first-lesson.md#vfs)
+- [2.4 Kbuild](char-driver.md#kbuild) · [2.5 设备号与 fops](char-driver.md#fops) · [2.6 传统注册](char-driver.md#legacy) · [2.7 显式 cdev](char-driver.md#explicit)
+- [2.8 misc 与会话](char-driver.md#misc) · [2.9 接口约定](char-driver.md#abi) · [2.10 错误回退与卸载](char-driver.md#lifetime)
 
 ### 卷3　Linux 内核核心子系统
 
