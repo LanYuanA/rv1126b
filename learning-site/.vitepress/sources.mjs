@@ -5,6 +5,14 @@ const sensor = kernel + 'drivers/media/i2c/imx415.c'
 const i2cCore = kernel + 'drivers/i2c/i2c-core-base.c'
 const i2cController = kernel + 'drivers/i2c/busses/i2c-rk3x.c'
 export const sources = {
+  'storage-unlink': [kernel + 'fs/namei.c', 4299],
+  'ext4-remove-name': [kernel + 'fs/ext4/namei.c', 3278],
+  'ext4-buffered-write': [kernel + 'fs/ext4/file.c', 270],
+  'storage-vfs-sync': [kernel + 'fs/sync.c', 180],
+  'ext4-file-sync': [kernel + 'fs/ext4/fsync.c', 129],
+  'block-bio-submit': [kernel + 'block/blk-core.c', 824],
+  'block-request-start': [kernel + 'block/blk-mq.c', 1247],
+  'block-request-end': [kernel + 'block/blk-mq.c', 1048],
   'arm64-page-fault': [kernel + 'arch/arm64/mm/fault.c', 486],
   'buddy-smallest': [kernel + 'mm/page_alloc.c', 2604],
   'cma-allocate': [kernel + 'mm/cma.c', 441],
