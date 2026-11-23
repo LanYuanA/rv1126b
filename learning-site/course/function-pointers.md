@@ -2,7 +2,7 @@
 
 打开 RV1126B 的摄像头驱动，搜 `imx415_s_stream(`，很容易找到函数定义，却不容易找到谁调用了它。字符设备驱动也有这个现象。应用写的是 `open("/dev/rvnote", O_RDWR)`，驱动实现的函数却叫 `note_open`。应用没有包含驱动的头文件，两个名字也对不上。内核究竟靠什么把它们接起来？
 
-这节课从一行可以单步执行的 C 开始，最后读懂本地 SDK 中的 `filp->f_op->open(inode, filp)`。读代码时反复问自己，**谁决定执行哪段代码？谁保存这次操作的数据？** 第一次学习只做第 1～2 节，能自己算出输出，再读 Linux 部分。实验用 WSL、`cc`、`python3`，源码跟读另需工作区中的厂商 SDK。板子可以断开。
+先单步执行一行 C，再用同样的方法读懂本地 SDK 中的 `filp->f_op->open(inode, filp)`。读代码时反复问自己，**谁决定执行哪段代码？谁保存这次操作的数据？** 第一次学习只做第 1～2 节，能自己算出输出，再读 Linux 部分。实验用 WSL、`cc`、`python3`，源码跟读另需工作区中的厂商 SDK。板子可以断开。
 
 ## 1. 从一个可以复现的现象开始
 
@@ -61,7 +61,7 @@ B unchanged = 27 °C
 
 ## 3. 亲手制造一次最常见的编译错误
 
-假设把 `.read_c = read_sample` 写成 `.read_c = read_sample()`。两个括号很小，语义发生在哪里？下面只生成一份临时副本，教材里的可运行示例保留原样。
+假设把 `.read_c = read_sample` 写成 `.read_c = read_sample()`。两个括号很小，语义发生在哪里？下面的命令把这个改动写入临时副本，再让编译器检查它。
 
 ~~~bash
 sed 's/\.read_c = read_sample,/\.read_c = read_sample(),/' \
@@ -134,12 +134,12 @@ B 的 fd       ──────────────→ struct file B ─�
 
 ## 5. 沿本地 SDK 跟一次 open，找出是谁调用 note_open
 
-假设已经在匹配的实验内核上注册了课程的 `rvnote` 杂项字符设备，应用有访问权限，并以 `O_RDWR` 打开它。内核怎样找到便笺驱动？以下跟读本地厂商 Linux 6.1 源码，版本为内核子仓库提交 `a04e4b3c9`。第 4 节实跑的是 WSL 的设备和普通文件。这里的图可以用来对照 SDK，板端函数调用轨迹仍待单独采集。
+假设已经在匹配的实验内核上注册了 `rvnote` 杂项字符设备，应用有访问权限，并以 `O_RDWR` 打开它。内核怎样找到便笺驱动？以下跟读本地厂商 Linux 6.1 源码，版本为内核子仓库提交 `a04e4b3c9`。第 4 节实跑的是 WSL 的设备和普通文件。这里的图可以用来对照 SDK，板端函数调用轨迹仍待单独采集。
 
 ~~~text
 注册时
   misc 核心为共享主设备号注册 misc_fops
-  教学模块注册 note_dev（名字 rvnote，动态次设备号，fops 指向 note_ops）
+  便笺模块注册 note_dev（名字 rvnote，动态次设备号，fops 指向 note_ops）
 
 进程普通 open("/dev/rvnote", O_RDWR) 时
   用户态 → 系统调用入口 → VFS 路径查找 → 字符设备节点的 inode
@@ -171,7 +171,7 @@ rg -n 'kobj_lookup\(cdev_map|fops_get\(p->ops\)|replace_fops|filp->f_op->open|\.
 rg -n 'iminor\(inode\)|fops_get\(iter->fops\)|file->private_data = c|replace_fops|err = file->f_op->open|register_chrdev\(MISC_MAJOR' "$k/drivers/char/misc.c"
 ~~~
 
-1. **先找 VFS 手上的第一张表。** 文件系统初始化字符设备的特殊 inode 时，`init_special_inode` 把 `i_fop` 指向 `def_chr_fops`。VFS 是所有文件系统共用的接口层，在 `do_dentry_open` 中把节点的初始表放进本次打开对象的 `f_op`。普通路径上它取 `f->f_op->open`，调用 `open(inode, f)`。在 `def_chr_fops` 的定义里能读到 `.open = chrdev_open`。至此才找到了第一个真实函数名。如果想单独跟 ARM64 的系统调用入口，可接着看已有的第 03 课。[fd、系统调用与 VFS](first-lesson.md)
+1. **先找 VFS 手上的第一张表。** 文件系统初始化字符设备的特殊 inode 时，`init_special_inode` 把 `i_fop` 指向 `def_chr_fops`。VFS 是所有文件系统共用的接口层，在 `do_dentry_open` 中把节点的初始表放进本次打开对象的 `f_op`。普通路径上它取 `f->f_op->open`，调用 `open(inode, f)`。在 `def_chr_fops` 的定义里能读到 `.open = chrdev_open`。至此才找到了第一个真实函数名。如果想单独跟 ARM64 的系统调用入口，可接着跟读系统调用路径。[fd、系统调用与 VFS](first-lesson.md)
 2. **设备号选中字符设备实现。** 在 `chrdev_open` 里，先看 `inode->i_cdev` 是否已有缓存。首次查找时用 `inode->i_rdev` 到 `cdev_map` 中查对应范围，拿到 `struct cdev *p`。顺着下面的 SDK 节选往下读。`fops_get(p->ops)` 获取可使用的表并按其 owner 处理模块引用，`replace_fops` 把表装到这次的 `filp` 上，随后通过新表的 `open` 回调继续。其他已经打开的 `struct file` 各有自己的 `f_op` 字段。
 
 ~~~c
@@ -203,7 +203,7 @@ if (file->f_op->open)
 
 <Sdk id="misc-open" />
 
-4. **在表里读出调用目标和返回约定。** 打开课程的 `rvnote.c`，`note_dev.fops` 指向 `note_ops`，其中 `.open = note_open`。所以刚才的 `file->f_op->open(inode, file)` 实际执行 `note_open(inode, file)`。`struct file_operations` 里 `open` 的返回类型是 `int`，驱动成功时返回 0，失败时返回负的错误码。应用得到的 fd 来自上层打开流程，只有成功打开的 `file` 才会安装到预留的 fd 槽位。**驱动回调返回 0** 和 **应用收到一个 fd** 属于两次不同的返回。[教学字符驱动完整实现](char-driver.md#_4-1-驱动至少有哪几块)
+4. **在表里读出调用目标和返回约定。** 打开 `rvnote.c`，`note_dev.fops` 指向 `note_ops`，其中 `.open = note_open`。所以刚才的 `file->f_op->open(inode, file)` 实际执行 `note_open(inode, file)`。`struct file_operations` 里 `open` 的返回类型是 `int`，驱动成功时返回 0，失败时返回负的错误码。应用得到的 fd 来自上层打开流程，只有成功打开的 `file` 才会安装到预留的 fd 槽位。**驱动回调返回 0** 和 **应用收到一个 fd** 属于两次不同的返回。[便笺字符驱动完整实现](char-driver.md#_4-1-驱动至少有哪几块)
 
 <Sdk id="file-ops" />
 
@@ -211,7 +211,7 @@ if (file->f_op->open)
 
 ## 6. 跟住同一个 file，看私有状态的整个寿命
 
-先打开第 04 课内嵌的 `rvnote.c`，按 `note_dev → note_ops → note_open → note_read → note_release` 的顺序读。对照本地文件可以用下面两条命令。第一条显示回调签名与引用点，第二条给出 VFS 对普通 `read` 和最终释放的调用点。[便笺驱动源码和交叉编译方法](char-driver.md)
+先打开便笺驱动的源码 `rvnote.c`，按 `note_dev → note_ops → note_open → note_read → note_release` 的顺序读。对照本地文件可以用下面两条命令。第一条显示回调签名与引用点，第二条给出 VFS 对普通 `read` 和最终释放的调用点。[便笺驱动源码和交叉编译方法](char-driver.md)
 
 ~~~bash
 rg -n 'note_dev|note_ops|note_open|note_read|note_release|private_data|note->cursor' learning-site/examples/char/rvnote.c
@@ -297,4 +297,4 @@ SDK 的 `imx415_video_ops` 中有 `.s_stream = imx415_s_stream`。外层 `imx415
 3. **两次 read 都返回零，能说明两个 fd 共享游标吗？** 用第 6 节的 A、B 构造反例，再解释为何第 4 节选了有确定字节串的文件来观察位置。
 4. **面试官追问驱动怎样处理多进程时，你准备先查哪里？** 先查状态分配在设备注册还是每次 `open`，再查哪些路径能共享它，以及实际用哪把锁。在 `rvnote` 里指出 `note_file.lock` 所保护的内容和游标，再考虑同一 fd 被多个线程使用的情形。
 
-最后，请自己画一张图。先画出 A、dup(A)、B 的 fd 和打开对象，给每个对象标上 `f_op` 与 `private_data`，然后从一次 `read(A, …)` 连到具体的便笺。画完能用“哪一张表、哪一个对象、哪一处调用”解释每条箭头，就有了读下一个子系统的起点。接下来的九讲用一笔 IMX415 寄存器读取，把这张图里的操作表换成 I2C 控制器的传输表。先从两根导线和一个 ID 字节开始。[进入 I2C 上篇](i2c-wire.md)
+最后，请自己画一张图。先画出 A、dup(A)、B 的 fd 和打开对象，给每个对象标上 `f_op` 与 `private_data`，然后从一次 `read(A, …)` 连到具体的便笺。画完能用“哪一张表、哪一个对象、哪一处调用”解释每条箭头，就有了读下一个子系统的起点。追踪一笔 IMX415 寄存器读取时，同样可以从 I2C 控制器的传输表找到执行函数。先从两根导线和一个 ID 字节开始。[进入 I2C 上篇](i2c-wire.md)

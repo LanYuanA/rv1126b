@@ -2,14 +2,14 @@
 
 按主题维护笔记；相关讨论和实验持续更新到已有文档，出现全新方向时再新建文档。内容区分实测结果与待验证假设。
 
-- [学习手册课程树](../learning-site/course/roadmap.md) · [从新板开始](../learning-site/course/board.md) · [字符设备入门](../learning-site/course/first-lesson.md) · [资料和面试题](../learning-site/course/references.md)
+- [RV1126B 开发路线](../learning-site/course/roadmap.md) · [从新板开始](../learning-site/course/board.md) · [字符设备入门](../learning-site/course/first-lesson.md) · [资料和面试题](../learning-site/course/references.md)
 - [00 工作区与学习起点](00-工作区与学习起点.md)
 - [01 内核基线编译](01-内核基线编译.md)
 - [02 学习路线及专题设计](02-学习路线与实验计划.md)
 - [03 内核编译复现命令](03-交叉编译原理与构建排错.md)
 - [04 IMX415 适配与出图学习](04-IMX415适配与出图学习.md)
 - [05 从应用 open 到驱动与设备树适配](05-从应用open到驱动与设备树适配.md)
-- [06 八卷教材逐章教学设计（审阅稿）](06-八卷教材逐章教学设计.md) · 每章的分讲、读码、实作与验收
+- [06 驱动开发分章计划](06-八卷教材逐章教学设计.md) · 各章的阅读顺序、源码入口与实验
 - [内核性能检测工具学习记录](内核性能检测工具/README.md)
 
 协作规则见 [AGENT.md](../AGENT.md)。当前计划细分为 S00—S18；S01.1 已整理宿主/目标构建边界和 flex 缺失案例，待用户复盘确认后进入下一小节。计划中的步骤不等于已完成实验。

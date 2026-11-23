@@ -2,7 +2,7 @@
 
 ## 4.1 驱动至少有哪几块
 
-上一课的 `/dev/null` 永远读到 EOF。现在写一个更容易观察的设备：打开时得到一本空便笺，在同一个 fd 写一条消息，可以分两次读完。另一次 open 得到另一本便笺。这能检验你对“一次打开”和“整个设备”的理解。完整例子随教材保存在 `learning-site/examples/char`。
+从 `/dev/null` 读取一个字节会得到 EOF。现在写一个更容易观察的设备：打开时得到一本空便笺，在同一个 fd 写一条消息，可以分两次读完。另一次 open 得到另一本便笺。这能检验你对“一次打开”和“整个设备”的理解。完整示例位于 `learning-site/examples/char`。
 
 | 生命周期 | 本例对应 | 相机里对应的问题 |
 | --- | --- | --- |
@@ -36,13 +36,13 @@ rg -n '__register_chrdev\(|cdev_add\(' fs/char_dev.c
 rg -n 'alloc_chrdev_region|cdev_init\(|cdev_device_(add|del)|unregister_chrdev_region' drivers/iio/industrialio-core.c
 ~~~
 
-先回到上一课的 `/dev/null`。`chr_dev_init` 用 `register_chrdev(MEM_MAJOR, "mem", &memory_fops)` 登记一整类设备，通过 `device_create` 创建相应实例；`memory_open` 再利用 minor 找具体的设备操作。继续读 `__register_chrdev`，会发现旧接口内部同样取得 cdev 并调用 `cdev_add`，两种写法共享核心机制。
+回到 `/dev/null` 的实现。`chr_dev_init` 用 `register_chrdev(MEM_MAJOR, "mem", &memory_fops)` 登记一整类设备，通过 `device_create` 创建相应实例；`memory_open` 再利用 minor 找具体的设备操作。继续读 `__register_chrdev`，会发现旧接口内部同样取得 cdev 并调用 `cdev_add`，两种写法共享核心机制。
 
 再看 IIO 的显式写法。在框架初始化时 `alloc_chrdev_region` 预留设备号；注册单个实例时 `cdev_init` 根据是否带缓冲或事件选择 fops，然后 `cdev_device_add` 把字符接口与相应 `struct device` 的生命周期联系起来。注销时先让接口停止接受新访问，再按引用生命周期释放实例。仅仅把 /dev 下的名字删掉，不会关闭早已打开的 fd。对照本例：只有一个入口和每次 open 的小块私有内存，misc 减少了设备号与设备模型样板代码。相机则复用 V4L2，格式、队列和子设备控制都有现成 ABI。
 
 ## 4.3 在 WSL 交叉编译，产物留在实验目录
 
-先完成第 02 课基线，确认 `normal/Module.symvers` 存在。在仓库根目录执行。`M=` 告诉 Kbuild 外部模块所在目录，`Kbuild` 中唯一一行是 `obj-m := rvnote.o`。
+先完成基线内核构建，确认 `normal/Module.symvers` 存在。在仓库根目录执行。`M=` 告诉 Kbuild 外部模块所在目录，`Kbuild` 中唯一一行是 `obj-m := rvnote.o`。
 
 ~~~bash
 (
@@ -61,7 +61,7 @@ file "$lab/rvnote.ko"
 验收时看 `ELF 64-bit ... ARM aarch64`。`Invalid module format` 发生在加载阶段时，应对照运行内核版本、vermagic、符号版本和签名策略。编译通过能证明接口与本地构建树相容。隔离实验内核加载后再验证如下行为，本轮不把模块加载到原厂板。
 
 ~~~python
-# 在已加载教学模块且有节点访问权限的实验系统运行。
+# 在已加载便笺模块且有节点访问权限的实验系统运行。
 import os
 a = os.open("/dev/rvnote", os.O_RDWR)
 b = os.open("/dev/rvnote", os.O_RDWR)
@@ -74,6 +74,6 @@ finally:
     os.close(a)
 ~~~
 
-在允许加载且与构建完全匹配的隔离内核上，完整顺序是先 `uname -r` 并核对 `modinfo ./rvnote.ko`，再以具备模块权限的账户 `insmod ./rvnote.ko`。用 `ls -l /dev/rvnote` 和 `cat /sys/class/misc/rvnote/dev` 验证节点与设备号，运行上面的 Python 断言，待全部 fd 关闭后 `rmmod rvnote` 并核对节点退出。当前教材已验证 AArch64 模块编译；加载、断言和卸载留给匹配的实验内核。
+在允许加载且与构建完全匹配的隔离内核上，完整顺序是先 `uname -r` 并核对 `modinfo ./rvnote.ko`，再以具备模块权限的账户 `insmod ./rvnote.ko`。用 `ls -l /dev/rvnote` 和 `cat /sys/class/misc/rvnote/dev` 验证节点与设备号，运行上面的 Python 断言，待全部 fd 关闭后 `rmmod rvnote` 并核对节点退出。AArch64 模块已在 WSL 交叉编译通过。加载、运行断言和卸载仍待匹配的实验内核验证。
 
-**面试追问**　`echo hello > /dev/rvnote` 后用另一个 `cat` 为何读空？两个命令分别 open，首个实例已经释放。即使硬件完全相同，驱动也可定义不同的共享语义。下一课把“应用主动调用”换成“设备异步通知”。[IRQ、等待和调度](interrupts.md)
+**面试追问**　`echo hello > /dev/rvnote` 后用另一个 `cat` 为何读空？两个命令分别 open，首个实例已经释放。即使硬件完全相同，驱动也可定义不同的共享语义。设备异步通知应用时，还要追踪中断和等待队列。[IRQ、等待和调度](interrupts.md)

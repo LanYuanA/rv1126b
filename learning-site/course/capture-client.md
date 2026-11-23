@@ -2,7 +2,7 @@
 
 ## 读代码前先预测三件事
 
-给 `/dev/null` 会在哪个调用失败？如果驱动只分到两块 buffer，程序循环几次？采到的一帧是否能在 QBUF 之后继续安全地读取？回到第 12 课的队列图作答。这个例子刻意限定为本板参考输出使用的 **MPLANE + NV12 + 一个内存 plane**，程序从已有格式开始，避免修改当前格式。
+给 `/dev/null` 会在哪个调用失败？如果驱动只分到两块 buffer，程序循环几次？采到的一帧是否能在 QBUF 之后继续安全地读取？可以对照采集队列图逐项判断。这个例子刻意限定为本板参考输出使用的 **MPLANE + NV12 + 一个内存 plane**，程序从已有格式开始，避免修改当前格式。
 
 ~~~bash
 (
@@ -18,7 +18,7 @@ file "$lab/one-frame-board"
 output/textbook-check/one-frame-host /dev/null
 ~~~
 
-WSL 反例预期 G_FMT 报 ENOTTY。到本课，在节点空闲、已核对格式且有执行权限的测试目录中，从 WSL 运行 `adb push output/textbook-check/one-frame-board /tmp/one-frame-board`，再执行 `adb shell 'chmod 700 /tmp/one-frame-board && /tmp/one-frame-board /dev/video23'`。程序最多等一次 3 秒的 poll。成功应显示实际尺寸、槽位号、帧序号、有效字节和第一个亮度采样。只看第一个 Y 值不能判断整张图是否正常。上板行为属于待完成实作。
+WSL 反例预期 G_FMT 报 ENOTTY。上板前先确认节点空闲、格式匹配，且测试目录允许执行程序。然后从 WSL 运行 `adb push output/textbook-check/one-frame-board /tmp/one-frame-board`，再执行 `adb shell 'chmod 700 /tmp/one-frame-board && /tmp/one-frame-board /dev/video23'`。程序最多等一次 3 秒的 poll。成功应显示实际尺寸、槽位号、帧序号、有效字节和第一个亮度采样。只看第一个 Y 值不能判断整张图是否正常。上板行为属于待完成实作。
 
 <<< ../examples/one_frame.c
 

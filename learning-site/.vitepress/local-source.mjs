@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { sources } from './sources.mjs'
 
-// 只在本地开发模式读取选定的教材片段，静态构建不依赖 SDK。
+// 只在本地开发模式读取选定的 SDK 源码片段，静态构建不依赖 SDK。
 export function localSourceReader() {
   const sdk = new URL('../../atk_dlrv1126b_linux6.1_sdk/', import.meta.url)
   return {
@@ -24,7 +24,7 @@ export function localSourceReader() {
           res.end([file + ':' + start, '', ...excerpt].join('\n'))
         } catch {
           res.statusCode = 404
-          res.end('未找到本机 SDK 文件。请核对教材记录的 SDK 目录与版本。')
+          res.end('未找到本机 SDK 文件。请核对工作区内的 SDK 路径和版本。')
         }
       })
     },

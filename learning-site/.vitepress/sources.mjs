@@ -1,4 +1,4 @@
-// 路径相对于 SDK，行号对应教材记录的内核基线。
+// 路径相对于 SDK，行号对应工作区的内核基线。
 const kernel = 'kernel-6.1/'
 const isp = kernel + 'drivers/media/platform/rockchip/isp/'
 const sensor = kernel + 'drivers/media/i2c/imx415.c'

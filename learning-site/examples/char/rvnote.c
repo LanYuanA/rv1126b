@@ -80,4 +80,4 @@ static struct miscdevice note_dev = {
 
 module_misc_device(note_dev);
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("Per-open note for the character device course");
+MODULE_DESCRIPTION("Per-open note character device");

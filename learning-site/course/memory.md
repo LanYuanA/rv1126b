@@ -54,4 +54,4 @@ adb shell 'grep -E "^(MemAvailable|Slab|SReclaimable|SUnreclaim|CmaTotal|CmaFree
 adb shell 'cat /proc/buddyinfo'
 ~~~
 
-**验收与追问**　停流后 CMA 没回到起点是否泄漏？做空闲→启动→稳定→停止→等待的多轮对照，检查谁还持 fd 和映射，明确哪些池会保留复用。下一课观察缓冲离开相机后，写到文件到底经历什么。[VFS、文件系统和写回](storage.md)
+**验收与追问**　停流后 CMA 没回到起点是否泄漏？做空闲→启动→稳定→停止→等待的多轮对照，检查谁还持 fd 和映射，明确哪些池会保留复用。缓冲离开相机后，还要经过文件系统和写回路径。[VFS、文件系统和写回](storage.md)

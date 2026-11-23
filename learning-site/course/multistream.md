@@ -55,4 +55,4 @@ tee 为多个下游发出 buffer 引用。每个 queue 提供线程边界和有�
 - Android Motion Photo 可采用 JPEG 主图、规范要求的 XMP 容器目录和附加视频。核对项目顺序、长度、视频起点及展示时间；静态解码器应能读封面，支持该规范的查看器应能播放动态部分。[Android Motion Photo 规范](https://developer.android.com/media/platform/motion-photo-format)
 - Apple Live Photo 的照片与配对视频是不同资源，需用匹配的标识和静帧时序在目标相册验证。扩展名为 JPG 不能独自声明兼容。验收分为静图能看、相册识别为动态、按快门位置正确播放。[Apple PhotoKit Live Photo](https://developer.apple.com/documentation/photos/phlivephoto)
 
-**复盘**　慢备盘拖垮预览时，先确定堵在编码前还是编码后，保护必须连续的支路，给不要求连续的支路定义丢弃策略。下一课把这种问题转成能与内核对齐的观测实验。[诊断、裁剪与 FrameScope](diagnostics.md)
+**复盘**　慢备盘拖垮预览时，先确定堵在编码前还是编码后，保护必须连续的支路，给不要求连续的支路定义丢弃策略。排查这类问题时，可以把各分支的时间戳与内核事件对齐。[诊断、裁剪与 FrameScope](diagnostics.md)

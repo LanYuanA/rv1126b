@@ -38,4 +38,4 @@ rg -n 'devm_(gpiod|clk|pinctrl)_get|gpiod_direction_output|clk_prepare_enable|re
 
 probe 正常路径上启用资源供 ID 读取和注册，之后交给 runtime PM。`imx415_s_stream` 在开流前增加使用引用，失败时按路径回退，停流归还引用。跨多 consumer 时一次 close 未必意味着所有时钟都关。`devm_` 自动管理取得的资源句柄，其作用也不能替代对已经 enable 的硬件做成对 disable。
 
-**验收**　从节点选任一资源，说出提供者、消费者、什么时候只取得句柄、什么时候真正改变硬件、如何测量。带着“线已经准备好，谁发出第一个字节”进入下一课。[I2C 与 probe](i2c.md)
+**验收**　从节点选任一资源，说出提供者、消费者、什么时候只取得句柄、什么时候真正改变硬件、如何测量。引脚和供电准备好后，谁发出第一个字节？[I2C 与 probe](i2c.md)

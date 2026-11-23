@@ -54,4 +54,4 @@ adb shell 'set -e; d=$(mktemp -d /tmp/frame.XXXXXX); echo "$d"; timeout -s INT -
 
 想把表格变成自己的程序，接着读 [实作：编译完整的单帧客户端](capture-client.md)。这个程序直接操作 MPLANE API、映射驱动实际返回的长度，并在每一条失败路径释放已经取得的资源。
 
-**面试追问**　index 从 2 回到 0 是丢帧吗？index 是复用的槽位号。查 sequence、时间戳类型、ERROR 和驱动统计分析连续性。下一课把用户态的协商、缓冲和线程连接成 GStreamer 管线。[GStreamer](gstreamer.md)
+**面试追问**　index 从 2 回到 0 是丢帧吗？index 是复用的槽位号。查 sequence、时间戳类型、ERROR 和驱动统计分析连续性。GStreamer 管线把用户态的格式协商、缓冲和线程连接起来。[GStreamer](gstreamer.md)

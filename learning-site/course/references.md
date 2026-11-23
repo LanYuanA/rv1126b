@@ -3,7 +3,7 @@
 ## Linux 底软与内核
 
 - **题目索引**可从社区汇总挑选 VFS、内存分配、中断、工作队列与启动题目。答案需要用实际架构和内核版本核对。 [0voice/linux_kernel_wiki](https://github.com/0voice/linux_kernel_wiki)
-- **实验教材**用 Bootlin 的嵌入式 Linux 和内核材料，配合驱动模型与内核实验。 [bootlin/training-materials](https://github.com/bootlin/training-materials)
+- **嵌入式 Linux 实验**可参考 Bootlin 的驱动模型说明与配套实验步骤。 [bootlin/training-materials](https://github.com/bootlin/training-materials)
 - **版本依据**优先用本地 Rockchip SDK 的 Documentation 和源码。公开引用用 Linux v6.1 文档了解公共接口，厂商分支行为以本地版本为准。 [Linux v6.1 Documentation](https://github.com/torvalds/linux/tree/v6.1/Documentation)
 
 ## 相机驱动
@@ -13,9 +13,9 @@
 - **从拓扑开始**看虚拟 sensor、debayer、scaler 与 capture 的关系。 [Linux VIMC 文档](https://github.com/torvalds/linux/blob/master/Documentation/admin-guide/media/vimc.rst)
 - **对照相机应用框架**了解 libcamera 如何利用 V4L2/Media Controller 组织管线。 [libcamera Pipeline Handler 指南](https://github.com/libcamera-org/libcamera/blob/master/Documentation/guides/pipeline-handler.rst)
 - **看真实 sensor 驱动**追踪模式表、控制、供电和 subdev。使用主线同类驱动理解结构，再回到本地 IMX415 和板级 DTS。 [Linux v6.1 IMX219 驱动](https://github.com/torvalds/linux/blob/v6.1/drivers/media/i2c/imx219.c)
-- **看跨平台实验案例**了解另一个作者的 SerDes 与媒体拓扑调试思路。该项目的平台和聚合场景与本课程的第一期不同。 [GMSL2 调试日志](https://github.com/Ztwon/GMSL2)
+- **看跨平台实验案例**了解另一个作者的 SerDes 与媒体拓扑调试思路。阅读时留意 SerDes 聚合链路与本板单颗 IMX415 直连方案的差异。 [GMSL2 调试日志](https://github.com/Ztwon/GMSL2)
 
-要练习有答案、反例和证据的连环追问，请进入[结课案例答辩](defense.md)。要理解开源项目中哪些机制可复用、哪些需要自己实现，请读[FrameScope 项目课](framescope.md)。
+要练习有答案、反例和证据的连环追问，请进入[项目案例答辩](defense.md)。要理解开源项目中哪些机制可复用、哪些需要自己实现，请读[FrameScope 的设计与验证](framescope.md)。
 
 ## 第一批复盘题
 
@@ -28,7 +28,7 @@
 | RAW10、NV12 和 JPEG 各在什么位置？ | 画 sensor 到 ISP 再到应用编码的链路，说明数据布局、stride 与位深。 |
 | 预览正常但录像卡顿怎么查？ | 区分采集、编码、写盘和队列积压，说明如何通过同场景对照排除其他原因。 |
 
-站点的课程入口、知识库导航与面试专题参考了 AIInfraGuide 的组织思路。 [AIInfraGuide](https://caomaolufei.github.io/AIInfraGuide/)
+这里的主题索引和面试问题参考了 AIInfraGuide 的组织思路。 [AIInfraGuide](https://caomaolufei.github.io/AIInfraGuide/)
 
 ## 两道示范题怎么答
 

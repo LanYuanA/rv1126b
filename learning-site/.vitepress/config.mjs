@@ -2,8 +2,8 @@ import { defineConfig } from 'vitepress'
 import { localSourceReader } from './local-source.mjs'
 
 const chapters = [
-  ['起点与课程地图', [
-    ['课程树与实验状态', 'roadmap'],
+  ['从哪里开始', [
+    ['开发路线与实验状态', 'roadmap'],
     ['参考资料与题目出处', 'references'],
   ]],
   ['第一篇　接手一块新板', [
@@ -11,7 +11,7 @@ const chapters = [
     ['02　交叉编译与启动产物', 'build'],
   ]],
   ['第二篇　Linux 内核与字符驱动', [
-    ['基础讲义　从函数指针到 file_operations', 'function-pointers'],
+    ['从函数指针到 file_operations', 'function-pointers'],
     ['03　fd、系统调用与 VFS', 'first-lesson'],
     ['04　写出第一个字符驱动', 'char-driver'],
     ['05　GIC、中断与并发锁', 'interrupts'],
@@ -52,14 +52,14 @@ const chapters = [
 
 export default defineConfig({
   lang: 'zh-CN',
-  title: 'RV1126B 驱动开发教材',
+  title: 'RV1126B 驱动开发笔记',
   description: '从字符设备和内核机制到 IMX415 成像、调试与工程实作',
   base: '/rv1126b/',
   srcExclude: ['README.md'],
   vite: { plugins: [localSourceReader()] },
   themeConfig: {
     nav: [
-      { text: '课程树', link: '/course/roadmap' },
+      { text: '开发路线', link: '/course/roadmap' },
       { text: 'Linux 底软', link: '/course/kernel' },
       { text: '相机链路', link: '/course/camera' },
       { text: '调试与裁剪', link: '/course/observability' },
@@ -69,7 +69,7 @@ export default defineConfig({
     search: { provider: 'local' },
     outline: { level: [2, 3], label: '本章目录' },
     docFooter: { prev: '上一节', next: '下一节' },
-    sidebarMenuLabel: '课程目录',
+    sidebarMenuLabel: '目录',
     returnToTopLabel: '返回顶部',
   },
 })

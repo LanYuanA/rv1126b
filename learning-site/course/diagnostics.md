@@ -55,4 +55,4 @@ adb shell 'command -v perf; command -v trace-cmd; cat /proc/pressure/memory 2>/d
 
 后续独立采集窗口才考虑开启事件，记录原状态并在实验后恢复。ftrace 做事件记录，perf 可做计数/采样，dynamic debug 按调用点切换日志，lockdep、KASAN、kmemleak 对应锁依赖、内存错误和疑似孤立对象。这些调试能力有配置和运行代价，适合在可恢复实验内核按问题选择。[Linux 6.1 ftrace](https://docs.kernel.org/6.1/trace/ftrace.html)
 
-**验收**　给出一条会推翻自己怀疑的观察。例如应用变慢时 EOF 仍准时而用户线程长时间 runnable，应先查调度和下游消费。下一课在隔离配置中学习裁剪。[内核裁剪](trimming.md)
+**验收**　给出一条会推翻自己怀疑的观察。例如应用变慢时 EOF 仍准时而用户线程长时间 runnable，应先查调度和下游消费。评估内核裁剪时，可以在隔离配置中复用这些观测。[内核裁剪](trimming.md)

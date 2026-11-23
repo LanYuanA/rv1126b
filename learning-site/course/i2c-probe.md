@@ -2,7 +2,7 @@
 
 上篇已经画出了读 ID 的总线事务。本篇把时间拨回开机。假设你刚接手板子，内核源码里同时有 `rk3x_i2c_probe` 和 `imx415_probe`，它们的第一个参数类型还不一样。该在谁那里找时钟和中断，该在谁那里找 `0x311a`？先亲眼看到候选 DTB 里写了什么，再追一份 `client` 从何而来。[回看上篇的对象表](i2c-wire.md)
 
-## 第 4 讲　板级描述怎样变成一个 client
+## 4. 板级描述怎样变成一个 client
 
 ### 先读已经编译好的 DTB
 
@@ -57,9 +57,9 @@ static struct i2c_board_info camera[] = {
 
 <Sdk id="i2c-client-name" />
 
-**本讲作业。** 对 `&i2c3 { … imx415_0@1a { reg = <0x1a>; … }; };` 画三列，分别填“谁决定总线”“谁填写器件地址”“谁决定寄存器号”。最后一列应该空到读驱动代码时才填 `0x311a`。这样就能解释为什么改变寄存器选择通常不需要重新编译 DTB。
+**从地址追到代码。** 对 `&i2c3 { … imx415_0@1a { reg = <0x1a>; … }; };` 画三列，分别填“谁决定总线”“谁填写器件地址”“谁决定寄存器号”。最后一列应该空到读驱动代码时才填 `0x311a`。这样就能解释为什么改变寄存器选择通常不需要重新编译 DTB。
 
-## 第 5 讲　先看到 match，再走进两次不同的 probe
+## 5. 先看到 match，再走进两次不同的 probe
 
 ### 找到真实的间接调用
 
@@ -73,7 +73,7 @@ rg -n 'i2c_of_match_device\(drv->of_match_table|status = driver->probe\(client' 
 rg -n 'could not get module information|Failed to get endpoint|devm_clk_get|ret = __imx415_power_on|ret = imx415_check_sensor_id|ret = v4l2_async_register_subdev_sensor' "$s"
 ~~~
 
-`rk3x_i2c_probe(struct platform_device *pdev)` 为主控注册 adapter。`imx415_probe(struct i2c_client *client, …)` 才是为这颗传感器初始化状态。`sensor_mod_init` 调用 `i2c_add_driver` 登记了 `imx415_i2c_driver`。在本板 DT 路径，`i2c_device_match` 优先用 OF 匹配表对照 `"sony,imx415"`，I2C core 的 `i2c_device_probe` 最终取 `driver->probe` 调用。请将上讲温度计的“操作表”和“传入实例”分别换成 `imx415_i2c_driver` 和 `client`。设备和驱动谁先注册都可能，设备模型在双方可用时才安排绑定。
+`rk3x_i2c_probe(struct platform_device *pdev)` 为主控注册 adapter。`imx415_probe(struct i2c_client *client, …)` 才是为这颗传感器初始化状态。`sensor_mod_init` 调用 `i2c_add_driver` 登记了 `imx415_i2c_driver`。在本板 DT 路径，`i2c_device_match` 优先用 OF 匹配表对照 `"sony,imx415"`，I2C core 的 `i2c_device_probe` 最终取 `driver->probe` 调用。回想温度计示例，把“操作表”和“传入实例”分别换成 `imx415_i2c_driver` 和 `client`。设备和驱动谁先注册都可能，设备模型在双方可用时才安排绑定。
 
 <Sdk id="i2c-match" />
 <Sdk id="i2c-probe-call" />
@@ -103,7 +103,7 @@ A 卡只有枚举证据。可能尚未匹配，也可能进过 probe 后失败�
 
 </details>
 
-## 第 6 讲　把 0x311a 装进两个 i2c_msg，再读懂返回值
+## 6. 把 0x311a 装进两个 i2c_msg，再读懂返回值
 
 ### 在 WSL 先跑一个保留失败现场的小实验
 
@@ -121,7 +121,7 @@ cc -std=c11 -Wall -Wextra -Wpedantic -Werror -O0 -g \
 | 输入用例 | WSL 实际输出中的 helper 与 value | 为什么这样选输入 |
 | --- | --- | --- |
 | 两条都完成，给 `e0` | `helper=0 value=000000e0` | 对照驱动期望的单字节 ID |
-| 两条都完成，给 `12 34` | `helper=0 value=00001234` | 用不对称字节检测高低位颠倒。这里的回包是教学构造 |
+| 两条都完成，给 `12 34` | `helper=0 value=00001234` | 用不对称字节检测高低位颠倒。回包由示例程序给定 |
 | 仅完成 1 条消息 | `helper=-5 value=deadbeef` | 程序在交付 `value` 前返回，`deadbeef` 是调用者设置的初值 |
 | 底层返回 `-ETIMEDOUT`，本环境为 `-110` | `helper=-5 value=deadbeef` | 两种原因不同，传感器包装后的错误相同 |
 | 请求长度 0 | `helper=-22 value=deadbeef` | 长度检查先于构造消息和传输，也不会出现本轮的 `W@…` 打印 |
@@ -161,4 +161,4 @@ cc -std=c11 -Wall -Wextra -Wpedantic -Werror -O0 -g \
 
 这就能解释一个很容易误判的现场。若传输失败，helper 在给 `*val` 赋值前已经返回 `-EIO`。调用者的 `id` 仍可能是初值 0，所以日志里的 `000000` 并不足以当作总线上真的收到了 `00`。若传输完整却读到 `00`，上层也会报 ID 异常，但这次日志里的 `ret` 应是 0。**把数字和它来自哪一层一起记下来。**
 
-**本讲作业。** 用纸写出“传输返回 `-ETIMEDOUT`”“传输成功，读回 `0x42`”“传输成功，读回 `0xe0`”三行，各填 `transfer`、helper、`check_sensor_id` 三列。底层失败那一行应是 `负值 → -EIO → -ENODEV`。接下来去控制器侧找最早能保留错误区别的位置。[继续读下篇](i2c-irq.md)
+**追踪三种返回值。** 写出“传输返回 `-ETIMEDOUT`”“传输成功，读回 `0x42`”“传输成功，读回 `0xe0`”三行，各填 `transfer`、helper、`check_sensor_id` 三列。底层失败那一行应是 `负值 → -EIO → -ENODEV`。接下来去控制器侧找最早能保留错误区别的位置。[继续读下篇](i2c-irq.md)

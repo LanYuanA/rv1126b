@@ -4,7 +4,7 @@
 
 在装有 GStreamer 工具和 base 插件的 WSL 运行。`gst-inspect-1.0` 查本机元素的 pad、属性和支持的 caps。`gst-launch-1.0 -v` 展示实际协商结果。每段 `!` 连接前一元素的 source pad 与后一元素的 sink pad。
 
-**本工作区怎样复现。** 教材验证使用 WSL 已缓存的 Ubuntu deb 解包到实验目录。若当前终端没有 gst-launch，在工作区根目录执行下面整段（同一终端继续本章和第 16 章），无需安装系统包。依赖系统已有 GStreamer core、GLib、Python GI 和 coreelements。换主机可用发行版提供的 `gstreamer1.0-tools`、`gstreamer1.0-plugins-base`、`gstreamer1.0-plugins-good`、`python3-gi` 和 `gir1.2-gstreamer-1.0` 提供对应命令与绑定。
+**本工作区怎样复现。** 本次验证在 WSL 中将已缓存的 Ubuntu deb 包解压到实验目录。若当前终端没有 gst-launch，在工作区根目录执行下面整段（同一终端继续本章和第 16 章），无需安装系统包。依赖系统已有 GStreamer core、GLib、Python GI 和 coreelements。换主机可用发行版提供的 `gstreamer1.0-tools`、`gstreamer1.0-plugins-base`、`gstreamer1.0-plugins-good`、`python3-gi` 和 `gir1.2-gstreamer-1.0` 提供对应命令与绑定。
 
 ~~~bash
 gstroot="$PWD/output/textbook-check/gst"
@@ -23,7 +23,7 @@ gst-launch-1.0 --version
 gst-inspect-1.0 videotestsrc >/dev/null
 ~~~
 
-若这里显示命令或插件缺失，在进入实验前先核对上面相应软件包。首次运行可能报告其他无关插件缺少动态库，本课用 `gst-inspect-1.0 元素名` 单独确认实际使用的每个元素。
+若这里显示命令或插件缺失，在进入实验前先核对上面相应软件包。首次运行可能报告其他无关插件缺少动态库，可以用 `gst-inspect-1.0 元素名` 单独确认实际使用的每个元素。
 
 ~~~bash
 gst-inspect-1.0 videotestsrc
@@ -53,10 +53,10 @@ adb shell 'gst-inspect-1.0 v4l2src'
 adb shell 'v4l2-ctl -d /dev/video23 --get-fmt-video'
 ~~~
 
-到上板实验时，确认节点和业务占用后，用 `adb shell 'gst-launch-1.0 -v v4l2src device=/dev/video23 io-mode=mmap num-buffers=30 ! fakesink sync=false'` 建立第一条真实路径。`v4l2src` 封装应用本来要写的 open、ioctl 和缓冲池操作，协商出的实际格式以日志为准；订阅同一输出的两个独立 v4l2src 可能竞争同一队列。先用一个 source；到分流课再把它接到 tee。[v4l2src 的能力与 I/O 模式](https://gstreamer.freedesktop.org/documentation/video4linux2/v4l2src.html)
+到上板实验时，确认节点和业务占用后，用 `adb shell 'gst-launch-1.0 -v v4l2src device=/dev/video23 io-mode=mmap num-buffers=30 ! fakesink sync=false'` 建立第一条真实路径。`v4l2src` 封装应用本来要写的 open、ioctl 和缓冲池操作，协商出的实际格式以日志为准；订阅同一输出的两个独立 v4l2src 可能竞争同一队列。先用一个 source；需要分流时再把它接到 tee。[v4l2src 的能力与 I/O 模式](https://gstreamer.freedesktop.org/documentation/video4linux2/v4l2src.html)
 
 ## 13.4 黑屏、慢、协商失败怎样分开
 
 `no element` 先解决插件注册；`not-negotiated` 看相邻 pad 的 caps 和 memory features；`Device or resource busy` 先查谁拥有队列；有样本但显示黑屏则先看文件样本、stride、sink 的显示环境。需要追协商时只给当前命令临时设置 `GST_DEBUG=GST_CAPS:5,v4l2*:4`，保留第一处冲突。导出和导入 DMA-BUF 是两侧独立能力，选择 `io-mode=dmabuf` 后还要验证下游能接受相应格式、布局和同步机制。
 
-**验收**　说明一帧的三种标识：V4L2 sequence 标源端顺序、index 标槽位、GstBuffer PTS 是展示时间轴；关联前核对时钟与变换。下一课从“能显示”走到“颜色、曝光和噪声可解释”。[ISP 与 3A](isp.md)
+**验收**　说明一帧的三种标识：V4L2 sequence 标源端顺序、index 标槽位、GstBuffer PTS 是展示时间轴；关联前核对时钟与变换。要解释画面中的颜色、曝光和噪声，还需要看 ISP 与 3A 如何处理像素。[ISP 与 3A](isp.md)

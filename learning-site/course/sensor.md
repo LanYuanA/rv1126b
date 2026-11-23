@@ -53,4 +53,4 @@ entity 是组件，pad 表示方向明确的接口，link 连接源和 sink。�
 
 <Sdk id="notifier" />
 
-**复盘**　ID 对且始终超时，应先验证哪项？先查上游是否真的 s_stream 成功、CSI 是否到包或报错、CIF/ISP 有没有帧事件、捕获端有没有可写入的 buffer。下一课写一个最小 V4L2 客户端。[应用与 VB2](capture.md)
+**复盘**　ID 对且始终超时，应先验证哪项？先查上游是否真的 s_stream 成功、CSI 是否到包或报错、CIF/ISP 有没有帧事件、捕获端有没有可写入的 buffer。这些状态可以用一个最小 V4L2 客户端检查。[应用与 VB2](capture.md)

@@ -1,12 +1,12 @@
 ---
 layout: home
 hero:
-  name: RV1126B 驱动开发教材
+  name: RV1126B 驱动开发笔记
   text: 从字符设备到一帧 4K 图像
   tagline: 用同一颗 IMX415 学习 Linux 内核、板级适配和相机应用。沿着实际代码做实验，再用数据回答故障发生在哪一层。
   actions:
     - theme: brand
-      text: 打开完整课程树
+      text: 浏览开发路线
       link: /course/roadmap
     - theme: alt
       text: 从接手新板开始

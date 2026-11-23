@@ -1,6 +1,6 @@
 # 03　fd、系统调用与字符设备
 
-这课要回答两个问题。应用拿到的 fd 对应什么，内核如何认出一个字符设备。
+应用拿到的 fd 对应哪个对象？内核又怎样识别一个字符设备？
 
 第一次接触函数指针，可以先用两支温度计跑通 C 里的间接调用，再回来跟系统调用入口。[从函数指针到 file_operations](function-pointers.md)
 
@@ -72,7 +72,7 @@ rg -n 'do_sys_openat2|fd_install' fs/open.c
 rg -n 'replace_fops|kobj_lookup' fs/char_dev.c
 ~~~
 
-**动手画一张表。** 两次独立 open 各建一份 file；一次 dup 则多一个 fd 指向原 file。设备号对应驱动注册的设备，fd 的数值只在当前进程表里有意义；`close(3)` 后下次 open 可能复用 3。下一课用可编译代码检验每次 open 的私有状态。[写一个字符驱动](char-driver.md)
+**动手画一张表。** 两次独立 open 各建一份 file；一次 dup 则多一个 fd 指向原 file。设备号对应驱动注册的设备，fd 的数值只在当前进程表里有意义；`close(3)` 后下次 open 可能复用 3。用一个可编译的字符驱动就能检验每次 open 的私有状态。[写一个字符驱动](char-driver.md)
 
 ## 复盘
 
