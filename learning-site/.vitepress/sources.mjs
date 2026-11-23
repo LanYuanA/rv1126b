@@ -6,6 +6,9 @@ const i2cCore = kernel + 'drivers/i2c/i2c-core-base.c'
 const i2cController = kernel + 'drivers/i2c/busses/i2c-rk3x.c'
 const cmaSg = kernel + 'drivers/media/common/videobuf2/videobuf2-cma-sg.c'
 export const sources = {
+  'sensor-instance': [sensor, 209],
+  'sensor-linear-mode': [sensor, 1085],
+  'sensor-linear-controls': [sensor, 2936],
   'core-pinctrl-bind': [kernel + 'drivers/base/pinctrl.c', 21],
   'gpio-output-logical': [kernel + 'drivers/gpio/gpiolib.c', 2416],
   'ccf-set-rate': [kernel + 'drivers/clk/clk.c', 2503],

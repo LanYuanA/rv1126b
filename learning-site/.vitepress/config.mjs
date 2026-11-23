@@ -33,7 +33,8 @@ const sections = [
     ['I2C 下篇 · 中断、等待与故障定位', 'i2c-irq'],
   ]],
   ['卷5　从空白适配到 IMX415 第一帧', [
-    ['模式表、CSI-2 与媒体图', 'sensor'],
+    ['5.1–5.4　模组适配与线性模式', 'sensor-bringup'],
+    ['CSI-2 与媒体图', 'sensor'],
     ['从 open 到 VB2 取帧', 'capture'],
     ['编写 V4L2 单帧采集程序', 'capture-client'],
   ]],

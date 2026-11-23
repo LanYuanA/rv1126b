@@ -39,7 +39,8 @@
 
 ### 卷5　从空白适配到 IMX415 第一帧
 
-- [模式表、CSI-2 与媒体图](sensor.md)
+- [5.1 移植清单](sensor-bringup.md#checklist) · [5.2 第一次读 ID](sensor-bringup.md#first-id) · [5.3 驱动结构](sensor-bringup.md#structure) · [5.4 线性模式与控制](sensor-bringup.md#mode-card)
+- [CSI-2 与媒体图](sensor.md)
 - [从 open 到 VB2 取帧](capture.md)
 - [编写 V4L2 单帧采集程序](capture-client.md)
 

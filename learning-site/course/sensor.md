@@ -1,24 +1,6 @@
-# 11　第一次让 sensor 送出正确的 RAW
+# 从 sensor 的 RAW 到接收端媒体图
 
-## 11.1 先填一张模式卡
-
-以历史运行基线填写：四条 D-PHY 数据 lane，线性 HDR0，RAW10；sensor 媒体总线格式尺寸 3864×2192，接收/裁切链路有 3840×2160，ISP 输出为 NV12。分辨率至少对应三个位置。把 Bayer 次序、位深、宽高、裁切、lane 数、link frequency 和帧间隔分别记下来。只写“4K 模式”，后面无法判断哪一层错了。
-
-~~~bash
-cd atk_dlrv1126b_linux6.1_sdk/kernel-6.1
-rg -n 'supported_modes|imx415_(find_best_fit|set_fmt|set_ctrl)|__imx415_start_stream' drivers/media/i2c/imx415.c
-rg -n 'link_freq_items|hts_def|vts_def|hdr_mode' drivers/media/i2c/imx415.c | head -45
-~~~
-
-## 11.2 把 set_fmt、controls、s_stream 读成三段
-
-<Sdk id="mode" />
-
-`imx415_set_fmt` 在 mutex 内从支持模式中找匹配，回填实际 width/height/code。TRY 的结果用于探索；ACTIVE 分支更新当前模式和 HBLANK、VBLANK、link frequency、pixel rate 等 controls。应用请求了某个尺寸，实际得到什么要读回。`imx415_set_ctrl` 把曝光、模拟增益等控制翻译成此芯片的约束和寄存器写入。VBLANK 改变帧长度时，可用曝光行数上界也会变化。注意该 SDK 的 HDR 分支使用专门的曝光接口。
-
-<Sdk id="stream" />
-
-普通开流分支先写 `global_reg_list` 和 `cur_mode->reg_list`，用 `__v4l2_ctrl_handler_setup` 应用缓存控制，再写 `IMX415_REG_CTRL_MODE` 退出待机。任一写入失败要沿返回路径查 PM 引用和 streaming 标志，不能只看应用说“已启动”。模式表里有寄存器地址、值、表结束与延时记号；从数据手册核对单位和允许组合，避免凭相邻模式推断任意 FPS 都可设。
+先读[移植清单、读 ID 与线性模式](sensor-bringup.md)。以下接着跟像素路径。
 
 ## 11.3 D-PHY、CSI-2、CIF 和 ISP 分别干什么
 
