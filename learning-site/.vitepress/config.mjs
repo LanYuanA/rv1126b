@@ -17,8 +17,8 @@ const sections = [
     ['2.4–2.10　字符驱动的注册与寿命', 'char-driver'],
   ]],
   ['卷3　Linux 内核核心子系统', [
-    ['GIC、中断与并发锁', 'interrupts'],
-    ['poll、等待队列与进程调度', 'process'],
+    ['3.1–3.2　进程与调度器', 'process'],
+    ['3.3–3.6　中断、等待、锁与时间', 'interrupts'],
     ['页表、分配器与 DMA', 'memory'],
     ['文件系统、页缓存与录像写回', 'storage'],
   ]],

@@ -20,8 +20,8 @@
 
 ### 卷3　Linux 内核核心子系统
 
-- [GIC、中断与并发锁](interrupts.md)
-- [poll、等待队列与进程调度](process.md)
+- [3.1 进程、线程与共享资源](process.md#tasks) · [3.2 唤醒、运行队列与切入](process.md#wakeup)
+- [3.3 GIC 与通用 IRQ](interrupts.md#irq) · [3.4 延后处理与等待条件](interrupts.md#deferred) · [3.5 锁与对象寿命](interrupts.md#locks) · [3.6 时间戳与帧间隔](interrupts.md#clocks)
 - [页表、分配器与 DMA](memory.md)
 - [文件系统、页缓存与录像写回](storage.md)
 

@@ -1,57 +1,151 @@
-# 05 实作　从 poll 和 pipe 学习进程、睡眠与调度延迟
+# 谁在等帧，醒来后又是谁在等 CPU？
 
-## 同一个文件接口，怎样等待异步生产者
+摄像头已经写完一帧，应用却过了几毫秒才从 poll 返回。要拆解这几毫秒，先认清现场中的三个角色：持有设备 fd 的进程、等待事件的线程、最后真正执行这个线程的 CPU。下面用一根 pipe 做生产者和消费者，分别改变文件引用的寿命和线程被选中运行的时间。
 
-在 WSL 运行。父进程只等可读事件，子进程延后写一个字节。`fork` 复制 fd 表，共享底层 pipe 对象；关闭两边不用的端点，才能在最后一个 writer 退出时识别 EOF。
+## 3.1 进程、线程与共享资源 {#tasks}
 
-~~~python
-import os, select, time
-r, w = os.pipe()
-pid = os.fork()
-if pid == 0:
-    os.close(r)
-    time.sleep(0.05)
-    os.write(w, b"F")
-    os.close(w)
-    os._exit(0)
-os.close(w)
-try:
-    p = select.poll()
-    p.register(r, select.POLLIN)
-    start = time.monotonic_ns()
-    events = p.poll(2000)
-    assert events
-    print(os.read(r, 1), "等待毫秒", (time.monotonic_ns()-start)/1e6)
-    print("全部写端关闭后的读取", os.read(r, 1))
-finally:
-    os.close(r)
-    os.waitpid(pid, 0)
-~~~
+假设一个录像进程有采集和写盘两个线程。Linux 会给两个可调度任务各留一份 task_struct。程序读到的进程号通常是线程组 ID（TGID），每个线程还有自己的 TID。拿应用日志里的进程号去匹配调度轨迹，可能恰好把真正等帧的线程漏掉。
 
-子进程的 `sleep` 让出 CPU，唤醒后进入可运行状态。父进程在等待期间可以被切走，时间差包括定时唤醒、调度、写 pipe、唤醒读者、父进程切入。单次输出无法量出调度器独有的成本。若父进程保留自己的写端，第二次 read 可能一直等不到 EOF。这是 fd 泄漏改变控制流的一个小例子。
-
-## 沿源码找到“检查—登记—再检查”
+在 WSL 从任意目录运行。先预测同一进程两次打印的哪一列相同。实际的数字会随运行变化。
 
 ~~~bash
-cd atk_dlrv1126b_linux6.1_sdk/kernel-6.1
-rg -n 'pipe_poll|poll_wait|wake_up_interruptible_sync_poll' fs/pipe.c
-rg -n 'do_sys_poll|do_poll|poll_schedule_timeout' fs/select.c
-rg -n 'try_to_wake_up|__schedule\(' kernel/sched/core.c | head -20
+python3 - <<'PYTEST'
+import os
+import threading
+def show(name):
+    tid = threading.get_native_id()
+    with open(f"/proc/self/task/{tid}/status") as status:
+        fields = dict(line.split(":", 1) for line in status if ":" in line)
+    print(name, "getpid", os.getpid(), "Tgid", fields["Tgid"].strip(),
+          "Tid", fields["Pid"].strip())
+show("主线程")
+worker = threading.Thread(target=show, args=("工作线程",))
+worker.start()
+worker.join()
+PYTEST
 ~~~
 
-poll 把多个 fd 的等待队列与一次系统调用联系起来。驱动 poll 回调向框架登记等待者，并返回此刻可读/可写的 mask。内核在必要时睡眠，醒来重新检查；可能同时出现 POLLIN 和 POLLHUP，所以要先取完剩余数据。相机的完成队列也允许等待事件，producer、可读条件和 EOF 规则则与 pipe 不同。
+在主线程行，三个数相等；工作线程的前两列与主线程相同，Tid 变了。每个线程有独立的寄存器现场、栈与调度状态。普通 POSIX 线程共享地址空间和 fd 表，所以写盘线程 close 某个共享 fd，采集线程再使用那个编号就可能失败，甚至碰上编号已被新打开的文件复用。
 
-## 任务状态、调度类和优先级反转
+### fork 后各有一份 fd 表，为什么还收不到 EOF？
+
+打开 SDK 的 copy_files 和 copy_mm。先看是否设置 CLONE_FILES：设置时增加同一 files_struct 的引用，否则复制 fd 表，复制出的条目仍可引用原来的 struct file。CLONE_VM 控制是否共享 mm。普通 fork 后父子有各自的地址空间，私有可写页常用写时复制实现。已有的 pipe 是内核里的同一个对象，两张 fd 表都能引用它。
+
+<Sdk id="task-copy-files" />
+<Sdk id="task-copy-mm" />
+
+在 WSL 执行。父进程创建 pipe 后 fork，子进程写一个字节并退出。父进程在 waitpid 成功后才继续观察，这样能排除“子进程还没跑到 close”这个干扰。读端设置非阻塞，空读和 poll 都有明确的结束条件。
+
+~~~bash
+python3 - <<'PYTEST'
+import errno
+import os
+import select
+
+for keep_writer in (False, True):
+    r, w = os.pipe2(os.O_NONBLOCK)
+    child = os.fork()
+    if child == 0:
+        os.close(r)
+        os.write(w, b"F")
+        os.close(w)
+        os._exit(0)
+    try:
+        if not keep_writer:
+            os.close(w)
+            w = None
+        _, status = os.waitpid(child, 0)
+        assert os.waitstatus_to_exitcode(status) == 0
+        print("父进程保留写端", keep_writer, "已有数据", os.read(r, 1))
+        poller = select.poll()
+        poller.register(r, select.POLLIN)
+        print("挂断", any(mask & select.POLLHUP for _, mask in poller.poll(20)))
+        try:
+            print("再次读取", os.read(r, 1))
+        except BlockingIOError as exc:
+            print("再次读取", errno.errorcode[exc.errno])
+    finally:
+        if w is not None:
+            os.close(w)
+        os.close(r)
+PYTEST
+~~~
+
+| 父进程的动作 | 子进程退出且读走 F 后 | 原因 |
+| --- | --- | --- |
+| 及时关闭自己的写端 | 挂断 True，再次读取为空 | 缓冲已空，最后一个写端引用也已释放 |
+| 留着自己的写端 | 挂断 False，再次读取报 EAGAIN | 父进程仍能写入。若改为阻塞读，且没有人写入或关闭，这里可能一直等待 |
+
+单线程子进程 exit 时会释放文件引用，结束后的退出状态可以留给父进程 wait；退出后尚待回收状态的子进程称为僵尸。保留这个等待状态不会让其继续持有 pipe 写端。exec 则是当前任务换入新程序映像，成功时调用点不会返回；带 FD_CLOEXEC 的描述符会在这个过程中关闭。录像程序若启动辅助进程，应同时审查 fork 后谁关闭哪端，以及 exec 时还会留下哪些 fd。两者都可能改变 EOF 出现的时间。
+
+**复盘。** 如果真正退出的只是同进程的工作线程，能指望它退出时替整个进程关掉写端吗？先在纸上画 fd 表的所有者。普通线程退出只少了一个共享者，其他线程仍然使用同一张表。这个区别决定了应该在哪里编写显式关闭逻辑。
+
+## 3.2 就绪、唤醒与真正切入 {#wakeup}
+
+想象读者线程对空 pipe 调用 poll。驱动登记等待队列并检查就绪条件，框架在需要时让线程睡眠。写者发布数据并唤醒队列，调度器才有机会安排读者运行。下面这个 WSL 实验用单调时钟，在读者侧标记开始和结束，在写者侧标记写入前的时刻。先判断能否从这三个数算出读者等 CPU 的时间。
+
+~~~bash
+python3 - <<'PYTEST'
+import os
+import select
+import threading
+import time
+
+r, w = os.pipe()
+ready = threading.Event()
+marks = {}
+def produce():
+    ready.wait()
+    time.sleep(0.02)
+    marks["before_write"] = time.monotonic_ns()
+    os.write(w, b"F")
+
+t = threading.Thread(target=produce)
+t.start()
+try:
+    poller = select.poll()
+    poller.register(r, select.POLLIN)
+    start = time.monotonic_ns()
+    ready.set()
+    assert poller.poll(2000), "两秒内未观察到数据"
+    assert os.read(r, 1) == b"F"
+    end = time.monotonic_ns()
+    print("从开始等到读完(us)", (end-start)//1000)
+    print("从准备写到读完(us)", (end-marks["before_write"])//1000)
+finally:
+    t.join()
+    os.close(w)
+    os.close(r)
+PYTEST
+~~~
+
+第一项包含生产者人为等待的约 20 ms。第二项包含写系统调用、事件发布以及读者返回用户态和读取的开销。即使第二项很大，也缺少两个边界：读者何时变成 runnable，何时真正得到 CPU。上例没有开启系统追踪，甚至可能在读者进入内核等待之前写者已经写完；两端时间无法证明发生过一次睡眠。
+
+### 用两个调度事件配出哪一段时间？
 
 <Sdk id="scheduler-wakeup" />
+<Sdk id="sched-fair-runtime" />
+<Sdk id="sched-fair-pick" />
 
-task_struct 描述调度实体等状态，进程中的多个线程各自可调度，通常共享地址空间和文件表。睡眠线程未占用执行槽；变为 runnable 后仍需在合适 CPU 的 runqueue 上等待。在这版 6.1 源码看 `kernel/sched/fair.c` 的 `update_curr`、`pick_next_task_fair`，理解普通调度实体的虚拟运行时间和权重。实时类还有不同策略，盲目提高采集线程优先级可能饿死写盘或其他服务。
+在 try_to_wake_up 中找任务状态检查和目标 CPU 的选择。任务可以进入某个 CPU 的运行队列，也可在迁移后到另一个 CPU 执行。源码里的 TASK_RUNNING 涵盖就绪和正在运行两种情况；只看 /proc 的瞬时 R 无法分出其间的等待。再看普通调度类 update_curr：把当前实体实际运行增量按权重换算，累加到 vruntime；pick_next_task_fair 从可运行实体中选择。权重影响竞争 CPU 的份额。组调度、亲和性、更高优先级调度类都会影响某个线程下一次何时运行。
 
-一个高优先级取帧线程等低优先级线程持有的锁，而中优先级线程持续抢占锁持有者，是优先级反转。先缩短临界区、把耗时 I/O 移出锁；需要优先级继承时核对所用锁是否提供它。判断一次延迟可对齐 `sched_wakeup` 和真正切入的 `sched_switch`，同时记录 CPU 迁移与当时竞争者。超时、调度延迟、设备未完成分别可由不同实验证据支持。
+下表是**人工给定的事件样本**，时钟统一，单位 µs。目标读者 TID 为 72。筛选 wakeup 看被唤醒的 pid；筛选 switch 看 next_pid。事件行开头的当前任务可能是写者。
 
-**追问**　spin 忙等能缩短帧延迟吗？要看预计等待时长、上下文、CPU 数和竞争。为等一帧忙转约 33 ms 会占用应该留给处理线程的 CPU。能用事件通知时先测事件链，再决定优化。接下来解释线程各自看到的虚拟地址。[页表与 DMA](memory.md)
+| 时间 | 记录 CPU | 事件 | 应如何配对 |
+| ---: | ---: | --- | --- |
+| 1000 | 0 | sched_wakeup pid=72 target_cpu=1 | 记录等待起点 |
+| 1050 | 1 | sched_switch next_pid=88 | 切入其他任务 |
+| 1370 | 1 | sched_switch next_pid=72 | 读者本次等待可计算为 1370−1000=370 µs |
+| 1420 | 1 | 读者在用户态记下已读一字节 | 后续 50 µs 包含返回与读操作 |
+| 2100 | 0 | sched_wakeup pid=72，之后记录结束 | 缺少下一次切入，结果记为不可判定 |
 
-## 把超时、就绪和结束放进同一个对照
+若看见线程被抢占时仍 runnable，之后重新切入之前可能没有新的 wakeup。那一段用 switch-out 与 switch-in 配对，并保留切出状态。统计真实板端时还应记录 TID、运行负载、CPU 亲和性、trace 时钟、丢失记录和样本数；再在相同分辨率、帧率与录像负载下比较分布。单次最慢帧可回到时间线核查。
+
+### 为什么提高采集线程优先级有时仍等不到帧？
+
+当采集线程在等设备事件时，即使 CPU 空闲它也无帧可取。若高优先级采集线程等低优先级写盘线程手中的 mutex，而中优先级线程持续占用 CPU，锁持有者可能迟迟无法运行，形成优先级反转。能否继承优先级取决于锁的实现。先找锁持有者与临界区，把阻塞 I/O 移出共享锁；若追踪显示采集线程醒后确实长期等 CPU，再检查调度类、竞争者、亲和性及迁移。
+
+### 把超时、就绪和结束放进同一个对照
 
 在 WSL 运行。保持同一对 pipe fd，先空等一次，再写入两个字节并关闭写端。第一次等待没有生产事件。第二次同时存在可读数据和结束标志，因此需要先读完数据。
 

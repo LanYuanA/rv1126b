@@ -5,6 +5,16 @@ const sensor = kernel + 'drivers/media/i2c/imx415.c'
 const i2cCore = kernel + 'drivers/i2c/i2c-core-base.c'
 const i2cController = kernel + 'drivers/i2c/busses/i2c-rk3x.c'
 export const sources = {
+  'gic-translate': [kernel + 'drivers/irqchip/irq-gic.c', 1200],
+  'rk-i2c-irq-register': [i2cController, 2002],
+  'isp-done-task': [isp + 'capture.c', 1785],
+  'completion-signal': [kernel + 'kernel/sched/completion.c', 28],
+  'v35-buffer-time': [isp + 'capture_v35.c', 1135],
+  'hrtimer-range': [kernel + 'kernel/time/hrtimer.c', 1333],
+  'task-copy-files': [kernel + 'kernel/fork.c', 1620],
+  'task-copy-mm': [kernel + 'kernel/fork.c', 1563],
+  'sched-fair-runtime': [kernel + 'kernel/sched/fair.c', 882],
+  'sched-fair-pick': [kernel + 'kernel/sched/fair.c', 7793],
   'arm64-svc': [kernel + 'arch/arm64/kernel/entry-common.c', 649],
   'arm64-dispatch': [kernel + 'arch/arm64/kernel/syscall.c', 201],
   'vfs-path-open': [kernel + 'fs/namei.c', 3763],
