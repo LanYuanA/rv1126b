@@ -2,6 +2,8 @@
 const kernel = 'kernel-6.1/'
 const isp = kernel + 'drivers/media/platform/rockchip/isp/'
 const sensor = kernel + 'drivers/media/i2c/imx415.c'
+const i2cCore = kernel + 'drivers/i2c/i2c-core-base.c'
+const i2cController = kernel + 'drivers/i2c/busses/i2c-rk3x.c'
 export const sources = {
   'vfs-open': [kernel + 'fs/open.c', 863],
   'char-open': [kernel + 'fs/char_dev.c', 373],
@@ -11,10 +13,30 @@ export const sources = {
   'irq': [kernel + 'drivers/irqchip/irq-gic.c', 370],
   'vm': [kernel + 'mm/memory.c', 4138],
   'board-dts': [kernel + 'arch/arm64/boot/dts/rockchip/rv1126b-alientek.dtsi', 489],
-  'power': [sensor, 2601],
-  'i2c-controller': [kernel + 'drivers/i2c/busses/i2c-rk3x.c', 1965],
-
+  'power': [sensor, 2604],
+  'i2c-soc-node': [kernel + 'arch/arm64/boot/dts/rockchip/rv1126b.dtsi', 2539],
+  'i2c-adapter-setup': [i2cController, 1953],
+  'i2c-controller': [i2cController, 1965],
+  'i2c-of-enum': [kernel + 'drivers/i2c/i2c-core-of.c', 22],
+  'i2c-new-client': [i2cCore, 966],
+  'i2c-client-name': [i2cCore, 877],
+  'i2c-board-info': [kernel + 'include/linux/i2c.h', 452],
+  'i2c-match': [i2cCore, 139],
+  'i2c-probe-call': [i2cCore, 588],
+  'imx415-driver': [sensor, 3366],
+  'imx415-publish': [sensor, 3281],
+  'imx415-id-defs': [sensor, 81],
+  'imx415-check-id': [sensor, 3127],
+  'imx415-write': [sensor, 1358],
+  'i2c-msg': [kernel + 'include/uapi/linux/i2c.h', 73],
   'i2c-read': [sensor, 1408],
+  'i2c-core-xfer': [i2cCore, 2313],
+  'rk-i2c-algorithm': [i2cController, 1813],
+  'rk-i2c-setup': [i2cController, 1426],
+  'rk-i2c-start': [i2cController, 626],
+  'rk-i2c-wait': [i2cController, 1585],
+  'rk-i2c-finish': [i2cController, 880],
+  'rk-i2c-irq': [i2cController, 918],
   'probe': [sensor, 3163],
   'mode': [sensor, 1487],
   'stream': [sensor, 2487],

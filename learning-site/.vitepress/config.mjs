@@ -23,6 +23,9 @@ const chapters = [
     ['08　DTS、DTB 与设备模型', 'devicetree'],
     ['09　引脚、时钟、电源与 PM', 'pins'],
     ['10　I2C 两类驱动与 probe', 'i2c'],
+    ['I2C 上篇　两根线与三种地址', 'i2c-wire'],
+    ['I2C 中篇　从设备树到寄存器读', 'i2c-probe'],
+    ['I2C 下篇　中断、等待与故障定位', 'i2c-irq'],
   ]],
   ['第四篇　从像素到应用', [
     ['11　模式表、CSI-2 与媒体图', 'sensor'],
