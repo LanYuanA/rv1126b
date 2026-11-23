@@ -31,8 +31,8 @@
 
 - [4.1 device、driver 与 bus](device-model.md#objects) · [4.2 platform 与 MMIO](device-model.md#platform) · [4.3 板文件](device-model.md#board-data)
 - [4.4 DTS 到 DTB](devicetree.md#dtb) · [4.5 匹配、探测与回退](devicetree.md#probe)
-- [引脚、时钟、电源与运行时 PM](pins.md)
-- [I2C 与 IMX415 probe](i2c.md)
+- [4.6 pinctrl](pins.md#pinmux) · [4.7 GPIO](pins.md#gpio) · [4.8 时钟](pins.md#clock) · [4.9 regulator](pins.md#rails) · [4.10 复位](pins.md#reset) · [4.11 runtime PM](pins.md#pm)
+- [4.12 I2C 与第一笔组合读](i2c.md)
   - [I2C 上篇 · 两根线与三种地址](i2c-wire.md)
   - [I2C 中篇 · 从设备树到寄存器读](i2c-probe.md)
   - [I2C 下篇 · 中断、等待与故障定位](i2c-irq.md)

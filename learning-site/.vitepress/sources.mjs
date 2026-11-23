@@ -6,6 +6,14 @@ const i2cCore = kernel + 'drivers/i2c/i2c-core-base.c'
 const i2cController = kernel + 'drivers/i2c/busses/i2c-rk3x.c'
 const cmaSg = kernel + 'drivers/media/common/videobuf2/videobuf2-cma-sg.c'
 export const sources = {
+  'core-pinctrl-bind': [kernel + 'drivers/base/pinctrl.c', 21],
+  'gpio-output-logical': [kernel + 'drivers/gpio/gpiolib.c', 2416],
+  'ccf-set-rate': [kernel + 'drivers/clk/clk.c', 2503],
+  'regulator-bulk-on': [kernel + 'drivers/regulator/core.c', 4964],
+  'reset-framework': [kernel + 'drivers/reset/core.c', 530],
+  'sensor-power-down': [sensor, 2668],
+  'sensor-stream-pm': [sensor, 2530],
+  'sensor-runtime-pm': [sensor, 2740],
   'device-add-instance': [kernel + 'drivers/base/core.c', 3578],
   'device-bus-add': [kernel + 'drivers/base/bus.c', 443],
   'device-attach-match': [kernel + 'drivers/base/dd.c', 906],
