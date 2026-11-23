@@ -5,6 +5,16 @@ const sensor = kernel + 'drivers/media/i2c/imx415.c'
 const i2cCore = kernel + 'drivers/i2c/i2c-core-base.c'
 const i2cController = kernel + 'drivers/i2c/busses/i2c-rk3x.c'
 export const sources = {
+  'arm64-entry': [kernel + 'arch/arm64/kernel/head.S', 468],
+  'start-kernel': [kernel + 'init/main.c', 939],
+  'prepare-root': [kernel + 'init/main.c', 1851],
+  'kernel-init': [kernel + 'init/main.c', 1748],
+  'kconfig-defconfig': [kernel + 'scripts/kconfig/Makefile', 93],
+  'imx415-kconfig': [kernel + 'drivers/media/i2c/Kconfig', 810],
+  'imx415-kbuild': [kernel + 'drivers/media/i2c/Makefile', 106],
+  'sdk-multi-dtb': ['device/rockchip/common/scripts/mk-kernel.sh', 88],
+  'module-vermagic': [kernel + 'include/linux/vermagic.h', 42],
+  'modpost-vermagic': [kernel + 'scripts/mod/modpost.c', 1951],
   'vfs-open': [kernel + 'fs/open.c', 863],
   'char-open': [kernel + 'fs/char_dev.c', 373],
   'misc-open': [kernel + 'drivers/char/misc.c', 100],

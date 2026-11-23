@@ -76,4 +76,29 @@ finally:
 
 在允许加载且与构建完全匹配的隔离内核上，完整顺序是先 `uname -r` 并核对 `modinfo ./rvnote.ko`，再以具备模块权限的账户 `insmod ./rvnote.ko`。用 `ls -l /dev/rvnote` 和 `cat /sys/class/misc/rvnote/dev` 验证节点与设备号，运行上面的 Python 断言，待全部 fd 关闭后 `rmmod rvnote` 并核对节点退出。AArch64 模块已在 WSL 交叉编译通过。加载、运行断言和卸载仍待匹配的实验内核验证。
 
-**面试追问**　`echo hello > /dev/rvnote` 后用另一个 `cat` 为何读空？两个命令分别 open，首个实例已经释放。即使硬件完全相同，驱动也可定义不同的共享语义。设备异步通知应用时，还要追踪中断和等待队列。[IRQ、等待和调度](interrupts.md)
+## 4.4 模块生成后，怎样检查它与构建树的关系
+
+在 WSL 仓库根目录执行。交叉工具链中的 `readelf` 可以直接读取上一节生成的 `.ko`，包括模块元数据和需要内核提供的符号。
+
+~~~bash
+(
+set -euo pipefail
+sdk="$PWD/atk_dlrv1126b_linux6.1_sdk"
+base="$sdk/output/kernel-baseline/normal"
+tool="$sdk/prebuilts/gcc/linux-x86/aarch64/gcc-arm-10.3-2021.07-x86_64-aarch64-none-linux-gnu/bin/aarch64-none-linux-gnu-readelf"
+mod=output/textbook-check/char/rvnote.ko
+cat "$base/include/config/kernel.release"
+"$tool" -p .modinfo "$mod" | rg 'vermagic=|name='
+"$tool" -Ws "$mod" | rg 'UND.*misc_(register|deregister)'
+rg '[[:space:]]misc_(register|deregister)[[:space:]]' "$base/Module.symvers"
+)
+~~~
+
+`kernel.release` 给出构建树的发布字符串。`scripts/mod/modpost.c` 生成的模块元数据引用 `VERMAGIC_STRING`，其中包含发布字符串和若干构建特征。`misc_register`、`misc_deregister` 在模块的符号表中是 `UND`，表示由内核解析。`Module.symvers` 中可查到相应导出记录。当启用 `CONFIG_MODVERSIONS` 时，还要核对符号版本。即使实际板端的 `uname -r` 与构建树相同，也只完成了发布字符串这一项核对。
+
+<Sdk id="module-vermagic" />
+<Sdk id="modpost-vermagic" />
+
+本次交叉构建得到 `vermagic=6.1.141 SMP mod_unload aarch64`，两条 `misc_*` 符号都能在 `Module.symvers` 中找到。目标板能否加载仍待在匹配的实验内核上验证。
+
+**面试追问。** `echo hello > /dev/rvnote` 后用另一个 `cat` 为何读空？两个命令分别 open，首个实例已经释放。状态归属可回读 `note_open` 与 `file->private_data`。设备异步通知应用时，还要追踪中断和等待队列。[IRQ、等待和调度](interrupts.md)

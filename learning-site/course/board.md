@@ -38,4 +38,32 @@ adb shell 'cat /proc/mounts | head -12; ls /dev/media*'
 
 新板日志按同一次启动记五项：板型、运行内核、配置、活动设备树、媒体拓扑。单存一张彩色图，不能回答哪条链路产出了它。先画出 sensor → 接收端 → ISP → video node，再给每一箭头留出一个可观测点。工作区的 `mynote/01` 保存构建基线，`04` 保存板级配置，`05` 有可点的本机代码行号。实验成绩写回这些主题。
 
-**本节验收**　面对“WSL 编译成功，板子为什么还是旧行为”，能分别指出构建目录、实际选择的启动镜像和运行证据。下一节把源码变成能识别架构的三个产物。[编译与启动物料](build.md)
+## 1.4 离线复盘一次原厂启动
+
+在 WSL 项目根目录执行。下面读取工作区以前保存的板端内核日志，可以先用它练习定位，不需要连板。没有这份本地产物时，可用表中的实测摘录做同样的判断。
+
+~~~bash
+log=output/camera-check/dmesg-before.log
+rg -n 'Linux version|Machine model|Kernel command line|VFS: Mounted root|Run .+ as init process' "$log"
+~~~
+
+| 实测标志 | 它把排查推进到哪一步 |
+| --- | --- |
+| `1.570848`，`Linux version 6.1.141` | 已进入内核，版本字符串描述这次运行的镜像 |
+| `1.575822`，`Machine model: Alientek RV1126B Board` | 内核读到了固件传入的板型描述。多个 DTB 可以共用这个字符串 |
+| `1.633560`，`Kernel command line: storagemedia=emmc …` | 可以继续核对传递给内核的 `root=`、`rootwait` 与 console 参数 |
+| `3.303258`，`VFS: Mounted root (ext4 filesystem) on device 179:6.` | 本次内核已挂载根文件系统，设备号用于与块设备记录对照 |
+| `3.309361`，`Run /sbin/init as init process` | 内核正尝试执行 init。要证明用户态服务起来了，还需查看 PID 1 或后续服务日志 |
+
+先找到最后一个明确完成的步骤。例如已看到挂载成功，但紧跟着出现 init 执行失败，优先检查根文件系统里的 init 路径及 ELF 解释器。若串口已经显示启动，而 ADB 没有设备，先从串口确认系统和 adbd 的状态，同时确认 WSL 查询的是哪个 ADB 服务。上面的日志由内核保存，从它开头看不到 U-Boot 属于正常现象。要判断引导器到底选择了哪个配置，需要串口的前段记录。
+
+## 1.5 在源码里对照三个启动标志
+
+`head.S` 的 `primary_entry` 保存引导参数并建立早期执行环境，后续经 `__primary_switched` 进入 `start_kernel`。沿 `init/main.c` 读到 `kernel_init_freeable`，可找到等待初始化并在适用分支调用 `prepare_namespace` 的位置。最后回到 `kernel_init` 看怎样尝试执行 init。存在可用的 initramfs 入口时，根文件系统切换可以交给早期用户态处理。
+
+<Sdk id="arm64-entry" />
+<Sdk id="start-kernel" />
+<Sdk id="prepare-root" />
+<Sdk id="kernel-init" />
+
+**复盘。** 只拿到 `Linux version` 和 `Machine model` 时，能确认当前板子使用的是你刚编译的 DTB 吗？这两条只给内核版本字符串与活动树中的板型。进一步应对照引导日志中的所选配置与活动树里的具体节点、属性，再结合构建产物记录。内核和设备树可以分别更新。[内核构建与产物](build.md)
