@@ -24,7 +24,8 @@ const sections = [
     ['3.13–3.15　DMA、IOMMU 与共享缓冲', 'dma'],
   ]],
   ['卷4　Linux 设备模型与板级资源', [
-    ['DTS、DTB 与设备模型', 'devicetree'],
+    ['4.1–4.3　设备模型、MMIO 与板文件', 'device-model'],
+    ['4.4–4.5　设备树与驱动绑定', 'devicetree'],
     ['引脚、时钟、电源与运行时 PM', 'pins'],
     ['I2C 与 IMX415 probe', 'i2c'],
     ['I2C 上篇 · 两根线与三种地址', 'i2c-wire'],

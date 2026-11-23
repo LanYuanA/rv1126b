@@ -6,6 +6,17 @@ const i2cCore = kernel + 'drivers/i2c/i2c-core-base.c'
 const i2cController = kernel + 'drivers/i2c/busses/i2c-rk3x.c'
 const cmaSg = kernel + 'drivers/media/common/videobuf2/videobuf2-cma-sg.c'
 export const sources = {
+  'device-add-instance': [kernel + 'drivers/base/core.c', 3578],
+  'device-bus-add': [kernel + 'drivers/base/bus.c', 443],
+  'device-attach-match': [kernel + 'drivers/base/dd.c', 906],
+  'device-really-probe': [kernel + 'drivers/base/dd.c', 584],
+  'platform-rk-map': [i2cController, 1966],
+  'platform-rk-access': [i2cController, 312],
+  'legacy-board-chips': [kernel + 'arch/arm/mach-orion5x/dns323-setup.c', 463],
+  'legacy-board-select': [kernel + 'arch/arm/mach-orion5x/dns323-setup.c', 620],
+  'legacy-info-register': [kernel + 'drivers/i2c/i2c-boardinfo.c', 51],
+  'sensor-probe-resources': [sensor, 3238],
+  'sensor-probe-cleanup': [sensor, 3319],
   'camera-dma-alloc': [cmaSg, 204],
   'camera-dma-prepare': [cmaSg, 272],
   'camera-sg-ops': [cmaSg, 738],

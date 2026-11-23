@@ -29,7 +29,8 @@
 
 ### 卷4　Linux 设备模型与板级资源
 
-- [DTS、DTB 与设备模型](devicetree.md)
+- [4.1 device、driver 与 bus](device-model.md#objects) · [4.2 platform 与 MMIO](device-model.md#platform) · [4.3 板文件](device-model.md#board-data)
+- [4.4 DTS 到 DTB](devicetree.md#dtb) · [4.5 匹配、探测与回退](devicetree.md#probe)
 - [引脚、时钟、电源与运行时 PM](pins.md)
 - [I2C 与 IMX415 probe](i2c.md)
   - [I2C 上篇 · 两根线与三种地址](i2c-wire.md)
