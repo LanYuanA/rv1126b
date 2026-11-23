@@ -8,7 +8,7 @@
 
 ### 卷1　接手 RV1126B 与开发环境
 
-- [新板、串口与运行基线](board.md)
+- [1.1 板卡、模组与原理图](board.md#hardware) · [1.2 WSL、串口与 ADB](board.md#terminals) · [1.3 路径、权限与进程](board.md#files)
 - [交叉编译、ELF 与启动产物](build.md)
 - [从函数指针到 file_operations](function-pointers.md)
 

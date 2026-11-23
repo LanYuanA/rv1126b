@@ -5,6 +5,10 @@ const sensor = kernel + 'drivers/media/i2c/imx415.c'
 const i2cCore = kernel + 'drivers/i2c/i2c-core-base.c'
 const i2cController = kernel + 'drivers/i2c/busses/i2c-rk3x.c'
 export const sources = {
+  'board-i2c-pins': [kernel + 'arch/arm64/boot/dts/rockchip/rv1126b-pinctrl.dtsi', 653],
+  'board-xclk-pin': [kernel + 'arch/arm64/boot/dts/rockchip/rv1126b-pinctrl.dtsi', 25],
+  'board-open-check': [kernel + 'fs/namei.c', 3218],
+  'board-proc-fd': [kernel + 'fs/proc/fd.c', 167],
   'read-fd-lookup': [kernel + 'fs/read_write.c', 602],
   'open-install-fd': [kernel + 'fs/open.c', 1324],
   'pipe-poll': [kernel + 'fs/pipe.c', 654],
