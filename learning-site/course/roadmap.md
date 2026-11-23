@@ -11,6 +11,7 @@
 
 ### 第二篇　Linux 内核与字符驱动
 
+- [基础讲义　从函数指针到 file_operations](function-pointers.md)　先在 WSL 编译一个 C 程序，再跟着一次打开找到驱动回调。第一次读到第 2 节，先预测读数，再运行核对。
 - [03　fd、系统调用与 VFS](first-lesson.md)
 - [04　写出第一个字符驱动](char-driver.md)
 - [05　GIC、中断与并发锁](interrupts.md)

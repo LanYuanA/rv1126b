@@ -3,7 +3,11 @@ const kernel = 'kernel-6.1/'
 const isp = kernel + 'drivers/media/platform/rockchip/isp/'
 const sensor = kernel + 'drivers/media/i2c/imx415.c'
 export const sources = {
+  'vfs-open': [kernel + 'fs/open.c', 863],
   'char-open': [kernel + 'fs/char_dev.c', 373],
+  'misc-open': [kernel + 'drivers/char/misc.c', 100],
+  'file-ops': [kernel + 'include/linux/fs.h', 2168],
+  'sensor-video-ops': [sensor, 2862],
   'irq': [kernel + 'drivers/irqchip/irq-gic.c', 370],
   'vm': [kernel + 'mm/memory.c', 4138],
   'board-dts': [kernel + 'arch/arm64/boot/dts/rockchip/rv1126b-alientek.dtsi', 489],

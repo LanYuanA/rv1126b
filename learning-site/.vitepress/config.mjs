@@ -11,6 +11,7 @@ const chapters = [
     ['02　交叉编译与启动产物', 'build'],
   ]],
   ['第二篇　Linux 内核与字符驱动', [
+    ['基础讲义　从函数指针到 file_operations', 'function-pointers'],
     ['03　fd、系统调用与 VFS', 'first-lesson'],
     ['04　写出第一个字符驱动', 'char-driver'],
     ['05　GIC、中断与并发锁', 'interrupts'],
