@@ -2,66 +2,74 @@
 
 从一块新板开始，最后交付三个可验收的东西：一条能解释到硬件与内核的成像链，一套经过测量的并发相机方案，一份能说明性能变化和误报边界的调试报告。已有默认固件能出图，适合作为“尚未适配的新板”实验的对照组。学习时每次只做一小节，记录观察、推理和疑问，确认后再往下走。
 
-## 按章节学习
+## 八卷开发路线
 
-### 第一篇　接手一块新板
+卷序对应工作区分章计划。下方链接指向已经有正文的主题，其余细目随验证逐步补入。
 
-- [01　新板、串口与运行基线](board.md)
-- [02　交叉编译与启动产物](build.md)
+### 卷1　接手 RV1126B 与开发环境
 
-### 第二篇　Linux 内核与字符驱动
+- [新板、串口与运行基线](board.md)
+- [交叉编译、ELF 与启动产物](build.md)
+- [从函数指针到 file_operations](function-pointers.md)
 
-- [从函数指针到 file_operations](function-pointers.md)　先在 WSL 编译一个 C 程序，再跟着一次打开找到驱动回调。第一次读到第 2 节，先预测读数，再运行核对。
-- [03　fd、系统调用与 VFS](first-lesson.md)
-- [04　写出第一个字符驱动](char-driver.md)
-- [05　GIC、中断与并发锁](interrupts.md)
-- [实作　poll、进程与调度](process.md)
-- [06　页表、分配器与 DMA](memory.md)
-- [07　文件系统与录像写回](storage.md)
+### 卷2　从应用接口到第一个字符驱动
 
-### 第三篇　板级适配
+- [fd、系统调用与 VFS](first-lesson.md)
+- [编写、注册与构建字符驱动](char-driver.md)
 
-- [08　DTS、DTB 与设备模型](devicetree.md)
-- [09　引脚、时钟、电源与 PM](pins.md)
-- [10　I2C 两类驱动与 probe](i2c.md)
-  - [两根线、三种地址与总线对象](i2c-wire.md)
-  - [DTB 枚举、驱动匹配与两条消息](i2c-probe.md)
-  - [控制器中断、错误传播与本板答辩](i2c-irq.md)
+### 卷3　Linux 内核核心子系统
 
-### 第四篇　从像素到应用
+- [GIC、中断与并发锁](interrupts.md)
+- [poll、等待队列与进程调度](process.md)
+- [页表、分配器与 DMA](memory.md)
+- [文件系统、页缓存与录像写回](storage.md)
 
-- [11　模式表、CSI-2 与媒体图](sensor.md)
-- [12　open 到 VB2 取帧](capture.md)
-- [实作　写单帧采集程序](capture-client.md)
-- [13　GStreamer 与 appsink](gstreamer.md)
+### 卷4　Linux 设备模型与板级资源
 
-### 第五篇　成像与并发产品功能
+- [DTS、DTB 与设备模型](devicetree.md)
+- [引脚、时钟、电源与运行时 PM](pins.md)
+- [I2C 与 IMX415 probe](i2c.md)
+  - [I2C 上篇 · 两根线与三种地址](i2c-wire.md)
+  - [I2C 中篇 · 从设备树到寄存器读](i2c-probe.md)
+  - [I2C 下篇 · 中断、等待与故障定位](i2c-irq.md)
 
-- [14　ISP、IQ 与 3A](isp.md)
-- [15　HDR、AI ISP 与变焦](advanced.md)
-- [16　四路分流与动态照片](multistream.md)
+### 卷5　从空白适配到 IMX415 第一帧
 
-### 第六篇　内核工程与答辩
+- [模式表、CSI-2 与媒体图](sensor.md)
+- [从 open 到 VB2 取帧](capture.md)
+- [编写 V4L2 单帧采集程序](capture-client.md)
 
-- [17　调试工具与告警排查](diagnostics.md)
-- [18　裁剪、依赖与回归](trimming.md)
-- [19　FrameScope 项目实作设计](framescope.md)
-- [20　项目答辩与面试追问](defense.md)
+### 卷6　相机应用、编码与多路分流
+
+- [GStreamer 与 appsink](gstreamer.md)
+- [四路分流与动态照片](multistream.md)
+
+### 卷7　成像、ISP 与高级控制
+
+- [ISP、IQ 与 3A](isp.md)
+- [HDR、AI ISP 与变焦](advanced.md)
+
+### 卷8　内核诊断、裁剪、FrameScope 与答辩
+
+- [调试工具与告警排查](diagnostics.md)
+- [内核裁剪、依赖与回归](trimming.md)
+- [FrameScope 设计与验证](framescope.md)
+- [项目答辩与面试追问](defense.md)
 
 ## 按现象查找排查入口
 
 | 你手上有什么 | 去哪里找下一个证据 |
 | --- | --- |
-| 一块板和 SDK，尚不清楚哪份代码在运行 | 第一篇。先拿板型、运行配置、设备树和编译产物 |
-| 能读 ID，但还没有彩色像素 | 第三、四篇。找 sensor stream、每段实体/pad、ISP 输出队列 |
-| 有图但某一分支慢、内存涨、关流后不回落 | 第二、五、六篇。用缓冲所有权、调度和写回设计单变量对照 |
+| 一块板和 SDK，尚不清楚哪份代码在运行 | 卷 1。先拿板型、运行配置、设备树和编译产物 |
+| 能读 ID，但还没有彩色像素 | 卷 4–5。找 sensor stream、每段实体/pad、ISP 输出队列 |
+| 有图但某一分支慢、内存涨、关流后不回落 | 卷 3、6、8。用缓冲所有权、调度和写回设计单变量对照 |
 | 要准备面试并给出具体工作量 | [案例答辩](defense.md)与[原作者资料](references.md)。把答案里的推断换成自己的证据 |
 
 ## 怎么动手，什么算真的做过
 
 1. 命令标有 WSL 时，从项目根目录开始。`adb shell '...'` 里的命令由板端执行。独立代码块各自从标明的目录开始；Python 围栏可保存到临时文件用 `python3 文件名` 执行。要查看厂商函数，在本地 `npm run dev` 展开「跟读源码」并点击带行号片段；静态版列出同位置的 VS Code 跳转命令。位置对应内核提交 `a04e4b3c`。
 2. [字符驱动](char-driver.md)、[采集客户端](capture-client.md) 和 [GStreamer 应用](gstreamer.md) 在正文展示仓库中的完整代码。先猜输出，再改一个条件。把第一条错误、排除它所需的观察、修改与回归按顺序写进同一主题笔记。
-3. 已有**板端**证据是原厂 6.1.141、3-001a 读到 0xe0、单路 4K NV12 短采集。此次**WSL 本地验证**包括 AArch64 模块与应用编译、离线 DTB 修改、Kconfig 差分、合成分流、日志重算。独立编译的内核和便笺模块仍待板端启动/加载。HDR、AI ISP、镜头能力、四路并发和相册兼容要按第五篇的条件另验。
+3. 已有**板端**证据是原厂 6.1.141、3-001a 读到 0xe0、单路 4K NV12 短采集。此次**WSL 本地验证**包括 AArch64 模块与应用编译、离线 DTB 修改、Kconfig 差分、合成分流、日志重算。独立编译的内核和便笺模块仍待板端启动/加载。HDR、AI ISP、镜头能力、四路并发和相册兼容要按卷 6、7 的条件另验。
 4. 没有板子时可以先做 fd、pipe、匿名内存、文件引用、合成视频和合成日志。涉及真实推流时先核对节点与占用。停止服务、重启和刷机要在明确恢复方案并确认之后开展。
 
-第一节的学习成果是一份可核对的板卡基线。要优先理解驱动形状，可以先从 [03 fd 与字符设备](first-lesson.md) 读到 [04 手写驱动](char-driver.md)，再回第一篇确认构建环境。
+第一节的学习成果是一份可核对的板卡基线。要优先理解驱动形状，可以先从 [03 fd 与字符设备](first-lesson.md) 读到 [04 手写驱动](char-driver.md)，再回卷 1 确认构建环境。

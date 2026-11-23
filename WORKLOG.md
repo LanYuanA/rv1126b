@@ -3,7 +3,7 @@
 ## 当前状态
 
 - 两个源码案例已完成。便笺驱动从函数指针追到字符设备回调，I2C 专题从设备树和消息追到控制器中断与本板日志。[函数指针与字符设备](learning-site/course/function-pointers.md) · [I2C 寄存器读取](learning-site/course/i2c.md)
-- 站点按主题维护技术笔记，后续按八卷计划扩写，各项实验分别记录复现情况。[开发路线](learning-site/course/roadmap.md) · [分章计划](mynote/06-八卷教材逐章教学设计.md)
+- 站点侧栏和总览已按分章计划重排为八卷。卷 2、卷 3 新增 fd 错误返回、poll 状态和 fork 映射实验，各项实验分别记录复现情况。[开发路线](learning-site/course/roadmap.md) · [分章计划](mynote/06-八卷教材逐章教学设计.md)
 
 - 原始内核编译与增量复查通过；新内核尚未部署/启动验证，摄像头现已通过原厂内核完成 4K NV12 短时出图，用户复现待确认。
 - 协作约定已按用户确认写入 `AGENT.md`，详细计划按 S00—S18 组织；每个小步骤结束等待用户确认进入下一步。
@@ -223,3 +223,9 @@
 - 用历史板端日志对照 ARM64 入口、内核初始化、根文件系统挂载和 init 执行路径。[板卡与运行基线](learning-site/course/board.md)
 - 在 WSL 用同一份 C 文件生成 x86-64 主机程序和 AArch64 目标对象及程序，核对目标 ELF 解释器。用独立目录重生成默认配置，与本地基线比较无选项差异。已有内核产物的配置、内建清单和符号表相互印证 IMX415 已内建。[内核构建与产物](learning-site/course/build.md)
 - 重新交叉编译便笺模块，检查 vermagic 和两个 misc 导出符号。新增十个本机源码入口，逐一核对返回的路径和行。系统启动、模块加载和相机可用性继续按对应板端实验取证。[字符设备模块](learning-site/course/char-driver.md)
+
+## 2026-11-24 重排八卷目录并补充文件 I/O、等待与内存实验
+
+- 侧栏和开发路线按分章计划的八卷组织。核对 26 个主题入口的次序与页面生成，已存在的访问路径继续可用。
+- 在 WSL 复现 EAGAIN、EOF、EBADF、ENOENT。空 pipe 等待约 20.08 ms 后超时，写入并关闭写端后 POLLIN 与 POLLHUP 同时出现。fork 实验中父进程从私有映射读到 A，从共享映射读到 B。[文件 I/O](learning-site/course/first-lesson.md) · [等待与调度](learning-site/course/process.md) · [页表与内存](learning-site/course/memory.md)
+- 站点静态构建通过。逐一核验八个新增 SDK 源码入口，在 Edge 从三篇正文点开对应代码。相机队列行为引用本地 SDK 的条件判断，当前验证来自宿主实验。

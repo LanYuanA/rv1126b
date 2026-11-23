@@ -74,6 +74,53 @@ rg -n 'replace_fops|kobj_lookup' fs/char_dev.c
 
 **动手画一张表。** 两次独立 open 各建一份 file；一次 dup 则多一个 fd 指向原 file。设备号对应驱动注册的设备，fd 的数值只在当前进程表里有意义；`close(3)` 后下次 open 可能复用 3。用一个可编译的字符驱动就能检验每次 open 的私有状态。[写一个字符驱动](char-driver.md)
 
+## 同样在等数据，为什么返回值会不同
+
+在 WSL 运行下面的对照。先让 pipe 保持空且写端仍然打开，再只改变写端的生命周期。然后关闭读端，尝试用同一个数值读取。最后用临时目录构造一个确定不存在的路径。
+
+~~~bash
+python3 - <<'PY'
+import errno
+import os
+import tempfile
+
+def show(label, operation):
+    try:
+        print(label, repr(operation()))
+    except OSError as exc:
+        print(label, errno.errorcode[exc.errno])
+
+r, w = os.pipe2(os.O_NONBLOCK)
+try:
+    show("写端仍打开", lambda: os.read(r, 8))
+    os.close(w)
+    w = None
+    show("写端已关闭", lambda: os.read(r, 8))
+finally:
+    if w is not None:
+        os.close(w)
+    os.close(r)
+
+show("读端也关闭", lambda: os.read(r, 8))
+with tempfile.TemporaryDirectory() as tmp:
+    show("路径不存在", lambda: os.open(os.path.join(tmp, "missing"), os.O_RDONLY))
+PY
+~~~
+
+| 实测输出 | 调用走到了哪里 | 下一项检查 |
+| --- | --- | --- |
+| `写端仍打开 EAGAIN` | fd 有效，pipe 仍有生产者，当前无数据 | 等待可读，再重试读取 |
+| `写端已关闭 b''` | fd 有效，最后一个写端已关闭，缓冲也已读空 | 按 EOF 结束 |
+| `读端也关闭 EBADF` | `ksys_read` 无法从当前 fd 表取得可用的打开文件 | 查清哪个路径关闭了它 |
+| `路径不存在 ENOENT` | `open` 的路径解析失败 | 核对节点路径及目录，驱动回调尚未发生 |
+
+<Sdk id="read-fd-lookup" />
+<Sdk id="open-install-fd" />
+
+沿 `ksys_read` 从 `fdget_pos` 读到 `vfs_read`，可以看出错误在哪里产生。内核函数通常返回负的错误码。C 库将系统调用错误转成 `-1` 并设置 `errno`，Python 则把它转换为 `OSError`。成功返回的零字节要按接口和请求长度解释。这个实验请求 8 字节，第二行的零字节来自 pipe 的结束条件。
+
+打开相机时同样要同时记录**操作名和错误码**。例如 `open` 的 `ENOENT` 应先查视频节点。`VIDIOC_DQBUF` 的 `EAGAIN` 往往表示非阻塞模式下还没有能取走的完成缓冲，仍需核对队列状态。它与 pipe 的暂时无数据现象相似，但条件由 VB2 定义。[从 open 到 VB2 取帧](capture.md)
+
 ## 复盘
 
 试着解释同一设备号为什么能对应两个 fd。加问一句，打开视频节点后，应用还需要哪些步骤才有机会取到帧。后面用 V4L2 的 STREAMON 与 DQBUF 验证。

@@ -1,53 +1,57 @@
 import { defineConfig } from 'vitepress'
 import { localSourceReader } from './local-source.mjs'
 
-const chapters = [
+const sections = [
   ['从哪里开始', [
     ['开发路线与实验状态', 'roadmap'],
     ['参考资料与题目出处', 'references'],
   ]],
-  ['第一篇　接手一块新板', [
-    ['01　新板、串口与运行基线', 'board'],
-    ['02　交叉编译与启动产物', 'build'],
-  ]],
-  ['第二篇　Linux 内核与字符驱动', [
+  ['卷1　接手 RV1126B 与开发环境', [
+    ['新板、串口与运行基线', 'board'],
+    ['交叉编译、ELF 与启动产物', 'build'],
     ['从函数指针到 file_operations', 'function-pointers'],
-    ['03　fd、系统调用与 VFS', 'first-lesson'],
-    ['04　写出第一个字符驱动', 'char-driver'],
-    ['05　GIC、中断与并发锁', 'interrupts'],
-    ['实作　poll、进程与调度', 'process'],
-    ['06　页表、分配器与 DMA', 'memory'],
-    ['07　文件系统与录像写回', 'storage'],
   ]],
-  ['第三篇　板级适配', [
-    ['08　DTS、DTB 与设备模型', 'devicetree'],
-    ['09　引脚、时钟、电源与 PM', 'pins'],
-    ['10　I2C 两类驱动与 probe', 'i2c'],
-    ['I2C 上篇　两根线与三种地址', 'i2c-wire'],
-    ['I2C 中篇　从设备树到寄存器读', 'i2c-probe'],
-    ['I2C 下篇　中断、等待与故障定位', 'i2c-irq'],
+  ['卷2　从应用接口到第一个字符驱动', [
+    ['fd、系统调用与 VFS', 'first-lesson'],
+    ['编写、注册与构建字符驱动', 'char-driver'],
   ]],
-  ['第四篇　从像素到应用', [
-    ['11　模式表、CSI-2 与媒体图', 'sensor'],
-    ['12　open 到 VB2 取帧', 'capture'],
-    ['实作　写单帧采集程序', 'capture-client'],
-    ['13　GStreamer 与 appsink', 'gstreamer'],
+  ['卷3　Linux 内核核心子系统', [
+    ['GIC、中断与并发锁', 'interrupts'],
+    ['poll、等待队列与进程调度', 'process'],
+    ['页表、分配器与 DMA', 'memory'],
+    ['文件系统、页缓存与录像写回', 'storage'],
   ]],
-  ['第五篇　成像与并发产品功能', [
-    ['14　ISP、IQ 与 3A', 'isp'],
-    ['15　HDR、AI ISP 与变焦', 'advanced'],
-    ['16　四路分流与动态照片', 'multistream'],
+  ['卷4　Linux 设备模型与板级资源', [
+    ['DTS、DTB 与设备模型', 'devicetree'],
+    ['引脚、时钟、电源与运行时 PM', 'pins'],
+    ['I2C 与 IMX415 probe', 'i2c'],
+    ['I2C 上篇 · 两根线与三种地址', 'i2c-wire'],
+    ['I2C 中篇 · 从设备树到寄存器读', 'i2c-probe'],
+    ['I2C 下篇 · 中断、等待与故障定位', 'i2c-irq'],
   ]],
-  ['第六篇　内核工程与答辩', [
-    ['17　调试工具与告警排查', 'diagnostics'],
-    ['18　裁剪、依赖与回归', 'trimming'],
-    ['19　FrameScope 项目实作设计', 'framescope'],
-    ['20　项目答辩与面试追问', 'defense'],
+  ['卷5　从空白适配到 IMX415 第一帧', [
+    ['模式表、CSI-2 与媒体图', 'sensor'],
+    ['从 open 到 VB2 取帧', 'capture'],
+    ['编写 V4L2 单帧采集程序', 'capture-client'],
   ]],
-].map(([text, lessons], index) => ({
+  ['卷6　相机应用、编码与多路分流', [
+    ['GStreamer 与 appsink', 'gstreamer'],
+    ['四路分流与动态照片', 'multistream'],
+  ]],
+  ['卷7　成像、ISP 与高级控制', [
+    ['ISP、IQ 与 3A', 'isp'],
+    ['HDR、AI ISP 与变焦', 'advanced'],
+  ]],
+  ['卷8　内核诊断、裁剪、FrameScope 与答辩', [
+    ['调试工具与告警排查', 'diagnostics'],
+    ['内核裁剪、依赖与回归', 'trimming'],
+    ['FrameScope 设计与验证', 'framescope'],
+    ['项目答辩与面试追问', 'defense'],
+  ]],
+].map(([text, pages], index) => ({
   text,
   collapsed: index > 1,
-  items: lessons.map(([label, page]) => ({ text: label, link: '/course/' + page })),
+  items: pages.map(([label, page]) => ({ text: label, link: '/course/' + page })),
 }))
 
 export default defineConfig({
@@ -65,7 +69,7 @@ export default defineConfig({
       { text: '调试与裁剪', link: '/course/observability' },
       { text: '答辩', link: '/course/defense' },
     ],
-    sidebar: chapters,
+    sidebar: sections,
     search: { provider: 'local' },
     outline: { level: [2, 3], label: '本章目录' },
     docFooter: { prev: '上一节', next: '下一节' },

@@ -29,6 +29,44 @@ rg -n 'cma_alloc' mm/cma.c
 
 <Sdk id="vm" />
 
+### 用两种匿名映射观察 fork 后的数据归属
+
+在 WSL 运行。两块映射都由父进程先写入 A，子进程对两块各写一次 B。父进程用 `waitpid` 等到子进程退出后才读取，避免把调度先后错当成数据可见性的差异。
+
+~~~bash
+python3 - <<'PY'
+import mmap
+import os
+
+def observe(mapping_type):
+    with mmap.mmap(-1, mmap.PAGESIZE,
+                   flags=mapping_type | mmap.MAP_ANONYMOUS) as buf:
+        buf[0:1] = b"A"
+        pid = os.fork()
+        if pid == 0:
+            try:
+                buf[0:1] = b"B"
+            except Exception:
+                os._exit(1)
+            os._exit(0)
+        _, status = os.waitpid(pid, 0)
+        assert os.waitstatus_to_exitcode(status) == 0
+        return buf[0:1]
+
+private = observe(mmap.MAP_PRIVATE)
+shared = observe(mmap.MAP_SHARED)
+assert private == b"A" and shared == b"B"
+print("私有映射", private, "共享映射", shared)
+PY
+~~~
+
+父进程从私有映射仍看到 `A`，从共享映射看到 `B`。私有映射允许内核在 fork 后暂时复用物理页。写受保护的页表项时，`do_wp_page` 会结合页的共享或独占状态决定后续处理。需要复制时进入 `wp_page_copy`，为写入方建立私有映射。可以跟读复制后更新页表项的位置。实验只比较用户态字节的可见性，不依赖在用户空间读取物理页号。
+
+<Sdk id="wp-fault" />
+<Sdk id="wp-copy" />
+
+在本例中，子进程已经退出，父进程仍可读取共享映射。如果采用共享映射传递实时状态，仍要设计同步机制。相机中的 `mmap` 也可能让多方看到同一缓冲，什么时候能读则取决于驱动接口与缓冲所有权。后面读 `DQBUF` 和 `QBUF` 时，把“共享映射”和“当前有权访问”分别标在图上。
+
 ## 6.2 4 KiB 页、kmalloc 和 CMA 怎么选择
 
 伙伴系统按阶数管理可合并的连续物理页块。SLUB 在页上管理对象，给许多小的内核结构复用对象槽。`kmalloc` 适合可支持大小的物理连续对象，`vmalloc` 可把分散的物理页映射为连续内核虚拟地址。`GFP_KERNEL` 允许在合适上下文睡眠回收，`GFP_ATOMIC` 可在原子上下文尝试分配，仍可能失败。ISR 最可靠的设计往往是提前准备好缓冲。

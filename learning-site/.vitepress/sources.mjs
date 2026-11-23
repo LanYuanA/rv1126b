@@ -5,6 +5,14 @@ const sensor = kernel + 'drivers/media/i2c/imx415.c'
 const i2cCore = kernel + 'drivers/i2c/i2c-core-base.c'
 const i2cController = kernel + 'drivers/i2c/busses/i2c-rk3x.c'
 export const sources = {
+  'read-fd-lookup': [kernel + 'fs/read_write.c', 602],
+  'open-install-fd': [kernel + 'fs/open.c', 1324],
+  'pipe-poll': [kernel + 'fs/pipe.c', 654],
+  'poll-loop': [kernel + 'fs/select.c', 882],
+  'scheduler-wakeup': [kernel + 'kernel/sched/core.c', 4086],
+  'vb2-wait-done': [kernel + 'drivers/media/common/videobuf2/videobuf2-core.c', 1811],
+  'wp-fault': [kernel + 'mm/memory.c', 3404],
+  'wp-copy': [kernel + 'mm/memory.c', 3130],
   'arm64-entry': [kernel + 'arch/arm64/kernel/head.S', 468],
   'start-kernel': [kernel + 'init/main.c', 939],
   'prepare-root': [kernel + 'init/main.c', 1851],
