@@ -1,32 +1,50 @@
-# 02　亲手读懂一次内核构建
+# 1.6 编译、链接与目标板上的第一个 ELF
 
-## 2.1 用一个 C 文件看清宿主和目标的边界
+应用编译结束后，板端还需要哪些文件才能执行它？用后续查询视频节点能力的同一个 C 文件做对照。它调用 `open` 和 `ioctl`。这一节先在 WSL 看它们何时出现为符号，跟到板上运行的部分留给采集实验。
 
-在 WSL 的仓库根目录执行。用两套编译器处理同一段 C，分别检查主机程序、目标对象和目标程序。产物写入 Git 忽略目录。主机版负责实际运行，目标版用 `file` 与 ELF 头检查。
+## 拆开一条 gcc 命令 {#elf}
+
+在 WSL 项目根目录运行。每条命令都能单独重跑，文件放入已有的忽略目录。
 
 ~~~bash
-(
-set -euo pipefail
+src=learning-site/examples/querycap.c
+lab=output/textbook-check/querycap-elf
 tool="$PWD/atk_dlrv1126b_linux6.1_sdk/prebuilts/gcc/linux-x86/aarch64/gcc-arm-10.3-2021.07-x86_64-aarch64-none-linux-gnu/bin/aarch64-none-linux-gnu-"
-lab=output/textbook-check/elf-boundary
 mkdir -p "$lab"
-printf '%s\n' '#include <stdio.h>' 'int main(void) { puts("host and target"); return 0; }' > "$lab/hello.c"
-uname -m
-cc -Wall -Wextra -Werror "$lab/hello.c" -o "$lab/hello-host"
-"$lab/hello-host"
-"${tool}gcc" -Wall -Wextra -Werror -c "$lab/hello.c" -o "$lab/hello-target.o"
-"${tool}gcc" "$lab/hello-target.o" -o "$lab/hello-target"
-file "$lab"/hello-{host,target.o,target}
-"${tool}readelf" -h "$lab/hello-target.o" | rg 'Type:|Machine:'
-"${tool}readelf" -l "$lab/hello-target" | rg 'interpreter'
-)
+cc -E "$src" -o "$lab/host.i"
+cc -S "$lab/host.i" -o "$lab/host.s"
+cc -c "$lab/host.s" -o "$lab/host.o"
+cc "$lab/host.o" -o "$lab/host"
+"${tool}gcc" -Wall -Wextra -Werror "$src" -o "$lab/target"
+file "$lab"/{host.o,host,target}
+nm -u "$lab/host.o"
+readelf -h "$lab/target" | rg 'Machine:|Entry point'
+readelf -l "$lab/target" | rg 'interpreter'
+readelf -d "$lab/target" | rg 'NEEDED'
+"${tool}gcc" -print-sysroot
 ~~~
 
-本工作区的 WSL 报 `x86_64`，主机程序打印 `host and target`。目标 `.o` 的 ELF 类型为 `REL`，机器类型为 `AArch64`。链接后的目标程序要求 `/lib/ld-linux-aarch64.so.1`。`-c` 停在目标对象，链接才把对象和运行库接在一起。将来看到现成 AArch64 程序在板上报告找不到文件时，除了路径还可以查 `readelf -l` 中请求的解释器是否存在。
+| 停在哪一步 | 看哪个文件 | 如果失败，从哪里查 |
+| --- | --- | --- |
+| 预处理 | `host.i` 展开头文件和宏，已经包含结构体声明 | 找不到 `linux/videodev2.h` 时检查**该编译器**的头文件搜索路径 |
+| 编译 | `host.s` 是给主机 CPU 的汇编 | 类型或参数错误要回到报错的 C 表达式 |
+| 汇编 | `host.o` 已有机器指令。符号表里 `U ioctl` 表示该对象引用了外部实现 | `readelf -h` 查看机器架构。链接输入必须能用于同一目标 |
+| 链接 | `host` 有可执行入口；动态依赖由加载器在运行时解析 | 链接错误先核对参与链接的对象和库，运行时报缺库则查看目标根文件系统 |
 
-在 Kbuild 日志中，`HOSTCC` 产出的工具要能在 WSL 中运行，例如 Kconfig 读配置用的 `conf`。由交叉编译器生成的对象进入目标内核或模块。先认出是哪一类命令失败，再决定该查 WSL 的工具和头文件，还是目标架构的配置和源文件。
+这里的宿主产物为 x86-64，目标产物为 AArch64。目标程序请求解释器 `/lib/ld-linux-aarch64.so.1`，并声明对 `libc.so.6` 的依赖。sysroot 是交叉编译时寻找目标头文件和库的根；运行时内核会在**进程所在的根文件系统**解析解释器路径。因此文件明明存在，执行仍可能因缺解释器得到 ENOENT。静态链接会把所需静态库代码链接进程序，需要相应的目标架构归档库，产物体积和升级共享库后的行为也会改变。
 
-## 2.2 用已有工具链生成独立输出
+### 用 /dev/null 区分构建与运行错误
+
+~~~bash
+output/textbook-check/querycap-elf/host /dev/null
+echo "退出码=$?"
+~~~
+
+本次得到 `VIDIOC_QUERYCAP: Inappropriate ioctl for device` 和退出码 1。程序成功启动并打开字符节点，失败发生在能力查询。将参数换成不存在的路径，程序会停在 `open` 并给出该阶段的报错。若改用目标文件交给主机执行，行为还取决于主机有无模拟器；直接读 ELF 头即可验证架构。复盘时能解释三种失败就达到了本节目标：编译找不到头文件、加载器找不到依赖、设备拒绝 ioctl。
+
+接下来可直接[跟一次上电到 PID 1](board.md#boot)。以下命令留给需要构建内核基线时查阅。
+
+## 用已有工具链生成独立输出
 
 WSL 从工作区根目录执行。依赖是本工作区上一轮解包的 host 工具和 SDK 自带的 AArch64 GCC。步骤在 `output/kernel-baseline/textbook` 中生成候选产物，基线保存在 `normal`。先用 `df -h .` 估算空间，保留编译首条错误。候选屏幕 DTS 是否就是板上启动的那份，仍需核对。
 
@@ -51,7 +69,7 @@ file "$out/vmlinux" "$out/arch/arm64/boot/Image" "$out/arch/arm64/boot/dts/rockc
 )
 ~~~
 
-## 2.3 沿 Kconfig、Makefile 和内建清单读一次 IMX415
+## 沿 Kconfig、Makefile 和内建清单读一次 IMX415
 
 ~~~bash
 cd atk_dlrv1126b_linux6.1_sdk/kernel-6.1
@@ -97,11 +115,11 @@ file "$base/vmlinux" "$base/arch/arm64/boot/Image" \
 
 预期 `CONFIG_VIDEO_IMX415=y`，清单里出现 `kernel/drivers/media/i2c/imx415.ko`，`System.map` 列出 `imx415_probe`。三条对应内建选择、内建索引和最终符号。若查看的是 `m` 配置，应进一步核对 `modules.order`、实际生成的 `.ko` 及该次内核的发布版本。外部字符模块的构建与匹配实验可沿用同一个输出目录。[编译便笺字符模块](char-driver.md)
 
-## 2.4 从第一次失败读构建日志
+## 从第一次失败读构建日志
 
 本项目曾因 host 缺 flex、bison、m4 及 OpenSSL 架构头文件而阻塞。遇到 `openssl/opensslconf.h` 时，先读失败命令开头究竟是 `HOSTCC` 还是目标 `CC`，再看缺失头在哪个架构目录。这里通过给 host 编译选项补本地路径修复，验证是完整构建退出码和三个产物。`tee` 会引入管道，`pipefail` 保留 make 的失败状态。上一轮基线已编译完成，新内核的启动行为仍需部署验证。
 
-## 2.5 从内核产物回查 SDK 打包入口
+## 从内核产物回查 SDK 打包入口
 
 ~~~bash
 sdk="$PWD/atk_dlrv1126b_linux6.1_sdk"

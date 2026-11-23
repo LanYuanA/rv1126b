@@ -7,9 +7,10 @@ const sections = [
     ['参考资料与题目出处', 'references'],
   ]],
   ['卷1　接手 RV1126B 与开发环境', [
-    ['1.1–1.3　接手新板与 Linux 环境', 'board'],
-    ['交叉编译、ELF 与启动产物', 'build'],
-    ['从函数指针到 file_operations', 'function-pointers'],
+    ['1.1–1.4　新板环境与源码检索', 'board'],
+    ['1.5　从字节到操作表', 'function-pointers'],
+    ['1.6　编译、链接与 ELF', 'build'],
+    ['1.7　从上电读到 PID 1', 'board#boot'],
   ]],
   ['卷2　从应用接口到第一个字符驱动', [
     ['fd、系统调用与 VFS', 'first-lesson'],

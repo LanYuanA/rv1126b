@@ -67,6 +67,7 @@ export const sources = {
   'video-open': [isp + 'capture.c', 1004],
   'done': [kernel + 'drivers/media/common/videobuf2/videobuf2-core.c', 1062],
   'hdr': [sensor, 2006],
+  'board-isp-match': [kernel + 'drivers/media/platform/rockchip/isp/hw.c', 911],
   'vblank': [kernel + 'drivers/media/platform/rockchip/cif/capture.c', 13689],
   'rkaiq': ['external/camera_engine_rkaiq/rkaiq_3A_server/rkaiq_3A_server.cpp', 146],
   'bind': ['external/samples/simple_test/simple_vi_bind_vpss_bind_venc.c', 588],

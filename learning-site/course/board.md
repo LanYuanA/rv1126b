@@ -115,7 +115,68 @@ cat current
 
 换成 `/dev/video23`，先记执行账户、设备节点和完整报错。若 `open` 成功而随后 `VIDIOC_DQBUF` 失败，此时已走过了节点打开阶段，应该记录 ioctl 名称、errno 和队列状态。把应用 stderr 附在同一启动的内核日志旁，按发生时间查对应驱动消息。节点编号会随固件变化，先用 `v4l2-ctl --list-devices` 对照本次枚举结果。[从应用 fd 追到驱动](first-lesson.md)
 
-## 附录　离线复盘一次原厂启动
+## 1.4 从一条告警找回当前板型的代码 {#source-search}
+
+原厂固件采帧时记录过 `vblank need >= 1000us ... cur 859 us`。假设只知道这几个字，要把问题交给负责相机的同事，应该附 sensor 的寄存器表、ISP 配置，还是采集端的判断条件？先找出这句话是谁打印的。
+
+### 先定位保存修改的仓库
+
+从 WSL 工作区根目录执行。SDK 用多个 Git 项目组成一份工作树。设备配置在 `device/rockchip`，内核在 `kernel-6.1`，用户态程序还要去 `app` 或 `external` 找；生成的镜像和编译配置在输出目录。先确定工作树，后续给别人行号时才能说明依据哪个版本。
+
+~~~bash
+sdk=atk_dlrv1126b_linux6.1_sdk
+k="$sdk/kernel-6.1"
+git rev-parse --show-toplevel
+readlink "$sdk/kernel"
+git -C "$k" rev-parse --show-toplevel HEAD
+git -C "$k" status --short -- drivers/media/platform/rockchip
+git -C "$k" diff HEAD --stat -- drivers/media/platform/rockchip
+~~~
+
+第一条指向笔记仓库，链接 `kernel` 指向 `kernel-6.1`。第三条先打印内核工作树路径，再给出完整提交号，本次短号为 `a04e4b3c9`。提交号标识已提交的快照。第四条还会报告未跟踪的文件，第五条概括已跟踪文件相对 HEAD 的改动。即使两个人记录了相同的 HEAD，本地补丁仍可能使代码不同。
+
+### 从字符串查到条件，再找谁调用它
+
+~~~bash
+k=atk_dlrv1126b_linux6.1_sdk/kernel-6.1
+media="$k/drivers/media/platform/rockchip"
+rg -n -C 8 -F 'vblank need' "$media"
+rg -n -C 2 'rkcif_check_vblank_value\(' "$media/cif/capture.c"
+rg -n 'VIDEO_ROCKCHIP_CIF|capture\.o' "$media/cif/Makefile"
+rg '^CONFIG_VIDEO_ROCKCHIP_CIF=' atk_dlrv1126b_linux6.1_sdk/output/kernel-baseline/normal/.config
+~~~
+
+在本版源码中命中 CIF 的 `capture.c:13689`。搜固定字串时保留稳定的英文片段，去掉驱动运行时才填入的数字。往上读，函数取第 0 路的行时间和传感器垂直消隐行数，相乘再除以 1000 得到微秒。只有计算值小于 1000 才进入警告分支。按日志代入 859，确实满足条件。它描述的是一帧中垂直消隐的时长，无法据此算出丢了几帧。
+
+<Sdk id="vblank" />
+
+第二次检索会找到定义和两处调用。读第 14184、14465 行前的条件，都有限制早期帧序号的判断，后者还检查 `sditf[0]`。这解释了为何日志可能只在开流初期出现。两次打印也可能来自同一调用点的不同帧，单靠行数无法选择分支。Makefile 把 `capture.o` 归入 `video_rkcif.o`，保存的基线配置给出 `CONFIG_VIDEO_ROCKCHIP_CIF=y`。它们一起说明本地构建如何纳入这个实现。
+
+### 同一目录有几代 ISP，怎样选对版本？
+
+~~~bash
+isp=atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/platform/rockchip/isp
+ls "$isp"/isp_params_v*.c
+rg -n -A4 'rv1126b_isp_match_data =|compatible = "rockchip,rv1126b-rkisp"' "$isp/hw.c"
+rg -n 'hw_dev->isp_ver = match_data->isp_ver' "$isp/hw.c"
+~~~
+
+文件名提供候选范围。OF 匹配表将 RV1126B 的 compatible 连到 `rv1126b_isp_match_data`，该结构指定 `ISP_V35`，驱动再将版本复制给硬件实例。因而沿版本分支阅读之前，应先核对活动设备树里的 compatible 和实际绑定的驱动。把这里的 ISP 版本选择与前面的 CIF 告警打印点分别记在定位卡上，两者位于成像链的不同模块。
+
+<Sdk id="board-isp-match" />
+
+**定位卡练习。** 合上页面，试着用一行话给同事定位：运行现象是什么、用哪个稳定字符串、在哪个提交找到哪个条件、哪些现场信息还缺。对本例，下一条有判别力的证据是同一开流窗口的传感器模式、行时间与消隐行数，以及采集端的帧序号间隔。原有记录已能证明短时取得图像，目前还不能把告警归因为某个寄存器配置错误。[1.5 用 C 读懂数据与回调](function-pointers.md)
+
+## 1.7 从上电读到 PID 1 {#boot}
+
+接通电源后，片内 BootROM 从启动介质寻找可运行的前级引导。前级完成包括 DDR 初始化在内的准备工作，引导器选择内核、设备树并传递命令行。内核建立页表、初始化驱动，找到根文件系统后尝试启动第一个用户进程。相机服务由用户态启动。想区分这些阶段，先按时间给日志分段。
+
+~~~text
+复位 → BootROM → 前级引导 → 引导器选择 Image、DTB 和启动参数
+     → ARM64 入口 → start_kernel → 挂根 → PID 1 → 服务 → 应用取帧
+~~~
+
+如果串口从头静默，先用已确认的 UART、接线、地线和波特率复查，再核对板上供电。静默本身无法区分 BootROM 失败与输出通道选错。若看到内核反复等待根设备，记录完整命令行中的 root=，寻找块设备枚举和分区信息。若已进入 shell 却没有相机服务，边界已推进到用户态，再查进程和服务日志。
 
 在 WSL 项目根目录执行。下面读取工作区以前保存的板端内核日志，可以先用它练习定位，不需要连板。没有这份本地产物时，可用表中的实测摘录做同样的判断。
 
