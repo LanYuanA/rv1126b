@@ -5,6 +5,11 @@ const sensor = kernel + 'drivers/media/i2c/imx415.c'
 const i2cCore = kernel + 'drivers/i2c/i2c-core-base.c'
 const i2cController = kernel + 'drivers/i2c/busses/i2c-rk3x.c'
 export const sources = {
+  'arm64-page-fault': [kernel + 'arch/arm64/mm/fault.c', 486],
+  'buddy-smallest': [kernel + 'mm/page_alloc.c', 2604],
+  'cma-allocate': [kernel + 'mm/cma.c', 441],
+  'slub-object-free': [kernel + 'mm/slub.c', 3592],
+  'isp-buffer-allocator': [isp + 'hw.c', 1507],
   'gic-translate': [kernel + 'drivers/irqchip/irq-gic.c', 1200],
   'rk-i2c-irq-register': [i2cController, 2002],
   'isp-done-task': [isp + 'capture.c', 1785],

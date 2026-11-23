@@ -22,7 +22,7 @@
 
 - [3.1 进程、线程与共享资源](process.md#tasks) · [3.2 唤醒、运行队列与切入](process.md#wakeup)
 - [3.3 GIC 与通用 IRQ](interrupts.md#irq) · [3.4 延后处理与等待条件](interrupts.md#deferred) · [3.5 锁与对象寿命](interrupts.md#locks) · [3.6 时间戳与帧间隔](interrupts.md#clocks)
-- [页表、分配器与 DMA](memory.md)
+- [3.7 虚拟内存、缺页与 COW](memory.md#faults) · [3.8 伙伴系统与 CMA](memory.md#buddy) · [3.9 SLUB 与分配上下文](memory.md#slub)
 - [文件系统、页缓存与录像写回](storage.md)
 
 ### 卷4　Linux 设备模型与板级资源
