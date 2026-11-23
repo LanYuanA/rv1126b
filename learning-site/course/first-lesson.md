@@ -1,4 +1,4 @@
-# 第一课 · fd 与字符设备
+# 03　fd、系统调用与字符设备
 
 这课要回答两个问题。应用拿到的 fd 对应什么，内核如何认出一个字符设备。
 
@@ -35,6 +35,42 @@ fd 是进程打开文件表里的索引。路径解析得到的字符设备 inod
 
 - 在 RV1126B 本地内核查看 `fs/open.c` 的 `do_sys_openat2`，追到 `fd_install`。在 `fs/char_dev.c` 的 `chrdev_open` 看设备号如何切换文件操作表。 [Linux 6.1 字符设备源码](https://github.com/torvalds/linux/blob/v6.1/fs/char_dev.c)
 - 到 `drivers/media/v4l2-core/v4l2-dev.c` 找 `v4l2_open`，再对照本地 `drivers/media/platform/rockchip/isp/capture.c` 的 `rkisp_fh_open`。 [Linux 6.1 V4L2 源码](https://github.com/torvalds/linux/blob/v6.1/drivers/media/v4l2-core/v4l2-dev.c)
+
+## 从 AArch64 的 SVC 读到函数指针
+
+先认识 C 的四种写法。`struct file` 是一类对象的结构定义，`struct file *filp` 是指向某个实例的指针，`filp->f_op` 取出其中的操作表指针，`filp->f_op->open(inode, filp)` 执行表里登记的函数。沿数据从左向右读。这种“框架保留统一签名，由驱动填实现”的结构还会出现在 I2C adapter 的 `master_xfer`、sensor 的 `s_stream`、VB2 的 `start_streaming`。
+
+~~~text
+用户程序（EL0） → libc 按 ABI 放置系统调用号与参数 → svc #0
+ → 异常向量保存寄存器 → el0t_64_sync_handler 检查 ESR → el0_svc
+ → do_el0_svc 按系统调用号分派 → openat → do_sys_openat2
+ → 路径解析 / 打开 file → chrdev_open 切换 fops → 驱动 open
+ → 成功后 fd_install 把 file 放进 fd 表 → 返回 EL0 得到整数 fd
+~~~
+
+ARM64 常规 syscall ABI 用 x8 传号、x0–x5 传参数、x0 取结果。用户态无法直接跳进一个内核函数并保留相同权限，SVC 是同步异常。内核保存现场后执行请求，最终恢复到原来的用户线程。这里用板子的 AArch64 源码讲解；在 x86 WSL 运行的 Python 实验只验证 fd 语义。
+
+<Sdk id="char-open" />
+
+本 SDK 的 `chrdev_open` 中有这样的顺序（省略锁与错误清理）。
+
+~~~c
+fops = fops_get(p->ops);
+replace_fops(filp, fops);
+if (filp->f_op->open)
+        ret = filp->f_op->open(inode, filp);
+~~~
+
+`p` 是根据 inode 的设备号找到或已缓存的 `struct cdev`。先获得操作表引用，再替换当前 file 上的表，若驱动实现了 open 才继续调用。不存在设备号映射可能返回 ENXIO；路径不存在则更早就会得到 ENOENT。对视频节点，下一层是 `v4l2_open` 按视频设备再次分派；对本书的 misc 设备，下一层是 `misc_open`。两者共享 VFS 的基本入口。
+
+~~~bash
+cd atk_dlrv1126b_linux6.1_sdk/kernel-6.1
+rg -n 'el0t_64_sync_handler|static void noinstr el0_svc' arch/arm64/kernel/entry-common.c
+rg -n 'do_sys_openat2|fd_install' fs/open.c
+rg -n 'replace_fops|kobj_lookup' fs/char_dev.c
+~~~
+
+**动手画一张表。** 两次独立 open 各建一份 file；一次 dup 则多一个 fd 指向原 file。设备号对应驱动注册的设备，fd 的数值只在当前进程表里有意义；`close(3)` 后下次 open 可能复用 3。下一课用可编译代码检验每次 open 的私有状态。[写一个字符驱动](char-driver.md)
 
 ## 复盘
 

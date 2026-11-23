@@ -7,7 +7,7 @@
 - `atk_dlrv1126b_linux6.1_sdk/`：厂商 SDK，由 `repo` 和各子项目分别管理，不由本仓库跟踪。
 - `rktool/`：厂商烧录、打包、调试与签名工具；本地保留，使用前核对兼容性和操作权限。
 - `正点原子参考资料/`：板卡在线手册入口，当前包含链接文本。
-- [学习手册站点](learning-site/README.md)：课程树、第一课、GitHub 参考资料与面试复盘。
+- [学习手册站点](learning-site/README.md)：六篇二十章，含字符驱动、IMX415 适配、GStreamer、内核裁剪和答辩。[进入课程目录](learning-site/course/roadmap.md)。
 - `mynote/`：按主题维护的中文学习记录，入口见 [笔记索引](mynote/README.md)。
 - [AGENT.md](AGENT.md)：协作工作流和注意事项。
 - [WORKLOG.md](WORKLOG.md)：已完成工作、验证和下一步。

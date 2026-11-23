@@ -2,7 +2,7 @@
 
 按主题维护笔记；相关讨论和实验持续更新到已有文档，出现全新方向时再新建文档。内容区分实测结果与待验证假设。
 
-- [学习手册课程树](../learning-site/course/roadmap.md) · [第一课](../learning-site/course/first-lesson.md) · [资料和面试题](../learning-site/course/references.md)
+- [学习手册课程树](../learning-site/course/roadmap.md) · [从新板开始](../learning-site/course/board.md) · [字符设备入门](../learning-site/course/first-lesson.md) · [资料和面试题](../learning-site/course/references.md)
 - [00 工作区与学习起点](00-工作区与学习起点.md)
 - [01 内核基线编译](01-内核基线编译.md)
 - [02 学习路线及专题设计](02-学习路线与实验计划.md)

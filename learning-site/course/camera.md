@@ -11,6 +11,24 @@
 | 应用取帧 | open、QUERYCAP、REQBUFS、QBUF、STREAMON、DQBUF | 序号、时间戳、stride、有效字节和可查看预览 |
 | 正常退出 | STREAMOFF、解除映射、close 与资源归还 | 日志、采集进程、队列和资源回到可解释的状态 |
 
+## 新板从零适配的全景图
+
+~~~text
+开发：原理图、模组时序 → 板级 DTS / 驱动配置 → 编译 DTB 和内核
+启动：引导器选 DTB → 总线创建设备 → match / probe → 硬件读 ID → 发布 subdev
+连接：DPHY / CSI / CIF / ISP 各自 probe → graph 与异步绑定 → 捕获节点可用
+使用：应用 open → VFS → V4L2 → 设格式、空缓冲入队、开流 → sensor 发 RAW
+返回：CSI 接收 → CIF / ISP / DMA → 帧完成 IRQ → VB2 唤醒 → 应用 DQBUF
+消费：GStreamer source → caps / 队列 → 预览、录像或 JPEG → 归还缓冲
+~~~
+
+| 想跟哪一段代码 | 正文 |
+| --- | --- |
+| 从新板补 DTS 到 pinmux、上电和读取 ID | [设备树](devicetree.md) → [GPIO、pinctrl、clock、regulator](pins.md) → [I2C 与 probe](i2c.md) |
+| 从传感器模式表到真正送出像素 | [IMX415、CSI 与 media graph](sensor.md) → [V4L2 与 VB2](capture.md) |
+| 从 API 到第一次自己写的采集应用 | [完整单帧 C 程序](capture-client.md) → [GStreamer 取样](gstreamer.md) |
+| 从“有图”到实际产品 | [3A、HDR 与镜头](imaging.md) → [分流和动态照片](multistream.md) |
+
 ## 三条关系
 
 - **设备建立**从 DTS 到 I2C client，随后 match 和 probe，媒体组件各自注册后组成管线。

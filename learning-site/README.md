@@ -1,16 +1,27 @@
-# 学习手册站点维护
+# RV1126B 驱动开发教材
 
-本站采用 VitePress，章节内容在 `course/`，导航在 `.vitepress/config.mjs`。主页入口在 `index.md`。网站讲义使用经过整理的公开内容，板端日志、私密图像、SDK 全量文件与本机源码路径保留在本地实验记录。站点内核链接以公开版本为例，Rockchip 分支的实际函数行号仍在仓库的本地笔记中维护。
+[按章节打开课程树](course/roadmap.md)。六篇、二十章，另有调度和 V4L2 单帧采集两个独立实作。每章的章节目录在页面右侧，课程树在左侧。已验证的本板结论以原厂固件采集记录为依据。
 
-在 WSL 的项目根目录执行：
+## 本地看教材并跳转 SDK 源码
 
-```bash
+在 WSL 的工作区根目录运行。首次使用需要 Node.js 和 npm，依赖版本由锁文件固定。
+
+~~~bash
 cd learning-site
 npm ci
+npm run dev -- --host 127.0.0.1 --port 5173
+~~~
+
+打开 [本地目录](http://127.0.0.1:5173/rv1126b/course/roadmap.html)。在 I2C、probe、IRQ、VB2 等正文里展开「跟读源码」，点击即可在新标签打开本机 SDK 的带行号片段。旁边的 `code -g` 命令适用于工作区根目录中的 VS Code / WSL。源码阅读器按固定条目读取相邻 SDK；页面与代码基线不同步时应重新核对行号。
+
+## 构建静态版
+
+~~~bash
+cd learning-site
 npm run build
-npm run preview -- --host 127.0.0.1
-```
+npm run preview -- --host 127.0.0.1 --port 4173
+~~~
 
-浏览器打开终端显示的 URL。站点路径为 `/rv1126b/`。编辑时可用 `npm run dev`，它会在保存后重新加载页面。
+打开 [静态预览](http://127.0.0.1:4173/rv1126b/)。公开静态版包含讲义、教学示例与本地跳转命令。本地 SDK 阅读服务仅由开发服务器提供。站点的 GitHub Pages 工作流在仓库根目录 `.github/workflows/learning-site.yml`，沿用本项目的发布确认与访问权限约定。
 
-GitHub Pages 的工作流放在仓库根目录 `.github/workflows/learning-site.yml`，在仓库 Settings → Pages 选择 GitHub Actions 后手动触发。当前仓库的提交边界要求远端操作单独确认，发布页和公开范围确认后再同步。占用端口或仓库路径不同，可按实际修改预览端口与 VitePress 的 base。 [VitePress 部署文档](https://vitepress.dev/guide/deploy)
+正文在 `course/`，示例在 `examples/`，通过 VitePress 的源码引用直接展示到正文。实验数据和原始图像留在工作区 `output/`。修改时同时更新章节之间的前后关系、导航与相应主题记录。

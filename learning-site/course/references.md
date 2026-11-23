@@ -15,6 +15,8 @@
 - **看真实 sensor 驱动**追踪模式表、控制、供电和 subdev。使用主线同类驱动理解结构，再回到本地 IMX415 和板级 DTS。 [Linux v6.1 IMX219 驱动](https://github.com/torvalds/linux/blob/v6.1/drivers/media/i2c/imx219.c)
 - **看跨平台实验案例**了解另一个作者的 SerDes 与媒体拓扑调试思路。该项目的平台和聚合场景与本课程的第一期不同。 [GMSL2 调试日志](https://github.com/Ztwon/GMSL2)
 
+要练习有答案、反例和证据的连环追问，请进入[结课案例答辩](defense.md)。要理解开源项目中哪些机制可复用、哪些需要自己实现，请读[FrameScope 项目课](framescope.md)。
+
 ## 第一批复盘题
 
 | 面试问题 | 答案要覆盖什么 |

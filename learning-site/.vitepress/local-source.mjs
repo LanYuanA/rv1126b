@@ -1,0 +1,32 @@
+import { readFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import { sources } from './sources.mjs'
+
+// 只在本地开发模式读取选定的教材片段，静态构建不依赖 SDK。
+export function localSourceReader() {
+  const sdk = new URL('../../atk_dlrv1126b_linux6.1_sdk/', import.meta.url)
+  return {
+    name: 'rv1126b-local-source',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use(async (req, res, next) => {
+        const path = (req.url || '').split('?')[0]
+        const match = path.match(/^(?:\/rv1126b)?\/__reader\/([a-z0-9-]+)$/)
+        if (!match || !Object.hasOwn(sources, match[1])) return next()
+        const [file, start] = sources[match[1]]
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+        res.setHeader('Cache-Control', 'no-store')
+        try {
+          const content = await readFile(fileURLToPath(new URL(file, sdk)), 'utf8')
+          const lines = content.split('\n')
+          const lo = Math.max(0, start - 6)
+          const excerpt = lines.slice(lo, start + 90).map((line, i) => (lo + i + 1) + '  ' + line)
+          res.end([file + ':' + start, '', ...excerpt].join('\n'))
+        } catch {
+          res.statusCode = 404
+          res.end('未找到本机 SDK 文件。请核对教材记录的 SDK 目录与版本。')
+        }
+      })
+    },
+  }
+}
