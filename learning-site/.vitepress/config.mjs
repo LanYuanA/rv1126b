@@ -21,6 +21,7 @@ const sections = [
     ['3.3–3.6　中断、等待、锁与时间', 'interrupts'],
     ['3.7–3.9　缺页、伙伴系统与 SLUB', 'memory'],
     ['3.10–3.12　挂载、写回与块层', 'storage'],
+    ['3.13–3.15　DMA、IOMMU 与共享缓冲', 'dma'],
   ]],
   ['卷4　Linux 设备模型与板级资源', [
     ['DTS、DTB 与设备模型', 'devicetree'],

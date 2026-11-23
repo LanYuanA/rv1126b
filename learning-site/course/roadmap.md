@@ -25,6 +25,8 @@
 - [3.7 虚拟内存、缺页与 COW](memory.md#faults) · [3.8 伙伴系统与 CMA](memory.md#buddy) · [3.9 SLUB 与分配上下文](memory.md#slub)
 - [3.10 文件系统与打开引用](storage.md#unlink) · [3.11 页缓存与写回](storage.md#writeback) · [3.12 块层与尾延迟](storage.md#block)
 
+- [3.13 DMA 与所有权](dma.md#ownership) · [3.14 IOVA 与 SG](dma.md#iova) · [3.15 DMA-BUF 与多消费者](dma.md#dmabuf)
+
 ### 卷4　Linux 设备模型与板级资源
 
 - [DTS、DTB 与设备模型](devicetree.md)

@@ -156,23 +156,4 @@ rg '^(Slab|SReclaimable|SUnreclaim):' /proc/meminfo
 
 本轮 WSL 只读取系统计数，便笺的打开与卸载实验仍需匹配的隔离内核。面试时可以用这个例子解释监测工具为何要同时记录对象寿命、缓存水位及取证窗口。下一章把同一套引用思路用于打开文件与文件名。[文件系统与写回](storage.md)
 
-## 延伸阅读　画三个地址和两个所有者
-
-~~~text
-用户虚拟地址 ──CPU 页表──▶ RAM 页 ◀──DMA 映射 / 可选 IOMMU── 设备 DMA 地址
-应用访问权：DQBUF 后读取 → QBUF 后交还 → 设备写入 → 完成 → DQBUF
-共享额外阶段：exporter 分配 → dma-buf fd → importer attach / map → 完成并解除引用
-~~~
-
-DMA 地址通过 DMA API 获取。缓存一致性由平台、映射类型和同步 API 共同处理，不能把用户指针交给设备。共享同一个 DMA-BUF 要兼顾生产者/消费者同步、引用寿命和 cache 可见性。`mmap` 能省去一次用户复制，但色彩转换、缩放、编码可能各有新表面。把“零拷贝”写进简历前，先展示哪两段确实共享同一对象以及追踪办法。[DMA-BUF 框架](https://docs.kernel.org/6.1/driver-api/dma-buf.html)
-
-### 把一个 4K 内存数字解释完整
-
-线性紧排 NV12 的 Y 平面每像素一字节，UV 以 2×2 共享，总计 `3840 × 2160 × 1.5 = 12,441,600` 字节。三块约 35.6 MiB，只是输出池的理论像素容量。实际用 `sizeimage`、每 plane 的长度、stride 和对齐；还应计入 ISP、编码参考帧、队列和其他进程。`/proc/meminfo` 的 `Slab`、`CmaFree`、`MemAvailable` 是不同口径，不能相加得出“应用用了多少”。
-
-~~~bash
-adb shell 'grep -E "^(MemAvailable|Slab|SReclaimable|SUnreclaim|CmaTotal|CmaFree|Dirty|Writeback):" /proc/meminfo'
-adb shell 'cat /proc/buddyinfo'
-~~~
-
-**验收与追问**　停流后 CMA 没回到起点是否泄漏？做空闲→启动→稳定→停止→等待的多轮对照，检查谁还持 fd 和映射，明确哪些池会保留复用。缓冲离开相机后，还要经过文件系统和写回路径。[VFS、文件系统和写回](storage.md)
+后续三章从页分配追到[DMA、IOMMU 与共享帧缓冲](dma.md)。

@@ -4,7 +4,17 @@ const isp = kernel + 'drivers/media/platform/rockchip/isp/'
 const sensor = kernel + 'drivers/media/i2c/imx415.c'
 const i2cCore = kernel + 'drivers/i2c/i2c-core-base.c'
 const i2cController = kernel + 'drivers/i2c/busses/i2c-rk3x.c'
+const cmaSg = kernel + 'drivers/media/common/videobuf2/videobuf2-cma-sg.c'
 export const sources = {
+  'camera-dma-alloc': [cmaSg, 204],
+  'camera-dma-prepare': [cmaSg, 272],
+  'camera-sg-ops': [cmaSg, 738],
+  'camera-mmu-dt': [kernel + 'arch/arm64/boot/dts/rockchip/rv1126b.dtsi', 3253],
+  'iommu-map-range': [kernel + 'drivers/iommu/iommu.c', 2361],
+  'vb2-export-plane': [kernel + 'drivers/media/common/videobuf2/videobuf2-core.c', 2238],
+  'dmabuf-device-attach': [kernel + 'drivers/dma-buf/dma-buf.c', 1087],
+  'dmabuf-device-map': [kernel + 'drivers/dma-buf/dma-buf.c', 1212],
+  'dmabuf-sync-uapi': [kernel + 'include/uapi/linux/dma-buf.h', 30],
   'storage-unlink': [kernel + 'fs/namei.c', 4299],
   'ext4-remove-name': [kernel + 'fs/ext4/namei.c', 3278],
   'ext4-buffered-write': [kernel + 'fs/ext4/file.c', 270],
