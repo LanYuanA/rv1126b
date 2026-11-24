@@ -187,6 +187,8 @@ export const sources = {
   'rk-i2c-finish': [i2cController, 880],
   'rk-i2c-irq': [i2cController, 918],
   'probe': [sensor, 3163],
+  'imx415-line-time': [sensor, 1634],
+  'imx415-linear-readback': [sensor, 2883],
   'mode': [sensor, 1487],
   'stream': [sensor, 2487],
   'notifier': [kernel + 'drivers/media/platform/rockchip/cif/dev.c', 2258],

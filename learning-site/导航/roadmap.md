@@ -57,10 +57,12 @@
 - [6.2 pipeline 状态、时钟、PTS 与 bus](../06-相机应用与分流/gst-timing.md) · [6.3 v4l2src、appsink 与内存协商](../06-相机应用与分流/gst-appsink.md)
 - [6.4 tee、queue、背压与丢帧策略](../06-相机应用与分流/gst-queues.md) · [6.5 Rockchip VI、VPSS、VENC 与 MPP](../06-相机应用与分流/rockchip-media.md)
 - [6.6 H.264/H.265、GOP、封装与分段](../06-相机应用与分流/video-segments.md) · [6.7 单 sensor 的预览、主录、备录与拍照](../06-相机应用与分流/multistream.md)
+- [6.8 快门前后缓存与动态照片](../06-相机应用与分流/motion-photo.md)
 - [GStreamer 的 WSL 环境](../06-相机应用与分流/gstreamer.md)
 
 ### 卷7　成像、ISP 与高级控制
 
+- [7.1 光学、曝光、噪声与 Bayer 采样](../07-成像与调校/optics-exposure.md)
 - [ISP、IQ 与 3A](../07-成像与调校/isp.md)
 - [HDR、AI ISP 与变焦](../07-成像与调校/advanced.md)
 

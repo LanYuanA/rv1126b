@@ -85,9 +85,11 @@ const sections = [
     ['6.5　Rockchip VI、VPSS、VENC 与 MPP', '06-相机应用与分流/rockchip-media'],
     ['6.6　H.264/H.265、GOP、封装与分段', '06-相机应用与分流/video-segments'],
     ['6.7　单 sensor 的预览、主录、备录与拍照', '06-相机应用与分流/multistream'],
+    ['6.8　快门前后缓存与动态照片', '06-相机应用与分流/motion-photo'],
     ['GStreamer 的 WSL 环境', '06-相机应用与分流/gstreamer'],
   ]],
   ['卷7　成像、ISP 与高级控制', [
+    ['7.1　光学、曝光、噪声与 Bayer 采样', '07-成像与调校/optics-exposure'],
     ['ISP、IQ 与 3A', '07-成像与调校/isp'],
     ['HDR、AI ISP 与变焦', '07-成像与调校/advanced'],
   ]],
