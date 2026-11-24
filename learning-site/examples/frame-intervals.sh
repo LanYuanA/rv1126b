@@ -2,8 +2,13 @@
 set -euo pipefail
 export LC_ALL=C
 
+detailed=false
+if [[ ${1:-} == --detailed ]]; then
+    detailed=true
+    shift
+fi
 if [[ $# != 1 ]]; then
-    printf '用法：bash %s 同一次采集日志\n' "$0" >&2
+    printf '用法：bash %s [--detailed] 同一次采集日志\n' "$0" >&2
     exit 2
 fi
 
@@ -46,5 +51,11 @@ END {
 }
 ' "$1"
 
-rank=$(( (95 * $(wc -l < "$intervals") + 99) / 100 ))
-sort -n "$intervals" | awk -v rank="$rank" 'NR == rank { print "间隔 P95=" $0 " ms" }'
+count=$(wc -l < "$intervals")
+rank=$(( (95 * count + 99) / 100 ))
+sort -n "$intervals" | awk -v count="$count" -v rank="$rank" -v detailed="$detailed" '
+NR == rank { print "间隔 P95=" $0 " ms" }
+NR == int((99 * count + 99) / 100) { p99 = $0 }
+NR == count && detailed == "true" {
+    printf "间隔数=%d P99=%s ms 最大=%s ms\n", count, p99, $0
+}'

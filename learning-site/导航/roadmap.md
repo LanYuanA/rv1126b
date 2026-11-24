@@ -67,10 +67,11 @@
 - [7.4 RKAIQ、统计节点、参数节点与 IQ](../07-成像与调校/rkaiq-control.md) · [7.5 自动曝光 AE](../07-成像与调校/auto-exposure.md)
 - [7.6 自动白平衡 AWB](../07-成像与调校/auto-white-balance.md) · [7.7 自动对焦 AF 与镜头执行器](../07-成像与调校/auto-focus.md)
 - [7.8 多曝光 HDR 与运动伪影](../07-成像与调校/hdr-exposure.md) · [7.9 AI ISP 的输入契约与性能代价](../07-成像与调校/ai-isp.md)
-- [光学变焦与数字变焦](../07-成像与调校/advanced.md)
+- [7.10 光学变焦、数字变焦与自动取景](../07-成像与调校/advanced.md)
 
 ### 卷8　内核诊断、裁剪、FrameScope 与答辩
 
+- [8.1 性能基线、采样与测量误差](../08-诊断裁剪与面试/performance-baseline.md)
 - [调试工具与告警排查](../08-诊断裁剪与面试/diagnostics.md)
 - [内核裁剪、依赖与回归](../08-诊断裁剪与面试/trimming.md)
 - [FrameScope 设计与验证](../08-诊断裁剪与面试/framescope.md)
