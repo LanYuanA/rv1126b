@@ -29,7 +29,7 @@
 - [3.7 虚拟内存、页表与缺页](../03-Linux内核/virtual-memory.md) · [3.8 物理页、伙伴系统与 CMA](../03-Linux内核/page-allocation.md) · [3.9 SLUB、kmalloc 与内存分配上下文](../03-Linux内核/slub.md)
 - [3.10 文件系统、挂载与打开文件的寿命](../03-Linux内核/文件管理.md) · [3.11 页缓存、脏页与写回](../03-Linux内核/writeback.md) · [3.12 块层、存储请求与尾延迟](../03-Linux内核/block-io.md)
 
-- [3.13 DMA 与所有权](../03-Linux内核/dma.md#ownership) · [3.14 IOVA 与 SG](../03-Linux内核/dma.md#iova) · [3.15 DMA-BUF 与多消费者](../03-Linux内核/dma.md#dmabuf)
+- [3.13 DMA 与缓冲所有权](../03-Linux内核/dma-ownership.md) · [3.14 IOMMU、IOVA 与 scatter-gather](../03-Linux内核/iommu.md) · [3.15 DMA-BUF 与多消费者](../03-Linux内核/dma.md#dmabuf)
 
 ### 卷4　Linux 设备模型与板级资源
 

@@ -2,75 +2,13 @@
 
 板上原厂采集记录里，一块 3840×2160 的紧排 NV12 图像占 12,441,600 字节。想让预览和编码共用它，需要先回答三个问题：ISP 用什么地址写？应用在哪个时刻可以读？哪一方确认所有消费者都用完了？下面从本版 SDK 的缓冲操作表出发，用离线实验检查地址边界和池容量。
 
-## 3.13 同一帧为什么需要两种地址？ {#ownership}
+<a id="ownership"></a>
 
-用户进程 mmap 后看到的是**该进程地址空间中的虚拟地址**。CPU 访问时由 CPU 页表完成翻译。ISP 发起总线事务时使用设备可访问的 DMA 地址，由 DMA API 针对具体设备建立；设备的 DMA mask、可访问范围、映射方向等共同限制结果。有 IOMMU 时设备地址可以是 IOVA。把用户指针或物理地址强转成 dma_addr_t，都会跳过这次检查与翻译。
+CPU 与设备的地址及交接见[3.13 DMA 与缓冲所有权](dma-ownership.md)。
 
-~~~text
-应用虚拟地址 → CPU 页表 → RAM 中的页 ← DMA 地址翻译 ← ISP 写入
-                          同一存储
-建立映射 → 交设备访问 → 完成后交 CPU → 再交设备 → 全部访问结束后撤销映射
-~~~
+<a id="iova"></a>
 
-从 WSL 项目根目录跟一次分配。先沿 hw.c 找到 hw_dev->mem_ops，再到操作表分别查 .alloc、.prepare、.finish、.put。函数名里用了 cma 和 sg，究竟怎样取得页，由分配参数决定。
-
-~~~bash
-k=atk_dlrv1126b_linux6.1_sdk/kernel-6.1
-f="$k/drivers/media/common/videobuf2/videobuf2-cma-sg.c"
-rg -n 'hw_dev->mem_ops' "$k/drivers/media/platform/rockchip/isp/hw.c"
-rg -n 'DMA_ATTR_FORCE_CONTIGUOUS|dma_map_sgtable|dma_sync_sgtable_for_(device|cpu)|dma_unmap_sgtable' "$f"
-~~~
-
-<Sdk id="isp-buffer-allocator" />
-
-取得 mem_ops 后继续到选中的分配回调，逐步找页、整成 SG 表并建立映射。
-
-<Sdk id="camera-dma-alloc" />
-
-映射产生设备可用地址。所有权交接仍需由下面的内存回调按方向同步。
-
-<Sdk id="camera-dma-prepare" />
-
-先找 buf->dma_dir 的来源，它来自 VB2 队列。方向以设备为参照，捕获像素通常是 DMA_FROM_DEVICE，送给设备读取的输入通常是 DMA_TO_DEVICE。alloc 按 FORCE_CONTIGUOUS 选页，再从页集合构造 sg_table，用设备、方向和属性建立映射。普通流式 DMA 映射要求在访问方切换时按 API 维护可见性。这段代码在 map 时传 SKIP_CPU_SYNC，常规交接路径在 prepare 中 for_device、finish 中 for_cpu；两者各有跳过分支。要判定一次真实采集是否执行缓存维护，还要核对这些标志和平台一致性。对于 coherent 分配，CPU 与设备的缓存可见性由平台/API 保证，仍需协议和必要的内存屏障保证先写数据、后发布状态。
-
-| 捕获槽位阶段 | 谁可使用有效图像 | 应用的动作与失败边界 |
-| --- | --- | --- |
-| 建立 MMAP，尚未开流 | 有合法 CPU 地址，槽内还没有本次采集结果 | 记录每个 plane 的 offset、长度和索引 |
-| QBUF 成功，正在采集 | 采集队列控制该槽，设备可覆盖它 | 保留映射，暂停 CPU 读写 |
-| 设备完成，VB2 入完成队列 | 已完成的槽等待交付 | 通过 DQBUF 取得实际 index、sequence、bytesused 和 flags，检查错误标志 |
-| DQBUF 成功，消费者工作 | 应用按协议持有该帧，可分派给下游 | 最后一位消费者结束后才能重新 QBUF |
-
-**提前归还会怎样？** 假设编码器异步读取第 7 帧，应用刚提交编码就把采集槽归还。即使两边缓存完全一致、指针也有效，ISP 仍可能在编码器读完前开始写第 10 帧。此时同步缓存解决不了画面局部被覆盖的问题。要记录“任务提交”和“读取完成”两个不同事件，把 QBUF 接到后者。
-
-## 3.14 两个离散物理页怎样拼成连续设备地址？ {#iova}
-
-把设备的翻译也画成一张表。下例假定某个 IOMMU domain 中已建立两个 4 KiB 映射，设备有写权限。表键为 IOVA 页基址，值为 RAM 物理页基址。给定一次跨页访问，先预测第一处翻译失败落在哪里。将 IOVA 页 0x10000 映射到物理 0xa000，0x11000 映射到物理 0x37000。起始 IOVA 为 0x10ff0，请求长度 0x1011 字节。
-
-首地址 0x10ff0 对应 0xaff0，下一页 0x11000 对应 0x37000，最后一个有效字节为 0x11fff。长度多算一个字节，首次越界正好在 0x12000。CPU 的虚拟地址可以完全不同。换到另一个设备或另一个 domain，即使数值相同，也要重新确认映射和权限。
-
-~~~bash
-k=atk_dlrv1126b_linux6.1_sdk/kernel-6.1
-tree="$k/arch/arm64/boot/dts/rockchip"
-rg -n 'iommus = <&(rkisp|rkcif)_mmu>|(rkisp|rkcif)_mmu: iommu' "$tree/rv1126b.dtsi"
-rg -n -A2 '^&(rkisp|rkcif)_mmu ' "$tree/rv1126b-alientek.dtsi"
-rg -n 'orig_nents|unsigned int nents' "$k/include/linux/scatterlist.h" | head
-~~~
-
-<Sdk id="camera-mmu-dt" />
-
-设备树能指出映射服务提供者。真正建立映射时还要给 IOMMU 域、长度及权限。
-
-<Sdk id="iommu-map-range" />
-
-SoC DTS 把 ISP 和 CIF 分别连到对应的 MMU 提供者。iommu_map 的参数包含 domain、IOVA、物理起点、长度和保护属性。页粒度、权限与是否成功 attach 都决定设备能否访问。设备树里的 status 只能帮助找出候选硬件；运行时还要核对实际驱动绑定、domain、缓冲分配属性以及映射成功与否。
-
-scatter-gather 用多个段描述一块缓冲。sg_table 保存原始段数 orig_nents 与当前段数 nents。原始页可能已合并成段，DMA 映射还可能再次合并；驱动为硬件设置地址与长度时要使用**映射后的 DMA 段**，并满足硬件支持的段数、最大段长和边界。只有一个基址寄存器的硬件需设备可见范围连续；若映射结果仍有多个不连续段，就要选择兼容的分配或传输方案。
-
-| fault 假设 | 可以区分的证据 |
-| --- | --- |
-| 长度或 stride 算大了 | 从硬件访问地址减该次映射基址，与每 plane 的长度及最后一行末端比较 |
-| 撤销过早 | 同一个槽位、代次、设备的 map、提交、完成、unmap 时间线；检查完成前是否撤销 |
-| 给错设备地址或权限 | 故障源对应哪个硬件、domain 与读写方向；对照为该设备返回的 DMA 地址，查是否误用了另一设备的地址 |
+设备域与映射见[3.14 IOMMU、IOVA 与 scatter-gather](iommu.md)。
 
 ## 3.15 两个消费者共享一帧，谁负责归还？ {#dmabuf}
 
