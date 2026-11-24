@@ -10,7 +10,7 @@
 
 ### 卷1　接手 RV1126B 与开发环境
 
-- [1.1 板卡、模组与原理图](../01-开发环境/board.md#hardware) · [1.2 WSL、串口与 ADB](../01-开发环境/board.md#terminals) · [1.3 路径、权限与进程](../01-开发环境/board.md#files)
+- [1.1 认识 RV1126B、摄像头模组与原理图](../01-开发环境/board.md#hardware) · [1.2 分清 WSL、串口、ADB 与目标机](../01-开发环境/board.md#terminals) · [1.3 Linux 命令、文件权限、进程与日志](../01-开发环境/board.md#files)
 - [1.4 从告警定位 SDK 源码](../01-开发环境/board.md#source-search) · [1.5 从字节到操作表](../01-开发环境/function-pointers.md)
 - [1.6 编译、链接与 ELF](../01-开发环境/build.md#elf) · [1.7 从上电读到 PID 1](../01-开发环境/board.md#boot)
 

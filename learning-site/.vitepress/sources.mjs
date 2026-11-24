@@ -6,6 +6,8 @@ const i2cCore = kernel + 'drivers/i2c/i2c-core-base.c'
 const i2cController = kernel + 'drivers/i2c/busses/i2c-rk3x.c'
 const cmaSg = kernel + 'drivers/media/common/videobuf2/videobuf2-cma-sg.c'
 export const sources = {
+  'board-uts-query': [kernel + 'kernel/sys.c', 1299],
+  'board-boot-id': [kernel + 'drivers/char/random.c', 1620],
   'vfs-walk-origin': [kernel + 'fs/namei.c', 2346],
   'vfs-walk-components': [kernel + 'fs/namei.c', 2243],
   'vfs-lookup-cache': [kernel + 'fs/namei.c', 1614],

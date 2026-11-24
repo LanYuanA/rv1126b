@@ -2,7 +2,20 @@
 
 拿到板子时，先解决三个可以独立验证的问题。手上的模组接在哪个接口？眼前的命令在哪台机器运行？程序说“打不开”时，究竟是哪一次操作失败了？以下从第一路 IMX415 开始。手边只有 SDK 时，也能完成源码核对和文件实验。
 
-## 1.1 认识板卡、模组与原理图 {#hardware}
+## 1.1 认识 RV1126B、摄像头模组与原理图 {#hardware}
+
+### 先认清板、模组和芯片
+
+同一颗 IMX415 可以装在不同模组上。模组厂商可能更换镜头、连接器、稳压器或参考时钟，主板改版也可能改变插座布线。记录主板型号与 PCB 修订、插座位号、模组料号与修订、镜头型号以及排线两端的触点方向。芯片丝印提供传感器身份，另外几项决定这块板具体如何接上它。
+
+| 部件 | 负责什么 | 排错时问什么 |
+| --- | --- | --- |
+| SoC | CPU、总线控制器、时钟和 GPIO，以及接收与处理图像的硬件 | 哪个硬件块产生这个信号？哪个块消费？ |
+| DDR | 存放系统运行时的代码、数据和帧缓冲 | 帧写到哪里，哪个消费者还持有缓冲？ |
+| eMMC 等存储介质 | 保存启动物料、根文件系统和可能的录像文件 | 正在运行的镜像与本地候选产物是什么关系？ |
+| 相机模组 | 镜头成像，传感器采样并发送像素，模组电路为芯片提供运行条件 | 插座两侧的电源、电平、参考时钟和数据线是否匹配？ |
+
+把控制线和像素线分两遍画。第一次沿 CPU 到模组画 I2C。第二次反过来沿模组到接收端画 CSI，再往下画 SoC 向 DDR 写帧。最后在模组前补上电源、复位和参考时钟。某次 NV12 采集能证明后半段产生了结果，连接器脚位和电源幅值则要另外取证。
 
 ### 从板级节点找出第一根线
 
@@ -43,7 +56,40 @@ DDR 存放正在处理的帧。应用可从内存中的缓冲取图，写录像�
 
 `GPIO4_A4` 是 SoC 管脚名，无法直接推出排线第几脚。本工作区目前只有板卡资料入口，表中连接器脚号与 PCB 修订仍待实物和对应图纸确认。自己的接线记录要同时写“哪版原理图的哪一页”和“哪一个运行节点”，这样模组或板子换版后才知道要查哪里。[设备树属性及资源提供者](../04-设备模型与驱动子系统/devicetree.md)
 
+### 从连接器倒查，先确定方向再抄编号
+
+1. 在对应 PCB 修订的主板图里找到插座位号和 pin 1。再比对模组侧连接器图，区分对接面和焊接面，确认排线触点朝向。
+2. 从模组的一个信号沿网络往回追。XCLK 在 SoC 侧是输出，在模组侧是输入。SDA 双向，I2C 中的 SCL 与传感器发像素的时钟差分对各有来源。
+3. 如果跨电源域，记录上拉电压、连接器两侧的网络名和转换器。RESET 若经反相，SoC pad 的物理电平不能直接代入模组 XCLR。
+4. 将找到的 SoC pad 与 DTS 属性配对。GPIO4_A4 是 bank 内的 pad 一侧编号，CSI 的 lane 索引来自接收端布线描述，连接器针脚另有自己的编号。
+
+### 离线验证编译结果
+
+在 WSL 项目根目录读取已有候选 DTB。候选文件不存在时，可先沿构建说明获得它。[构建说明](build.md)
+
+~~~bash
+base=atk_dlrv1126b_linux6.1_sdk/output/kernel-baseline/normal
+dtb="$base/arch/arm64/boot/dts/rockchip/rv1126b-alientek-mipi720x1280.dtb"
+test -f "$dtb"
+"$base/scripts/dtc/dtc" -q -I dtb -O dts "$dtb" |
+  rg -A15 '^[[:space:]]+(imx415_0@1a|gpio@21800000) [{]'
+~~~
+
+本次结果中 reg 为 0x1a，reset-gpios 为 <0xa1 0x00 0x01>，power-gpios 为 <0xa1 0x02 0x00>。两组的第一格指向同一个 provider。下看 gpio@21800000，核对其 phandle 同为 0xa1，#gpio-cells 为 2。按本版 GPIO 格式，后两格为偏移和标志。将两项与源码中的 gpio4、RK_PA0、RK_PA2 和有效电平常量核对。在这份编译结果中 0xa1 是引用编号，换一份 DTB 后编号可以改变。要确认开发板此刻采用同一描述，仍需对引导选择和活动树取证。
+
+### 验收与面试追问
+
+选 RESET，从模组端记录网络名、两端连接器脚号、中间电路、SoC pad、DTS 属性及实际电平测点。缺原理图或模组资料的项标成待确认，并写明缺哪一版资料。合上正文再回答两个问题。换成同芯片的新模组，哪些连接条件要重验？原厂能读到 0xe0 而无帧时，为什么还要看 CSI 接收而非把故障直接定在 I2C？
+
 ## 1.2 分清 WSL、串口、ADB 与目标机 {#terminals}
+
+### 一扇终端可以经过三套执行环境
+
+终端负责输入输出，shell 解释命令，实际进程运行在自己的内核上。Windows Terminal 可以托管 WSL Bash，也可以托管 PowerShell。在 WSL 里启动 adb.exe 会通过互操作启动 Windows 客户端。若客户端发的是 shell 请求，最终的 uname 由板端程序执行。
+
+内核的 newuname 从当前 UTS 命名空间取得字段，再复制到用户空间。观察 machine 与 release 能识别一次查询发生在哪个环境。同名 release 可能来自不同构建，进一步识别还要看版本与来源。
+
+<Sdk id="board-uts-query" />
 
 ### 给每份输出标记执行位置
 
@@ -55,13 +101,25 @@ WSL shell → ADB client → server → adbd → 板端 shell → 板端内核
 
 在 WSL 运行 `uname -m`，本工作区得到 `x86_64`。历史板端的 `adb shell uname -m` 为 `aarch64`。两次都可以在同一扇终端输入，区别在于谁执行 `uname`。串口程序只负责收发字符。看到 Linux 登录提示并登录后，输入的命令才由目标 shell 执行。只看到引导器提示符时，应先辨认所在启动阶段。
 
-已连接设备时，在 WSL 先运行 `adb devices -l`。从输出选定状态为 `device` 的序列号，再执行下面的只读查询。第一行会提示输入刚刚看到的序列号。
+在 WSL 先用下面几条查看命令路径与宿主信息。本轮 WSL 是 x86_64，内核为 6.18.33.1-microsoft-standard-WSL2。历史板端为 aarch64，原厂内核为 6.1.141。
 
 ~~~bash
+command -v adb
+command -v adb.exe || :
+uname -mr
+adb version
+~~~
+
+已连接设备时，在 WSL 先运行 `adb devices -l`。从输出选定状态为 `device` 的序列号，再执行下面的只读查询。用同一个 client 配置列设备和进 shell。输入时只选状态为 device 的目标。
+
+~~~bash
+client=(adb)
+# 若已确认使用 Windows 的 5038 server，改为 client=(adb.exe -P 5038)
+"${client[@]}" devices -l
 read -r -p '目标板序列号：' serial
-adb -s "$serial" shell 'uname -mr; cat /proc/sys/kernel/random/boot_id'
-adb -s "$serial" shell 'tr -d "\000" < /proc/device-tree/model; echo; cat /proc/cmdline'
-adb -s "$serial" shell 'cat /proc/mounts | head -12; ls /dev/media*'
+"${client[@]}" -s "$serial" shell 'uname -mr; cat /proc/sys/kernel/random/boot_id'
+"${client[@]}" -s "$serial" shell 'tr -d "\000" < /proc/device-tree/model; echo; cat /proc/cmdline'
+"${client[@]}" -s "$serial" shell 'cat /proc/mounts | head -12; ls /dev/media*'
 ~~~
 
 `boot_id` 是本次启动的标识。同一台板先后取两段日志时，把它和板型、内核版本一起记下来。若两次 boot ID 不同，就不能直接用两份中断计数求这段时间内的增量。若想核对具体相机链，再保存同一次启动的活动树、运行配置和 media 拓扑。
@@ -71,6 +129,27 @@ adb -s "$serial" shell 'cat /proc/mounts | head -12; ls /dev/media*'
 本项目遇到过 Windows 已识别 USB 接口，而默认查询没有设备的情形。第一种解释是设备未出现在 USB 传输层，第二种是终端连到了另一个 ADB server。已保存的排查记录显示 Windows server 监听 5038。在当时的 WSL 终端用 `adb.exe -P 5038 devices -l` 查到设备，这一对照解释了为什么改端口就能继续。复现查询时，后续的 `-s` 和 `shell` 同样要发给已选定的 server。换环境应以当地端口和设备列表为准。[ADB 的 client、server 与 daemon](https://developer.android.com/tools/adb)
 
 串口是另一条观察通道。先核对接口电压域，共地后将转换器 TX 接板端 RX、转换器 RX 接板端 TX。端口号、波特率、数据位、校验和停止位按对应板卡资料设置。它们与 ADB 服务端口属于不同层次。现场若只有乱码，优先查串口参数和电平。若串口已有完整启动日志而 ADB 列表为空，继续查 USB、server 和板上的 adbd。这里尚无本次串口实测参数。
+
+### 用症状决定下一笔证据
+
+| 观察 | 已有证据 | 接着查什么 |
+| --- | --- | --- |
+| Windows 和 WSL 的设备列表不同 | 两端给出不同的 server 或 USB 传输视图 | 先比较 adb 与 adb.exe 的实际程序路径、server 端口，再确保 devices 和 shell 用同一客户端配置 |
+| 列表只有标题 | 这次查询未列出可用的设备条目 | 查当前端口下的 server 是否拥有 USB transport。用串口交叉验证系统是否启动 |
+| offline 或 unauthorized | server 已出现条目，shell 尚不可用 | 分别查握手和认证，保留状态和值班窗口里的日志 |
+| 串口有 U-Boot 文本，ADB 不通 | 一个早期引导阶段已运行 | 沿 UART 追到 Linux 和用户空间后再查 adbd |
+| 串口输出正确，发送输入无效 | 板端 TX 到宿主 RX 通了 | 查回程、共地、流控及当前是否到了交互提示符 |
+| 串口乱码或静默 | 尚无可靠可读日志 | 验证端口、串口参数和电平，记录是否从上电前开始采集 |
+
+执行过 adb shell 时，单引号内的脚本在远端解析。管道与重定向写在引号外时由 WSL shell 处理。例如 adb shell 'cat /proc/uptime' > capture.log 中，cat 读板端，文件写在宿主。复盘日志时，相对路径要和执行环境一起写。
+
+boot_id 标识内核启动会话。即便序列号相同，拿不同 boot_id 的 IRQ 计数相减也会失去意义。镜像标识、活动树 model 与 cmdline 可用来解释这次启动发生了什么。记录身份卡时，加上取样时刻和连接通道。公开日志前检查序列号及启动参数。可沿内核 sysctl 表看到 boot_id 与处理器的对应关系。
+
+<Sdk id="board-boot-id" />
+
+### 验收与面试追问
+
+画出 WSL Bash → Windows adb.exe → Windows ADB server → 板端 adbd → 目标 shell，并标注每个进程运行在哪台机器。指出 5038 位于哪一跳，为什么串口的波特率与它无关。再用已有启动日志判断 U-Boot、Linux 内核与用户空间的观察边界。这次的板端查询只做语法检查。下一节将在已经确认的执行位置复现路径和权限错误。
 
 ## 1.3 从一次失败读懂路径、权限和进程 {#files}
 
