@@ -1,10 +1,10 @@
-# 1.6 编译、链接与目标板上的第一个 ELF
+# 1.6 编译、链接、ELF、符号与交叉工具链
 
 应用编译结束后，板端还需要哪些文件才能执行它？用后续查询视频节点能力的同一个 C 文件做对照。它调用 `open` 和 `ioctl`。这一节先在 WSL 看它们何时出现为符号，跟到板上运行的部分留给采集实验。
 
 ## 拆开一条 gcc 命令 {#elf}
 
-在 WSL 项目根目录运行。每条命令都能单独重跑，文件放入已有的忽略目录。
+在 WSL 项目根目录运行。从上到下执行，后续命令会读取前面生成的文件。产物放入 Git 忽略目录。
 
 ~~~bash
 src=learning-site/examples/querycap.c
@@ -31,13 +31,88 @@ readelf -d "$lab/target" | rg 'NEEDED'
 | 汇编 | `host.o` 已有机器指令。符号表里 `U ioctl` 表示该对象引用了外部实现 | `readelf -h` 查看机器架构。链接输入必须能用于同一目标 |
 | 链接 | `host` 有可执行入口；动态依赖由加载器在运行时解析 | 链接错误先核对参与链接的对象和库，运行时报缺库则查看目标根文件系统 |
 
-这里的宿主产物为 x86-64，目标产物为 AArch64。目标程序请求解释器 `/lib/ld-linux-aarch64.so.1`，并声明对 `libc.so.6` 的依赖。sysroot 是交叉编译时寻找目标头文件和库的根；运行时内核会在**进程所在的根文件系统**解析解释器路径。因此文件明明存在，执行仍可能因缺解释器得到 ENOENT。静态链接会把所需静态库代码链接进程序，需要相应的目标架构归档库，产物体积和升级共享库后的行为也会改变。
+这里的宿主产物为 x86-64，目标产物为 AArch64。目标程序请求解释器 `/lib/ld-linux-aarch64.so.1`，并声明对 `libc.so.6` 的依赖。先记录这三个结果，下面分别用区表、程序头和动态节解释它们。
+
+### ELF 的区和段分别给谁用
+
+用同一个对象和两个可执行文件继续检查。区表描述给链接器和分析工具看的内容，例如指令所在的 .text、重定位记录和符号表。段表描述装载时要怎样处理整个文件，例如哪一段内容映到什么虚拟地址、权限是什么。同一个 LOAD 段可以容纳多个区。这里的“段”按 ELF 程序头理解。通常听到的代码段 .text 在 ELF 区表里实际是一项区。可重定位对象通常没有装载段，链接器先把区组织成最终产物，内核再按程序头来映射。宿主实验中，.o 为 REL。AArch64 动态版为 EXEC，入口为 0x4006c0，程序头分别列出包含 .text 的可执行映射和读写映射。不同发行版及链接选项可能得到 PIE，Type 也会变化。
+
+~~~bash
+lab=output/textbook-check/querycap-elf
+readelf -h "$lab/host.o" | rg 'Type:|Machine:'
+readelf -SW "$lab/host.o" | rg '\.text|\.rela\.text|\.symtab'
+readelf -rW "$lab/host.o" | rg 'open|ioctl'
+readelf -h "$lab/target" | rg 'Type:|Machine:|Entry point'
+readelf -lW "$lab/target" | rg 'INTERP|LOAD|Section to Segment|\.text'
+nm -D "$lab/target" | rg 'open|ioctl'
+~~~
+
+- 在宿主对象中，`U ioctl` 与调用点的重定位记录同时存在。编译器已经生成调用指令，链接所需的目标信息仍由符号和重定位提供。未定义符号出现在 .o 中是正常的。
+- 链接采用共享 libc 后，最终可执行文件仍可能保留动态未定义符号。链接器已为这些符号安排动态解析，并在动态节记录 NEEDED。装载器加载所需库，再按 ABI 和符号版本完成解析。查这些动态依赖用 `readelf -d` 或 `nm -D`。
+- 进程入口由 ELF 头中的入口地址表示。通常先进入启动代码，完成 C 运行时初始化才调用 main。ELF 的 INTERP 段要求内核先装入另一个 ELF，动态情况下控制权会先交给解释器。
+
+在本版 Linux 找 `load_elf_binary`，沿程序头寻找 PT_INTERP。函数读出其中的路径并调用 `open_exec`，错误指针通过 PTR_ERR 转回负错误码。解释器路径没有找到时，外层 exec 可能返回 ENOENT，即使原程序本身确实存在。
+
+<Sdk id="elf-open-interpreter" />
+
+### sysroot、动态链接与静态链接
+
+查看前面 `-print-sysroot` 的输出。交叉编译器运行在 WSL，解析目标 C 库头文件以及链接所需目标库时使用自己的目标搜索路径。sysroot 将这类路径扎根在一套目标文件目录中，编译器仍有自己的内建头与库搜索规则。构建完成后，板端装载器从它实际所在的根文件系统查依赖。宿主 sysroot 的目录前缀不会被复制到 PT_INTERP。
+
+~~~bash
+lab=output/textbook-check/querycap-elf
+src=learning-site/examples/querycap.c
+tool="$PWD/atk_dlrv1126b_linux6.1_sdk/prebuilts/gcc/linux-x86/aarch64/gcc-arm-10.3-2021.07-x86_64-aarch64-none-linux-gnu/bin/aarch64-none-linux-gnu-"
+"${tool}gcc" -Wall -Wextra -Werror -static "$src" -o "$lab/target-static"
+file "$lab"/{target,target-static}
+stat -c '%n %s 字节' "$lab"/{target,target-static}
+if readelf -lW "$lab/target-static" | rg 'INTERP'; then
+    echo '这个静态示例意外包含解释器段'
+    exit 1
+fi
+readelf -d "$lab/target-static"
+~~~
+
+这条 `-static` 命令要求 SDK 存在目标静态库。示例静态产物不含 INTERP 和动态节。它仍依赖目标内核支持所用系统调用，打开视频节点也仍取决于权限、驱动和能力。本次动态版和静态版分别为 15,744 和 3,724,224 字节，都未去除符号。两份文件的体积比较只对这套工具、源码和构建选项有效。动态程序部署到另一套根文件系统时还要核对加载器路径、库 SONAME 和版本，AArch64 架构相同只能排除一类失败。
+
+### 用宿主实验区分链接失败与装载失败
+
+保留相同的 C 源码、宿主架构和执行权限，仅给另一个可执行文件指定一个不存在的解释器。再对比去掉默认库后的链接错误。以下命令在 Bash 里运行，临时文件会清理。
+
+~~~bash
+(
+set -eu
+export LC_ALL=C
+src=learning-site/examples/querycap.c
+lab=$(mktemp -d)
+trap 'rm -rf -- "$lab"' EXIT
+
+if cc -nodefaultlibs "$src" -o "$lab/link-failed" >"$lab/link.log" 2>&1; then
+    echo '本例预期去掉默认库后链接失败'
+    exit 1
+fi
+rg -m3 'undefined reference' "$lab/link.log"
+
+cc "$src" "-Wl,--dynamic-linker,$lab/missing-loader" -o "$lab/no-loader"
+test -x "$lab/no-loader"
+test ! -e "$lab/missing-loader"
+readelf -lW "$lab/no-loader" | rg 'Requesting program interpreter'
+status=0
+"$lab/no-loader" /dev/null || status=$?
+printf '退出码=%s\n' "$status"
+test "$status" -eq 127
+)
+~~~
+
+第一条失败发生在链接阶段，可看到 libc 相关未定义引用。第二次链接成功，目标文件具有执行权限，Bash 仍报告无法执行并退出 127。原因可以从 INTERP 中直接找到。下一段运行解释器正常的宿主版，此时程序能进入 main，并走到调用具体设备的路径。两种故障的定位点不同。
 
 ### 用 /dev/null 区分构建与运行错误
 
 ~~~bash
-output/textbook-check/querycap-elf/host /dev/null
-echo "退出码=$?"
+status=0
+output/textbook-check/querycap-elf/host /dev/null || status=$?
+echo "退出码=$status"
+test "$status" -eq 1
 ~~~
 
 本次得到 `VIDIOC_QUERYCAP: Inappropriate ioctl for device` 和退出码 1。程序成功启动并打开字符节点，失败发生在能力查询。将参数换成不存在的路径，程序会停在 `open` 并给出该阶段的报错。若改用目标文件交给主机执行，行为还取决于主机有无模拟器；直接读 ELF 头即可验证架构。复盘时能解释三种失败就达到了本节目标：编译找不到头文件、加载器找不到依赖、设备拒绝 ioctl。
@@ -109,22 +184,37 @@ base=atk_dlrv1126b_linux6.1_sdk/output/kernel-baseline/normal
 rg '^CONFIG_VIDEO_IMX415=' "$base/.config"
 rg '(^|/)imx415\.ko$' "$base/modules.builtin"
 rg '[[:space:]]imx415_probe$' "$base/System.map"
+file "$base/scripts/kconfig/conf" "$base/scripts/dtc/dtc"
 file "$base/vmlinux" "$base/arch/arm64/boot/Image" \
   "$base/arch/arm64/boot/dts/rockchip/rv1126b-alientek-mipi720x1280.dtb"
 ~~~
 
-预期 `CONFIG_VIDEO_IMX415=y`，清单里出现 `kernel/drivers/media/i2c/imx415.ko`，`System.map` 列出 `imx415_probe`。三条对应内建选择、内建索引和最终符号。若查看的是 `m` 配置，应进一步核对 `modules.order`、实际生成的 `.ko` 及该次内核的发布版本。外部字符模块的构建与匹配实验可沿用同一个输出目录。[编译便笺字符模块](../02-应用与字符驱动/char-driver.md)
+预期 `CONFIG_VIDEO_IMX415=y`，清单里出现 `kernel/drivers/media/i2c/imx415.ko`，`System.map` 列出 `imx415_probe`。三条对应内建选择、内建索引和最终符号。同一构建目录的 conf 和 dtc 是 x86-64，vmlinux 是 AArch64。用这三份文件可以直接复核两套编译器各自产出了什么。若查看的是 `m` 配置，应进一步核对 `modules.order`、实际生成的 `.ko` 及该次内核的发布版本。外部字符模块的构建与匹配实验可沿用同一个输出目录。[编译便笺字符模块](../02-应用与字符驱动/char-driver.md)
 
 ## 从第一次失败读构建日志
 
-本项目曾因 host 缺 flex、bison、m4 及 OpenSSL 架构头文件而阻塞。遇到 `openssl/opensslconf.h` 时，先读失败命令开头究竟是 `HOSTCC` 还是目标 `CC`，再看缺失头在哪个架构目录。这里通过给 host 编译选项补本地路径修复，验证是完整构建退出码和三个产物。`tee` 会引入管道，`pipefail` 保留 make 的失败状态。上一轮基线已编译完成，新内核的启动行为仍需部署验证。
+先从对象的**使用地点**判断参与构建的是哪套编译器。Kconfig 的 conf 和设备树编译器 dtc 在构建期间由 WSL 执行，必须能在 WSL 上运行。Image、vmlinux 和内核模块由目标处理器运行，编译与链接面向 AArch64。Kbuild 的 ARCH 决定内核架构与配置路径，CROSS_COMPILE 提供目标工具前缀，二者不会给宿主工具改架构。
+
+在 `scripts/Makefile.host` 看 cmd_host-csingle。命令从 HOSTCC 起步，拿 hostc_flags 和 KBUILD_HOSTLDFLAGS 生成宿主可执行文件。命令边上的 HOSTCC 标签是在简洁日志里识别这一路的入口，V=1 可查看实际命令行。错误发生时先定位正在生成哪个文件、它由谁执行，再分别检查头文件和库。
+
+<Sdk id="kbuild-host-compile" />
+
+| 简洁日志的线索 | 查什么 | 哪条证据能改变判断 |
+| --- | --- | --- |
+| `HOSTCC` 后缺头 | 宿主编译器、宿主头文件搜索路径 | 完整命令中缺包含目录，或本地宿主头文件确实不存在 |
+| `HOSTLD` 后缺库 | 宿主链接选项、库架构 | file 检查候选库对应对象的架构，核对 -L 指向的目录 |
+| 目标 `CC` 后报错 | ARCH、目标编译器、Kconfig 与目标源码 | 完整编译命令和实际选择的 .config |
+| 找不到 flex、bison 或 m4 | 这些构建期工具的可执行路径或其调用配置 | shell 能找到工具，但日志显示其子程序从另一条路径启动时继续查子程序 |
+
+
+本项目曾因 host 缺 flex、bison、m4 及 OpenSSL 架构头文件而阻塞。遇到 `openssl/opensslconf.h` 时，先读失败命令开头究竟是 `HOSTCC` 还是目标 `CC`，再看缺失头在哪个架构目录。历史构建在 `HOSTCFLAGS` 中加入本地宿主头文件的路径，再用完整构建的退出码、Image、模块结果及目标 DTB 复核。`tee` 会引入管道，`pipefail` 保留 make 的失败状态。上一轮基线已编译完成，新内核的启动行为仍需部署验证。
 
 ## 从内核产物回查 SDK 打包入口
 
 ~~~bash
 sdk="$PWD/atk_dlrv1126b_linux6.1_sdk"
-rg -n 'RK_KERNEL_DTS_NAME|RK_KERNEL_MULTI_DTS' "$sdk/device/rockchip/.chips/rv1126b" | head -20
-rg -n 'RK_KERNEL_DTS_NAME|boot.img|mkbootimg|mk-fitimage' "$sdk/device/rockchip/common/scripts/mk-kernel.sh" | head -25
+rg -n 'RK_KERNEL_DTS_NAME|RK_KERNEL_MULTI_DTS' "$sdk/device/rockchip/.chips/rv1126b" | sed -n '1,20p'
+rg -n 'RK_KERNEL_DTS_NAME|boot.img|mkbootimg|mk-fitimage' "$sdk/device/rockchip/common/scripts/mk-kernel.sh" | sed -n '1,25p'
 ls "$sdk/device/rockchip/common/scripts"/{mk-rootfs.sh,mk-firmware.sh}
 ~~~
 
@@ -132,4 +222,11 @@ ls "$sdk/device/rockchip/common/scripts"/{mk-rootfs.sh,mk-firmware.sh}
 
 <Sdk id="sdk-multi-dtb" />
 
-**复盘**　两个 defconfig 的名字都含 RV1126B，如何选择？从运行板导出配置，与隔离目录生成的配置用 `scripts/diffconfig` 比较，随后核对 DTS 和硬件。配置零项差异仍允许编译器、补丁、引导器选择不同。下一节从一个能立即运行的字符设备进入内核。[fd 与字符设备](../02-应用与字符驱动/first-lesson.md)
+## 验收与面试追问
+
+- 给两份 ELF 各写一行 `Machine → Type → Entry → INTERP → NEEDED`，再用宿主 .o 的符号和重定位解释一处 `U ioctl`。说明区表供哪一环处理、哪个程序头决定动态解释器。
+- 程序路径存在，为什么启动仍可能返回 ENOENT？先对照 INTERP 的完整路径，再区分解释器缺失与应用进入 main 后 open 失败。给一个证据能判断自己在哪个阶段。
+- 换 CROSS_COMPILE 为什么不能解决 HOSTCC 缺头？把 WSL 要执行的 conf 和板端要运行的 Image 分别写在两列，再根据日志标签选择修复位置。记录第一处失败、修改的变量和复验结果。
+- 两个 defconfig 的名字都含 RV1126B，怎样选？用运行板配置和隔离配置做 diffconfig，并结合设备树与硬件。配置相同后继续验证编译器、补丁、引导器选件及活动树。
+
+下一节用这几个可执行物和启动配置解释从复位到第一个用户进程的过程。[从上电读到 PID 1](board.md#boot)

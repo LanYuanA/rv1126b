@@ -151,7 +151,17 @@ boot_id 标识内核启动会话。即便序列号相同，拿不同 boot_id 的
 
 画出 WSL Bash → Windows adb.exe → Windows ADB server → 板端 adbd → 目标 shell，并标注每个进程运行在哪台机器。指出 5038 位于哪一跳，为什么串口的波特率与它无关。再用已有启动日志判断 U-Boot、Linux 内核与用户空间的观察边界。这次的板端查询只做语法检查。下一节将在已经确认的执行位置复现路径和权限错误。
 
-## 1.3 从一次失败读懂路径、权限和进程 {#files}
+## 1.3 Linux 命令、文件权限、进程与日志 {#files}
+
+如果同事只说“设备打不开”，先追问三个事实。程序在哪台机器运行？失败的是哪条调用？当时用的是哪个账户？下面用同一个路径制造“目标不存在”和“目标存在但无权读取”，再让已打开的描述符继续工作，观察错误出现在哪一道边界。
+
+### 路径如何变成一次打开
+
+绝对路径从进程的根目录起步，相对路径从进程的当前目录起步。Linux 按分量逐级查找；跨挂载点时，后续分量由挂在那里的文件系统解释。符号链接保存目标路径。如果目标是相对路径，则从**符号链接所在的目录**解析目标。进程可以先找到链接，继续跟随时才发现目标缺失。相同路径拼写在 WSL、板端和容器中可能对应不同对象。
+
+权限也要按路径分开查。对普通文件，`r/w/x` 表示读、写、执行。对目录，`r` 允许列出目录项，`x` 允许按名称查找并穿过该目录，`w` 参与新建、删除等目录项操作。每一层目录都要允许查找，末端文件才有机会检查本身的读权限。UID、GID 和补充组应从实际运行进程取证，登录账户与服务进程可能不同。下面只演示基本模式位，实际现场还可能受 ACL、能力和其他安全机制约束。
+
+### 让同一条 cat 在两个位置失败
 
 在 WSL **普通账户**的 Bash 里复制整段。临时目录中只有自己创建的文件。实验先构造一个悬空链接，再修复目标，最后只改变其模式位。运行前先预测，链接本身一直存在，哪一次读取会失败？
 
@@ -162,6 +172,8 @@ export LC_ALL=C
 lab=$(mktemp -d)
 trap 'rm -rf -- "$lab"' EXIT
 cd "$lab"
+pwd -P
+findmnt -no TARGET,FSTYPE -T .
 id
 ln -s sample current
 readlink current
@@ -169,6 +181,8 @@ if cat current; then exit 1; else echo "missing status=$?"; fi
 printf 'frame\n' > sample
 chmod 600 sample
 stat -c '%A %u:%g %n' sample current
+namei -l current
+stat -Lc "%A %u:%g %n" current
 cat current
 exec 3<current
 readlink "/proc/$BASHPID/fd/3"
@@ -194,7 +208,24 @@ cat current
 
 换成 `/dev/video23`，先记执行账户、设备节点和完整报错。若 `open` 成功而随后 `VIDIOC_DQBUF` 失败，此时已走过了节点打开阶段，应该记录 ioctl 名称、errno 和队列状态。把应用 stderr 附在同一启动的内核日志旁，按发生时间查对应驱动消息。节点编号会随固件变化，先用 `v4l2-ctl --list-devices` 对照本次枚举结果。[从应用 fd 追到驱动](../02-应用与字符驱动/first-lesson.md)
 
-## 1.4 从一条告警找回当前板型的代码 {#source-search}
+### 把证据按采集阶段留下
+
+若实验中的 `sample` 已经存在，`namei -l current` 可以同时展示链接与目标的路径分量。若只在某一层目录拿不到搜索权限，继续给叶子文件加读权限也无法通过该层。先确认所在机器和挂载，再逐级找失败边界，最后查实际调用者。
+
+| 想确认什么 | 先看哪条证据 | 能回答到哪里 |
+| --- | --- | --- |
+| 解析的是哪棵目录树 | `pwd -P`、`findmnt -T .` | 确认工作目录和文件系统；相对路径还要看目标进程的 cwd |
+| 链接指向哪里、谁能查到 | `namei -l 路径`、`readlink 路径`、`stat -L 路径` | 分开核对目录、链接及目标；权限看实际账户 |
+| 进程是否还持有文件 | `/proc/<PID>/fd`、进程 UID/GID | 找到已打开对象的引用，需要相应权限。检查当前 Bash 时用它的 PID |
+| 失败属于应用还是内核 | 记录 stderr、退出码、调用名与同一时段的内核日志 | 日志可用于对齐证据；缺一条内核打印不足以断定驱动没执行 |
+
+`$?` 保存最近一条命令或管道的退出状态。因此要在失败后马上记录，后续一条 `echo` 成功就会覆盖它。内核的负 errno、用户态函数返回值与程序退出状态是不同层次。两次 cat 都退出 1，也能分别对应 ENOENT 和 EACCES；前者查名称解析，后者查进程凭据、目录搜索权限和目标访问权限。以后用 `strace` 时，可以按 `openat`、`ioctl` 过滤，但仍要用失败参数和返回值确认是哪一次调用。
+
+控制台常同时看到应用输出和内核打印，记录时要分开来源。应用 stderr 跟随进程重定向，内核日志保存在内核日志缓冲区，读取权限和格式由环境决定。若应用记录的是墙上钟而 dmesg 的数字以启动为参考，先记录启动身份和可对齐的事件，再比较先后。同一个名称 `/dev/video23` 跨启动也可能对应另一实例。
+
+**面试验收。** 为什么改成模式 000 后，已经打开的 fd 仍能读？打开时已有文件引用，这次读取沿该引用进行。为什么 `ls -l` 看见符号链接仍可能打开失败？它能看见链接本身，跟随到目标时还要继续查找。再自己写一份最小记录，包含执行环境、账号、路径、失败边界和修改后的复测结果。
+
+## 1.4 Git、SDK 目录与源码检索 {#source-search}
 
 原厂固件采帧时记录过 `vblank need >= 1000us ... cur 859 us`。假设只知道这几个字，要把问题交给负责相机的同事，应该附 sensor 的寄存器表、ISP 配置，还是采集端的判断条件？先找出这句话是谁打印的。
 
@@ -221,6 +252,7 @@ k=atk_dlrv1126b_linux6.1_sdk/kernel-6.1
 media="$k/drivers/media/platform/rockchip"
 rg -n -C 8 -F 'vblank need' "$media"
 rg -n -C 2 'rkcif_check_vblank_value\(' "$media/cif/capture.c"
+rg -n -A6 "^config VIDEO_ROCKCHIP_CIF$" "$media/cif/Kconfig"
 rg -n 'VIDEO_ROCKCHIP_CIF|capture\.o' "$media/cif/Makefile"
 rg '^CONFIG_VIDEO_ROCKCHIP_CIF=' atk_dlrv1126b_linux6.1_sdk/output/kernel-baseline/normal/.config
 ~~~
@@ -244,6 +276,19 @@ rg -n 'hw_dev->isp_ver = match_data->isp_ver' "$isp/hw.c"
 
 <Sdk id="board-isp-match" />
 
+### 用四个层次限定源码结论
+
+| 层次 | 本例要保留的证据 | 下一步检查 |
+| --- | --- | --- |
+| 源码身份 | SDK 子仓库路径、完整 HEAD、局部差异 | 用同一文件和函数复核打印位置 |
+| 编译选择 | Kconfig 类型、Makefile 对象选择、对应输出目录的 .config | 产物中查符号或模块，进一步确认当前构建确实包含它 |
+| 部署身份 | 引导选择、运行版本、板型和已加载对象 | 将运行对象与候选产物的记录关联 |
+| 触发路径 | 同一次采集启动的日志、相关帧号、在线路径及模式 | 对照调用条件，缺运行分支证据时列出待验证项 |
+
+这里 Kconfig 定义 `VIDEO_ROCKCHIP_CIF` 为 tristate。Kbuild 中 `obj-$(CONFIG_VIDEO_ROCKCHIP_CIF)` 会按配置展开。值为 y 时对应对象进入内建构建，为 m 时进入模块构建。只读 Kconfig 停在“存在这个选项”，看了头文件或 Makefile 也只知道“如何选择”。使用实际构建目录的 .config 才能知道这次选项取值。即便短版本字符串相同，部署身份仍需要独立证据。
+
+**面试验收。** 提交号相同却复现不了同一条日志，按源码局部差异、构建选择和实际部署逐项讲怎么查。再说明 `git diff HEAD --stat` 为何仍需和 `git status --short` 一起看。前者汇总相对 HEAD 的已跟踪变动，后者还能提示未跟踪文件。要把差异交给同事时，先注明它属于笔记根仓库还是厂商内核项目。
+
 **定位卡练习。** 合上页面，试着用一行话给同事定位：运行现象是什么、用哪个稳定字符串、在哪个提交找到哪个条件、哪些现场信息还缺。对本例，下一条有判别力的证据是同一开流窗口的传感器模式、行时间与消隐行数，以及采集端的帧序号间隔。原有记录已能证明短时取得图像，目前还不能把告警归因为某个寄存器配置错误。[1.5 用 C 读懂数据与回调](function-pointers.md)
 
 ## 1.7 从上电读到 PID 1 {#boot}
@@ -251,7 +296,7 @@ rg -n 'hw_dev->isp_ver = match_data->isp_ver' "$isp/hw.c"
 接通电源后，片内 BootROM 从启动介质寻找可运行的前级引导。前级完成包括 DDR 初始化在内的准备工作，引导器选择内核、设备树并传递命令行。内核建立页表、初始化驱动，找到根文件系统后尝试启动第一个用户进程。相机服务由用户态启动。想区分这些阶段，先按时间给日志分段。
 
 ~~~text
-复位 → BootROM → 前级引导 → 引导器选择 Image、DTB 和启动参数
+复位 → BootROM → 前级引导 → 引导器装载 Image、选择 DTB 并传递启动参数
      → ARM64 入口 → start_kernel → 挂根 → PID 1 → 服务 → 应用取帧
 ~~~
 
@@ -284,3 +329,50 @@ rg -n 'Linux version|Machine model|Kernel command line|VFS: Mounted root|Run .+ 
 <Sdk id="kernel-init" />
 
 **复盘。** 只拿到 `Linux version` 和 `Machine model` 时，能确认当前板子使用的是你刚编译的 DTB 吗？这两条只给内核版本字符串与活动树中的板型。进一步应对照引导日志中的所选配置与活动树里的具体节点、属性，再结合构建产物记录。内核和设备树可以分别更新。[内核构建与产物](build.md)
+
+### 谁选择启动物料，谁解释 root=
+
+BootROM 固化在 SoC 内，按芯片启动机制尝试前级引导。早期加载器完成 DDR 初始化后，才能把较大的后续镜像放到内存。阅读 Rockchip SDK 时先分清厂商构建脚本实际打包了什么，以及板上的引导器实际选中了什么。构建目录里的 Image 是供启动使用的内核映像，带符号的 vmlinux 用于源码定位，DTB 描述硬件，根文件系统则包含 init、动态库、设备管理及服务所需文件。
+
+| 环节 | 提供什么 | 下一阶段如何使用 |
+| --- | --- | --- |
+| 打包 | boot 镜像可能含 Image 与一份或多份 DTB | 由引导配置选择并装载 |
+| 引导器 | 内核入口、DTB 以及传递的启动参数 | AArch64 约定经 x0 传递 DTB 地址，内核核对其格式并读取 |
+| 内核 | 调度、内存与驱动初始化，根设备探测、挂载 | 提供执行 PID 1 的环境 |
+| PID 1 | 启动和管理用户空间 | 固件的 init 体系决定如何启动 adbd、相机服务等进程 |
+
+源码命令在 WSL 工作区根目录运行。先查候选构建的选择点，再从历史内核日志验证实际走到了哪里。
+
+~~~bash
+sdk=atk_dlrv1126b_linux6.1_sdk
+rg -n 'RK_KERNEL_MULTI_DTS|RK_KERNEL_DTS_NAME|mk-fitimage|boot[.]img'   "$sdk/device/rockchip/common/scripts/mk-kernel.sh"
+rg -n 'user_mode_thread[(]kernel_init|ramdisk_execute_command|prepare_namespace[(]'   "$sdk/kernel-6.1/init/main.c"
+rg -n 'root_dev_setup|rootwait_setup|prepare_namespace[(]'   "$sdk/kernel-6.1/init/do_mounts.c"
+rg -n 'mmcblk0:|EXT4-fs [(]mmcblk0p6[)]|VFS: Mounted root|Run /sbin/init as init process'   output/camera-check/dmesg-before.log
+~~~
+
+<Sdk id="sdk-multi-dtb" />
+<Sdk id="board-boot-dt-verify" />
+
+本次日志先枚举 mmcblk0 及 p1 到 p8，再看到 ext4 从 mmcblk0p6 恢复和挂载。随后 VFS 打印设备号 179:6。将分区枚举、文件系统类型和设备号连起来，能解释当次根文件系统来自哪一层。日志中的 root=PARTUUID 选择分区身份，rootfstype 指明文件系统类型，rootwait 则表示等待根设备出现。rootwait 可让内核等待较慢的存储枚举，不能解决错误的分区标识或节点始终未出现的问题。
+
+### PID 1 是怎样出现的
+
+跟读 rest_init。这里创建运行 kernel_init 的首个用户模式任务，再启动 kthreadd。进入 kernel_init 后，仍要等待初始化并决定走早期用户空间还是内核挂根路径。如果 ramdisk 的 init 可用，会优先尝试它，后续根切换可由早期用户空间完成。否则在相应分支调用 prepare_namespace 寻找并挂载根。读挂根代码时将“分区已出现”和“文件系统已成功挂载”标为两条证据，前者只证明块层已经识别设备。
+
+<Sdk id="board-create-pid-one" />
+<Sdk id="board-mount-namespace" />
+<Sdk id="kernel-init" />
+
+找到 do_mounts.c 里的 prepare_namespace，检查驱动初始化等待、根设备选择和挂载的先后。再读 kernel_init 中依次尝试执行 init 的分支。执行成功后，任务仍是 PID 1，但已运行用户程序。历史日志的 Run /sbin/init as init process 在执行尝试前打印。若看到此行之后出现错误，应核对该路径的可执行模式、目标架构、脚本解释器或 ELF 解释器。若日志已经到服务启动，再去找 PID 1 管理的相应进程和该服务自己的失败记录。
+
+### 用最后一条可靠输出决定查哪一层
+
+| 最后一条可靠证据 | 先做的核查 | 如何改变判断 |
+| --- | --- | --- |
+| 有前级引导日志，没看到跳转或内核日志 | 确认装载和选择结果，并核对早期串口配置 | 已见明确装载失败时查物料。看到跳转但无输出时，兼顾控制台和早期内核两种解释 |
+| Linux 已开始，反复等待根设备 | 将 root= 对照块设备枚举与分区标识 | 设备未枚举先查控制器和驱动。设备已枚举却无法解析目标则继续核对分区标识 |
+| 根挂载成功，init 执行失败 | 核对 init 与解释器、权限及架构 | 能看到文件名只证明路径的一部分，实际执行错误提供更细的线索 |
+| 能进 shell，某服务未启动 | 检查 PID 1 所用配置和服务日志 | 若仅 ADB 不通，从串口确认 adbd 是否已就绪，再回到通信通道 |
+
+**卷末验收。** 从历史材料挑出一条驱动开始探测、一条挂根成功和一条尝试执行 init 的证据，注明来源和观察边界。面试里再解释为什么两份内核配置无差异，仍需核对运行 DTB。构建配置、引导选择以及活动树处在不同环节，每一步都可以有不同证据。完成后进入[2.1 应用文件 I/O 与 errno](../02-应用与字符驱动/first-lesson.md#io)。

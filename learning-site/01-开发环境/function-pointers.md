@@ -1,8 +1,8 @@
-# 从函数指针到 file_operations
+# 1.5 用 C 表达驱动里的数据和回调
 
 打开 RV1126B 的摄像头驱动，搜 `imx415_s_stream(`，很容易找到函数定义，却不容易找到谁调用了它。字符设备驱动也有这个现象。应用写的是 `open("/dev/rvnote", O_RDWR)`，驱动实现的函数却叫 `note_open`。应用没有包含驱动的头文件，两个名字也对不上。内核究竟靠什么把它们接起来？
 
-先单步执行一行 C，再用同样的方法读懂本地 SDK 中的 `filp->f_op->open(inode, filp)`。读代码时反复问自己，**谁决定执行哪段代码？谁保存这次操作的数据？** 第一次学习只做第 1～2 节，能自己算出输出，再读 Linux 部分。实验用 WSL 和 `cc`，源码跟读另需工作区中的厂商 SDK。板子可以断开。
+先单步执行一行 C，再用同样的方法读懂本地 SDK 中的 `filp->f_op->open(inode, filp)`。读代码时反复问自己，**谁决定执行哪段代码？谁保存这次操作的数据？** 先把字节、结构体与回调三项的结果算出来，再到 Linux 中追对象和调用。实验用 WSL 和 `cc`，源码跟读另需工作区中的厂商 SDK。板子可以断开。
 
 ## 从两个字节读懂一个字段 {#bytes}
 
@@ -13,6 +13,63 @@
 <Sdk id="i2c-read" />
 
 跟到参数 `u32 *val`。这是调用者提供的结果地址。函数返回的 `int` 单独报告成功或失败，成功才写 `*val`。长度为零或大于四会直接返回 `-EINVAL`，防止缓冲范围失效。数组 `msgs[2]` 在本次同步调用期间有效；若异步保存它的首地址，函数退出后便没有可供继续使用的数组。对照下一段温度计，逐次指出“哪个变量保存数据，谁只是指向它”。对任何指针还要问两件事：调用约定是否允许 NULL，以及它指向的对象能活多久。
+
+### 先决定宽度，再决定字节顺序
+
+主机算出一个整数后，接口通常还要决定怎样把它放进缓冲。读字段时先问四件事：有多少位、按有符号还是无符号解释、字节顺序由谁规定、长度或范围无效时谁拒绝。
+
+| 使用场景 | 适合从什么类型起步 | 要额外核对什么 |
+| --- | --- | --- |
+| Linux 驱动的固定宽度字段 | `u8`、`u16`、`u32` 等内核类型 | 总线或寄存器文档的端序与有效位 |
+| 宿主 C 示例的固定宽度字段 | `stdint.h` 中的 `uint8_t`、`uint16_t`、`uint32_t` | 转换与移位前后的类型，尤其是窄类型的整数提升 |
+| 缓冲和对象长度 | `size_t` | 元素数乘元素宽度是否溢出，是否超过实际容量 |
+| 内核中明确携带端序的对象 | 如 `__be16`、`__be32` | 与主机整数相互转换的时机 |
+
+端序描述多字节对象怎样排在内存或线上。掩码把一个**整数中的固定位**取出，两者属于不同层。以寄存器地址 `0x1234` 为例，按大端约定发送高字节 `12`，再发送低字节 `34`。接收端将大端字节 `01 23` 合成 `0x0123` 后，掩码 `& 0xff` 取低八位；内存中第零字节是什么仍取决于具体缓冲。驱动一般用端序辅助函数或按字节组装。直接把字节缓冲强转成宽指针读取，还需满足对齐和对象类型等条件。
+
+下面在 WSL 项目根目录运行。先预测本机对象和协议缓冲的前两个字节，再核对十六进制与十进制输出。
+
+~~~bash
+(
+set -eu
+lab=$(mktemp -d)
+trap 'rm -rf -- "$lab"' EXIT
+cat > "$lab/bytes.c" <<'C'
+#include <inttypes.h>
+#include <stdint.h>
+#include <stdio.h>
+
+int main(void)
+{
+    uint16_t reg = UINT16_C(0x1234);
+    const unsigned char *host = (const unsigned char *)&reg;
+    unsigned char wire[] = { reg >> 8, reg & UINT16_C(0xff) };
+    unsigned char reply[] = { 0x01, 0x23 };
+
+    /* 按协议把最高字节放到高位，结果与主机的字节排列无关。 */
+    uint32_t value = ((uint32_t)reply[0] << 8) | reply[1];
+
+    printf("host=%02x %02x wire=%02x %02x array=%zu bytes\n",
+           (unsigned int)host[0], (unsigned int)host[1],
+           (unsigned int)wire[0], (unsigned int)wire[1], sizeof(wire));
+    printf("value=%" PRIu32 " low=0x%" PRIx32 "\n",
+           value, value & UINT32_C(0xff));
+}
+C
+cc -std=c11 -Wall -Wextra -Werror "$lab/bytes.c" -o "$lab/bytes"
+"$lab/bytes"
+)
+~~~
+
+窄整数参与算术时会先做整数提升。比如 `uint8_t x = 255`，计算 `x + 1` 得到整数 256；再显式转换为 `uint8_t` 才得到 0。驱动里将接收字节扩到足够宽的无符号类型再移位，可以把想要的宽度直接写进表达式。判断第 n 位时先核对 n 小于该操作数的位数，再写 `(value & (UINT32_C(1) << n)) != 0`。
+
+当前 WSL 实测 `host=34 12 wire=12 34 array=2 bytes` 和 `value=291 low=0x23`。换成大端主机时，第一组可能变成 `12 34`，显式生成的协议缓冲仍是 `12 34`。修改 `reply` 的两个字节位置后重跑，合成值应为 8961，低八位为 `0x01`。这里的字节合成是宿主实验；IMX415 驱动将读取内容送进四字节槽位再用 `be32_to_cpu` 得到同一类数值。
+
+### 数组、指针和结构体分别持有什么
+
+`unsigned char wire[2]` 对应两个连续元素，`sizeof(wire)` 在定义它的作用域为 2。把它传给参数形如 `const unsigned char *buf` 的函数时，传的是首元素地址。函数中的 `sizeof(buf)` 是指针本身的大小，调用者要另外传有效长度。结构体可以同时放长度、缓冲和其他状态。结构体内的数组属于该实例；结构体内的指针只记录地址，所指对象可能在另一处。复制结构体时数组内容随值复制，指针成员复制的是地址，两份结构体仍可能引用同一对象。
+
+回到 I2C 源码，`msgs[2]` 拥有两条消息实体，`msgs[1].buf = &data_be_p[4 - len]` 只保存接收缓冲的一个地址。控制器按 `msgs[1].len` 写入。驱动先把 `len` 限定在 1～4，才能保证起点与末端都落在四字节对象内。因为 `i2c_transfer` 在返回前完成同步传输，本次调用可以使用自动存储期的数组和接收槽。把同样的地址交给可能在函数返回后执行的工作，就需要由更长寿的对象持有缓冲，并约定谁在完成或取消时释放。
 
 ## 1. 从一个可以复现的现象开始
 
@@ -74,6 +131,7 @@ B unchanged = 27 °C
 假设把 `.read_c = read_sample` 写成 `.read_c = read_sample()`。两个括号很小，语义发生在哪里？下面的命令把这个改动写入临时副本，再让编译器检查它。
 
 ~~~bash
+mkdir -p output/textbook-check
 sed 's/\.read_c = read_sample,/\.read_c = read_sample(),/' \
   learning-site/examples/function_pointers.c > output/textbook-check/bad_callback.c
 LC_ALL=C cc -std=c11 -Wall -Wextra -Werror -fsyntax-only \
@@ -94,9 +152,38 @@ cc -std=c11 -Wall -Wextra -Werror -fsyntax-only learning-site/examples/function_
 
 **先看两个 fd 对应的设备号。** 保持两次打开同时存在，依次向 `/dev/null` 请求一个字节。用 `st_rdev` 取字符设备号，`st_dev` 表示承载节点的文件系统所在设备，含义不同。
 
-本次实测是 `fd=3 dev=1:3 read=b''` 和 `fd=4 dev=1:3 read=b''`。fd 的具体数值取决于这个进程已经占用了哪些槽位。读回零字节表示这次读到 EOF。`/dev/null` 总是读到 EOF，只看返回值很难识别两次打开背后有什么状态，所以换一种能显露读取位置的对象。
+~~~bash
+(
+set -eu
+exec 3< /dev/null
+exec 4< /dev/null
+for fd in 3 4; do
+    stat -Lc "fd=$fd dev=%t:%T" "/proc/self/fd/$fd"
+    printf 'read bytes: '
+    dd bs=1 count=1 status=none <&"$fd" | wc -c
+done
+)
+~~~
 
-**再用已知字节串区分第二次 open 和 dup。** 下面临时创建内容为 `frame` 的普通文件。A、B 各自打开一次，再用 `dup` 复制 A 的 fd。每次只读两个字节，关闭用户态缓冲，确保读取位置的变化可以逐步解释。先猜第二次会读到 `fr` 还是 `am`。
+本次得到 fd 3 和 fd 4，每次 major:minor 均为十六进制的 1:3，实际读回 0 字节。这里的 fd 由重定向指定，应用用 open 取得的 fd 由进程描述符表分配。零字节表示这次读到 EOF。`/dev/null` 总是读到 EOF，只看返回值很难识别两次打开背后有什么状态，所以换一种能显露读取位置的对象。
+
+**再用已知字节串区分第二次 open 和 dup。** 下面临时创建内容为 `frame` 的普通文件。A、B 各自打开一次，再复制 A 的 fd。每次让 dd 只读两个字节，避免为观察两字节却推进更长的偏移。先猜第二次会读到 `fr` 还是 `am`。
+
+~~~bash
+(
+set -eu
+lab=$(mktemp -d)
+trap 'rm -rf -- "$lab"' EXIT
+printf 'frame' > "$lab/sample"
+exec 3< "$lab/sample"
+exec 4<&3
+exec 5< "$lab/sample"
+printf 'A: '; dd bs=1 count=2 status=none <&3; printf '\n'
+printf 'dup(A): '; dd bs=1 count=2 status=none <&4; printf '\n'
+printf 'B: '; dd bs=1 count=2 status=none <&5; printf '\n'
+printf 'A: '; dd bs=1 count=2 status=none <&3; printf '\n'
+)
+~~~
 
 | 本次 WSL 的实际顺序 | 返回值 | 这一读结束后的位置 |
 | --- | --- | --- |
@@ -197,6 +284,7 @@ if (file->f_op->open)
 先打开便笺驱动的源码 `rvnote.c`，按 `note_dev → note_ops → note_open → note_read → note_release` 的顺序读。对照本地文件可以用下面两条命令。第一条显示回调签名与引用点，第二条给出 VFS 对普通 `read` 和最终释放的调用点。[便笺驱动源码和交叉编译方法](../02-应用与字符驱动/char-driver.md)
 
 ~~~bash
+k=atk_dlrv1126b_linux6.1_sdk/kernel-6.1
 rg -n 'note_dev|note_ops|note_open|note_read|note_release|private_data|note->cursor' learning-site/examples/char/rvnote.c
 rg -n 'ret = file->f_op->read\(|file->f_op->release\(inode, file\)' "$k/fs/read_write.c" "$k/fs/file_table.c"
 ~~~
@@ -242,15 +330,32 @@ A 得 `fr`，C 接着得 `ame`。B 在它自己的空便笺上读到 0 字节。
 <details>
 <summary>以后在已加载 rvnote 的隔离实验内核上，怎样验证纸上的四个返回值？</summary>
 
-将这段读写关系用于隔离实验系统的验收设计。保留两个独立的 `open`，另用 `dup` 建立第三个描述符。每项检查对应上文的一次预测。失败时先确认上一行实际返回了什么，再回到本驱动查 `len` 和 `cursor` 的变化。本次编写只做了这段用例的语法检查。
+将这段读写关系用于隔离实验系统的验收设计。保留两个独立的 `open`，另用 `dup` 建立第三个描述符。每项检查对应上文的一次预测。失败时先确认上一行实际返回了什么，再回到本驱动查 `len` 和 `cursor` 的变化。此处的返回值是静态推导，设备行为留待实验内核验证。
 
 </details>
+
+### 用返回约定找到所有权变化
+
+同一个名字叫“失败”，C 接口仍可能用不同方式表达。以当前三处调用为例，先看声明和调用者，再判断该读哪个值。
+
+| 接口 | 成功交给调用者 | 失败从哪里观察 |
+| --- | --- | --- |
+| `imx415_read_reg(..., &value)` | `int` 返回 0，调用者提供的结果对象才有新值 | 返回负错误码，保留原先的 `value` 不能当作这次成功读数 |
+| `kzalloc` | 返回已分配对象的指针，需要有配对释放 | 返回 `NULL`，此时未取得对象 |
+| VFS 到 `note_open` | 返回 0，便笺绑定到这次打开的 `file` | 本例分配失败返回 `-ENOMEM`，上层不安装一个可用 fd；用户态常由 libc 表示为 `-1` 并设置 `errno` |
+
+内核里还有返回 `ERR_PTR(...)` 的指针接口。遇到它们要按对应约定用 `IS_ERR` 与 `PTR_ERR` 判断并取回错误。单做 `!ptr` 只能识别空指针。任何接口若允许未登记某个可选回调，还需确认调用前谁检查函数地址。前面 `chrdev_open` 中的 `if (filp->f_op->open)` 就是一处框架检查。
+
+纸上考虑把 `note_open` 扩为先分配会话、再创建一个可能失败的子资源、最后把会话交给 `private_data`。当子资源构造失败时，会话仍由打开函数负责释放，因为此时没有交给成功打开对象。等回调返回 0 后，最后一份 `file` 引用消失才能通过 `note_release` 释放成功建立的会话。用这三个状态分别画出清理路径。清理顺序应反过来，先撤掉依赖会话的子资源，再释放会话。
+
+<Sdk id="vfs-final-put" />
 
 ## 7. 带着同一套读法翻开 IMX415
 
 在 SDK 里搜下面三个名字。先圈出 `video` 表的类型，再圈出 `s_stream` 成员和它右边的函数名，最后读函数定义的两个参数。这次仅练习识别回调，不需要改设备树或启动取流。
 
 ~~~bash
+k=atk_dlrv1126b_linux6.1_sdk/kernel-6.1
 rg -n 'static int imx415_s_stream|struct v4l2_subdev_video_ops imx415_video_ops|\.s_stream\s*=\s*imx415_s_stream|\.video\s*=\s*&imx415_video_ops' \
   "$k/drivers/media/i2c/imx415.c"
 ~~~
@@ -268,4 +373,8 @@ SDK 的 `imx415_video_ops` 中有 `.s_stream = imx415_s_stream`。外层 `imx415
 3. **两次 read 都返回零，能说明两个 fd 共享游标吗？** 用第 6 节的 A、B 构造反例，再解释为何第 4 节选了有确定字节串的文件来观察位置。
 4. **面试官追问驱动怎样处理多进程时，你准备先查哪里？** 先查状态分配在设备注册还是每次 `open`，再查哪些路径能共享它，以及实际用哪把锁。在 `rvnote` 里指出 `note_file.lock` 所保护的内容和游标，再考虑同一 fd 被多个线程使用的情形。
 
+5. **为什么不能把指向局部数组的指针交给长期运行的异步回调？** 分别画出地址变量与数组实体的寿命，再说明同步传输与延后执行怎样改变可用对象的期限。
+
 最后，请自己画一张图。先画出 A、dup(A)、B 的 fd 和打开对象，给每个对象标上 `f_op` 与 `private_data`，然后从一次 `read(A, …)` 连到具体的便笺。画完能用“哪一张表、哪一个对象、哪一处调用”解释每条箭头，就有了读下一个子系统的起点。追踪一笔 IMX415 寄存器读取时，同样可以从 I2C 控制器的传输表找到执行函数。先从两根导线和一个 ID 字节开始。[进入 I2C 上篇](../04-设备模型与驱动子系统/i2c-wire.md)
+
+下一节沿当前编译命令往下追，核对编译器怎样把这段 C 变成目标架构的 ELF，也解释 WSL 实验的可执行文件为何不能直接拿到开发板运行。[1.6 编译、链接、ELF、符号与交叉工具链](build.md#elf)

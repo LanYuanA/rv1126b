@@ -6,6 +6,11 @@ const i2cCore = kernel + 'drivers/i2c/i2c-core-base.c'
 const i2cController = kernel + 'drivers/i2c/busses/i2c-rk3x.c'
 const cmaSg = kernel + 'drivers/media/common/videobuf2/videobuf2-cma-sg.c'
 export const sources = {
+  'elf-open-interpreter': [kernel + 'fs/binfmt_elf.c', 900],
+  'kbuild-host-compile': [kernel + 'scripts/Makefile.host', 109],
+  'board-boot-dt-verify': [kernel + 'drivers/of/fdt.c', 1271],
+  'board-create-pid-one': [kernel + 'init/main.c', 687],
+  'board-mount-namespace': [kernel + 'init/do_mounts.c', 600],
   'board-uts-query': [kernel + 'kernel/sys.c', 1299],
   'board-boot-id': [kernel + 'drivers/char/random.c', 1620],
   'vfs-walk-origin': [kernel + 'fs/namei.c', 2346],
