@@ -39,11 +39,57 @@ cat /sys/class/mem/null/dev /sys/class/mem/zero/dev
  → 如果表提供 open，再调用它 → 成功后将 file 安装到 fd 槽
 ~~~
 
-<Sdk id="char-special-inode" />
-<Sdk id="char-default-ops" />
-<Sdk id="char-open" />
+### 第一步，把设备号和公共入口存进 inode
 
-从 init_special_inode 先确认哪一类 inode 装上 def_chr_fops，再进 chrdev_open 看两个重要分支。缓存命中时仍需拿 cdev 的引用。没有缓存时用 i_rdev 查映射，找不到直接返回 −ENXIO。查映射时会释放锁，拿锁回来再检查缓存，是为了处理其他打开者先一步填入 i_cdev 的情况。找到有效 cdev 后，fops_get 获取操作表关联的引用，replace_fops 更新**这一次打开的 file**。因此修改 file 的表不会改写 inode 上用于下一次打开的初始表。
+`fs/inode.c:2353`
+
+~~~c
+if (S_ISCHR(mode)) {
+	inode->i_fop = &def_chr_fops;
+	inode->i_rdev = rdev;
+~~~
+
+判断节点是字符设备后，内核把创建节点时的设备号存为 i_rdev，并放入公共操作表。公共表把 open 指向 chrdev_open。到这里还没拿到具体驱动的回调。
+
+`fs/char_dev.c:452`
+
+~~~c
+const struct file_operations def_chr_fops = {
+	.open = chrdev_open,
+	.llseek = noop_llseek,
+};
+~~~
+
+### 第二步，按设备号查 cdev
+
+cache 中没有 i_cdev 时，使用 i_rdev 查注册映射。以下几行就是“路径找到了，驱动仍可能打不开”的一个分支。
+
+`fs/char_dev.c:386`
+
+~~~c
+kobj = kobj_lookup(cdev_map, inode->i_rdev, &idx);
+if (!kobj)
+	return -ENXIO;
+new = container_of(kobj, struct cdev, kobj);
+~~~
+
+kobj_lookup 返回注册对象的引用，container_of 从内嵌的 kobject 得到外层 cdev。查找期间锁曾释放，随后重新持锁并读一次 i_cdev，以防其他打开者已先填入缓存。缓存命中时仍需取得有效引用。
+
+### 第三步，换成本次打开的驱动操作表
+
+`fs/char_dev.c:408`
+
+~~~c
+fops = fops_get(p->ops);
+if (!fops)
+	goto out_cdev_put;
+
+replace_fops(filp, fops);
+if (filp->f_op->open) {
+	ret = filp->f_op->open(inode, filp);
+~~~
+
+先从 cdev 获取有效的操作表，再更新当前的 filp。驱动若提供 open 才调用。变化发生在 struct file，inode 上留着公共的入口供下一次打开使用。read 用的是这次打开最终留下的表。
 
 如果驱动的 open 失败，chrdev_open 归还本次得到的 cdev 引用，再向上返回。上层失败路径也会收回预留 fd。若驱动的 open 在失败前创建了私有对象，应配套处理自己的中间状态。成功路径才把本次打开的私有状态交给后续 read 与 release。
 
@@ -63,7 +109,7 @@ ssize_t (*read)(struct file *, char __user *, size_t, loff_t *);
 
 把下列三种东西画在不同框里。只读操作表可以由多个打开对象共享。每颗设备的寄存器、队列是设备状态。每次打开独有的游标与临时数据则可放在会话对象。dup 增加指向同一 file 的引用，因此这两个 fd 还会共享 private_data。close 只关闭一个槽位，最后一个 file 引用释放时才进入最终的 release 路径。模块实现常用 .owner 管理代码引用，设备或会话仍需各自的生命周期规则。
 
-## 面试验收
+## 本节复盘
 
 1. **把节点改名后为什么还能调到同一个驱动？** 路径解析后找到的 inode 仍带原 i_rdev，之后查 cdev 使用设备号。先检查改名是否跨了挂载视图或改变访问权限。
 2. **节点明明存在，open 为什么可能得到 ENXIO？** 路径可能已找到字符 inode，但 cdev 映射缺失，也可能是驱动的 open 拒绝该 minor。结合驱动注册和返回分支取证。

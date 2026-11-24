@@ -10,7 +10,20 @@ gcc -std=gnu11 -Wall -Wextra -Werror learning-site/examples/querycap.c -o output
 output/textbook-check/querycap /dev/null
 ~~~
 
-<<< ../examples/querycap.c
+`examples/querycap.c:24`
+
+~~~c
+do {
+	rc = ioctl(fd, VIDIOC_QUERYCAP, &cap);
+} while (rc < 0 && errno == EINTR);
+if (rc < 0) {
+	perror("VIDIOC_QUERYCAP");
+	close(fd);
+	return 1;
+}
+~~~
+
+EINTR 时重新发同一个查询。其他错误先报告命令名，再关闭已经拿到的 fd。成功才使用 cap。
 
 板端等价的只读查询是 `adb shell 'v4l2-ctl -d /dev/video23 -D --get-fmt-video'`，先用 `--list-devices` 重定位 mainpath。历史节点是 **Video Capture Multiplanar，NV12，一个 V4L2 memory plane**。这里一个 memory plane 可连续存 Y 区和交错 UV 区。MPLANE 的应用仍要给 QUERYBUF/QBUF/DQBUF 填 `v4l2_plane[]`，从协商结果读 plane 数量、`length/bytesused/data_offset`；不能按“Y 和 UV 两种成分”硬填两个独立 fd。
 
@@ -54,4 +67,4 @@ adb shell 'set -e; d=$(mktemp -d /tmp/frame.XXXXXX); echo "$d"; timeout -s INT -
 
 想把表格变成自己的程序，接着读 [实作：编译完整的单帧客户端](capture-client.md)。这个程序直接操作 MPLANE API、映射驱动实际返回的长度，并在每一条失败路径释放已经取得的资源。
 
-**面试追问**　index 从 2 回到 0 是丢帧吗？index 是复用的槽位号。查 sequence、时间戳类型、ERROR 和驱动统计分析连续性。GStreamer 管线把用户态的格式协商、缓冲和线程连接起来。[GStreamer](../06-相机应用与分流/gstreamer.md)
+**本节复盘**　index 从 2 回到 0 是丢帧吗？index 是复用的槽位号。查 sequence、时间戳类型、ERROR 和驱动统计分析连续性。GStreamer 管线把用户态的格式协商、缓冲和线程连接起来。[GStreamer](../06-相机应用与分流/gstreamer.md)

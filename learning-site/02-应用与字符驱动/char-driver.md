@@ -33,11 +33,23 @@ rg -n -A22 '^int cdev_device_add\(' "$k/fs/char_dev.c"
 
 ## 2.8 miscdevice 与每次打开的便笺 {#misc}
 
-只需要一个入口时，misc 核心管理共享主设备号及动态 minor。点击 misc_open，找它如何按 minor 找到 miscdevice，设置 private_data 并切换到设备的 fops。随后阅读便笺的 note_open：它重新给 private_data 赋值，此后该字段指向这一次打开的 note_file。
+只需要一个入口时，misc 核心管理共享主设备号及动态 minor。对照下面的 misc_open，找它如何按 minor 找到 miscdevice，设置 private_data 并切换到设备的 fops。随后阅读便笺的 note_open：它重新给 private_data 赋值，此后该字段指向这一次打开的 note_file。
 
 <Sdk id="misc-open" />
 
-<<< ../examples/char/rvnote.c
+`examples/char/rvnote.c:17`
+
+~~~c
+struct note_file *note = kzalloc(sizeof(*note), GFP_KERNEL);
+
+if (!note)
+	return -ENOMEM;
+mutex_init(&note->lock);
+file->private_data = note;
+return nonseekable_open(inode, file);
+~~~
+
+这一小段只处理一次打开。分配成功再初始化锁，并将会话挂在本次 file 上。后面的 read、write 和 release 就从同一字段找回它。
 
 note_write 先用栈上临时区接收用户数据；超长或复制失败时直接返回，之前保存的消息仍然完整。成功才持锁更新 text、len 和 cursor。note_read 在同一把 mutex 下调用 simple_read_from_buffer 并推进 cursor。最后一个 file 引用释放时，note_release 归还这次分配的内存。另一次独立 open 可以使用同一张操作表并分配另一份数据。
 

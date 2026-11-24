@@ -40,13 +40,13 @@ device core 在 probe 前绑定 pinctrl，通常先选 init（若提供），否
 
 <Sdk id="core-pinctrl-bind" />
 
-## 4. 面试追问与板级取证
+## 4. 本节复盘
 
 - **为什么设备树要有 pinctrl-0 和 pinctrl-names？** 索引将状态名称与一组 phandle 对应。一个状态可以组合多项配置，供框架一起应用。
 - **pinctrl、GPIO 与 clock 分工是什么？** 复用与电气参数由 pinctrl 管理，GPIO 控制方向和电平，时钟框架选择频率并使能输出。实际 pad 波形取决于资源是否都满足。
 - **为什么状态查找失败后设备仍然能用？** 先区分私有名称和 core 的标准 default 查找。历史 IMX415 日志有私有名称提示，第一路随后成功读到 ID。可分别查看 pinmux owner、时钟框架状态和引脚测量。见[板级引脚选择](pins.md#pinmux)。
 
-在 WSL 把下列四个函数画成箭头。点开各源码入口，为每条箭头写出实际传递的对象。
+在 WSL 把下列四个函数画成箭头。查看各段源码，为每条箭头写出实际传递的对象。
 
 ~~~bash
 k=atk_dlrv1126b_linux6.1_sdk/kernel-6.1

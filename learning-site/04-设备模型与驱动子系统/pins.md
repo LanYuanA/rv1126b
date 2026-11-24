@@ -37,7 +37,7 @@ rg 'imx415 3-001a:.*(pinstate|Detected imx415 id)' output/camera-check/dmesg-bef
 <Sdk id="sensor-probe-resources" />
 <Sdk id="gpio-output-logical" />
 
-probe 传入 GPIOD_ASIS，申请句柄时保持原方向和电平。普通上电分支后续才调用 gpiod_direction_output，设置方向与初始**逻辑**值。点开框架函数，找到 FLAG_ACTIVE_LOW 的取反。以下电平按描述符及推挽正常输出推导，观察点为 SoC 侧。
+probe 传入 GPIOD_ASIS，申请句柄时保持原方向和电平。普通上电分支后续才调用 gpiod_direction_output，设置方向与初始**逻辑**值。对照框架函数片段，找到 FLAG_ACTIVE_LOW 的取反。以下电平按描述符及推挽正常输出推导，观察点为 SoC 侧。
 
 | consumer | 输入逻辑值 | SoC 侧预期电平 | 对该功能的含义 |
 | --- | ---: | --- | --- |

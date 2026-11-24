@@ -20,7 +20,21 @@ output/textbook-check/one-frame-host /dev/null
 
 WSL 反例预期 G_FMT 报 ENOTTY。上板前先确认节点空闲、格式匹配，且测试目录允许执行程序。然后从 WSL 运行 `adb push output/textbook-check/one-frame-board /tmp/one-frame-board`，再执行 `adb shell 'chmod 700 /tmp/one-frame-board && /tmp/one-frame-board /dev/video23'`。程序最多等一次 3 秒的 poll。成功应显示实际尺寸、槽位号、帧序号、有效字节和第一个亮度采样。只看第一个 Y 值不能判断整张图是否正常。上板行为属于待完成实作。
 
-<<< ../examples/one_frame.c
+`examples/one_frame.c:115`
+
+~~~c
+if (call(fd, VIDIOC_DQBUF, &frame) < 0) {
+	perror("DQBUF");
+	goto finish;
+}
+if (frame.index >= mapped || (frame.flags & V4L2_BUF_FLAG_ERROR) ||
+    plane.bytesused > maps[frame.index].size || plane.data_offset >= plane.bytesused) {
+	fprintf(stderr, "错误帧或有效范围越界\n");
+	goto finish;
+}
+~~~
+
+先让驱动交还一个槽位，再用 index 检查用户侧映射。标志和长度检查都在读像素之前。
 
 ## 沿着一块缓冲自查
 

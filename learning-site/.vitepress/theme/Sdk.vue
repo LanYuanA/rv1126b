@@ -1,24 +1,56 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { withBase } from 'vitepress'
 import { sources } from '../sources.mjs'
 
-const props = defineProps({ id: { type: String, required: true } })
+const props = defineProps({
+  id: { type: String, required: true },
+  start: { type: Number, default: 0 },
+  lines: { type: Number, default: 6 },
+})
+
 const entry = computed(() => sources[props.id])
+const from = computed(() => props.start || entry.value?.[1])
+const through = computed(() => from.value + props.lines - 1)
+const code = ref('')
+const unavailable = ref(false)
 const dev = import.meta.env.DEV
+
+onMounted(() => {
+  if (!dev) return
+  watch(() => [props.id, from.value, props.lines], async ([id, start, lines], _, onCleanup) => {
+    if (!entry.value) return
+    const abort = new AbortController()
+    onCleanup(() => abort.abort())
+    code.value = ''
+    unavailable.value = false
+    try {
+      const url = withBase('/__reader/' + id) + '?start=' + start + '&lines=' + lines
+      const response = await fetch(url, { signal: abort.signal })
+      if (!response.ok) throw new Error('源码不可用')
+      const snippet = await response.text()
+      if (!abort.signal.aborted) code.value = snippet
+    } catch {
+      if (!abort.signal.aborted) unavailable.value = true
+    }
+  }, { immediate: true })
+})
 </script>
 
 <template>
-  <details v-if="entry" class="source-jump">
-    <summary>跟读源码 · {{ entry[0].split('/').pop() }} 第 {{ entry[1] }} 行</summary>
-    <p v-if="dev"><a :href="withBase('/__reader/' + id)" target="_blank" rel="noopener">打开本机 SDK 带行号的代码片段</a></p>
-    <p>在工作区根目录用 VS Code 跳转</p>
-    <code>code -g atk_dlrv1126b_linux6.1_sdk/{{ entry[0] }}:{{ entry[1] }}</code>
-  </details>
+  <figure v-if="entry" class="source-excerpt">
+    <figcaption><code>{{ entry[0] }}:{{ from }}–{{ through }}</code></figcaption>
+    <pre v-if="code"><code>{{ code }}</code></pre>
+    <p v-else-if="!dev">在项目的本地开发预览中，此处会直接显示 SDK 原文。</p>
+    <p v-else-if="unavailable">当前 SDK 中未能读取这段源码。</p>
+    <p v-else>正在读取本地源码…</p>
+  </figure>
 </template>
 
 <style scoped>
-.source-jump { margin: 1em 0; padding: .65em .9em; border-left: 3px solid var(--vp-c-brand-1); background: var(--vp-c-bg-soft); }
-summary { cursor: pointer; font-weight: 600; }
-code { overflow-wrap: anywhere; }
+.source-excerpt { margin: 1em 0; }
+figcaption { font-size: .875em; overflow-wrap: anywhere; }
+pre { overflow-x: auto; padding: .8em; border-radius: 6px; background: var(--vp-code-block-bg); }
+pre code { padding: 0; background: transparent; }
+.source-excerpt p { font-size: .875em; color: var(--vp-c-text-2); }
 </style>

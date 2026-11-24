@@ -144,7 +144,7 @@ cc -std=c11 -Wall -Wextra -Werror "$lab/io.c" -o "$lab/io"
 <Sdk id="read-fd-lookup" />
 <Sdk id="vfs-read-dispatch" />
 
-## 面试复盘与项目对照
+## 本节复盘
 
 1. **read 比请求少，是否一定到了文件末尾？** 先按实际进展推进，下一次调用才可能报告 EOF。也可能是 pipe 当时只有这些数据。
 2. **为什么同样没数据，正忙等 EAGAIN 的程序会拖慢其他任务？** 此时条件尚未成立，循环反复进内核消耗 CPU。使用就绪通知，并准备再次遇到 EAGAIN。

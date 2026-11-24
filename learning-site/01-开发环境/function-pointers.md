@@ -84,7 +84,19 @@ cc -std=c11 -Wall -Wextra -Wpedantic -Werror -O0 -g \
 
 先看代码中的 `main`。A 采到 20 °C，需要加 2 °C 的校正量。B 采到 27 °C，需要加 1 °C。两支温度计最初都报告原始值。运行前先预测。切换 A 的算法后，B 会怎样？通过 `alias` 把采样值改为 24 后，读 A 会输出什么？这几次读数有没有修改 `show_reading` 的实现？
 
-<<< ../examples/function_pointers.c
+`examples/function_pointers.c:25`
+
+~~~c
+static const struct thermometer_ops raw_ops = {
+    .read_c = read_sample,
+};
+
+static const struct thermometer_ops calibrated_ops = {
+    .read_c = read_calibrated,
+};
+~~~
+
+先看两张表各登记了谁。调用处拿到实例后，沿实例的 ops 取表；传给回调的 meter 则决定读取哪个实例。
 
 <details>
 <summary>查看在本工作区 WSL 的实测输出，逐行对照自己的预测</summary>

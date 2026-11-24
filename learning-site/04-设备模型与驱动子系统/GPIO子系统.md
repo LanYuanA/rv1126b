@@ -38,7 +38,7 @@ devm_gpiod_get(dev, "enable", flags)
 
 若控制器本身经 I2C 扩展，访问可能阻塞。用 gpiod_cansleep 核对提供者；可睡眠路径使用带 cansleep 的访问器。硬 IRQ 通常只做能在原子上下文完成的动作，把慢操作移到线程化中断或 worker。若把输入作为 IRQ，gpiod_to_irq 取得 Linux IRQ，再通过 IRQ 框架设置处理函数和触发类型。GPIO 的有效极性和 IRQ 的边沿配置各自有语义。
 
-## 4. 面试追问与本板对照
+## 4. 本节复盘
 
 - **申请成功为什么还没有输出？** 申请建立消费者引用。GPIOD_ASIS 保留方向，本次还需检查方向设置、pad mux 和线路本身。
 - **为什么两处代码都在谈 GPIO 复用？** 某些 gpiochip 的 request 回调还会通过 pin range 请求 pinctrl 的 GPIO 功能。gpiolib 关注哪条线、方向与电平，pinctrl 关注该 pad 的复用和电气属性。先查具体 provider 的回调再决定在哪层找冲突。

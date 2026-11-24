@@ -121,7 +121,7 @@ diff -u "$lab/before.dts" "$lab/after.dts" || test $? -eq 1
 
 ## 4.5 match 选中以后，probe 还可能在哪里失败？ {#probe}
 
-把设备和驱动看成两份独立登记。若设备先出现，稍后驱动注册时，总线遍历已有设备查找匹配者。若驱动先出现，device_add 后的探测流程遍历候选驱动。两种先后最终都要由总线 match 选择，再由驱动核心协调 probe。点击 I2C 的匹配函数，找到 OF、ACPI、传统 ID 表各自的判断；在本板上重点对照活动 compatible 与 imx415_i2c_driver.driver.of_match_table。
+把设备和驱动看成两份独立登记。若设备先出现，稍后驱动注册时，总线遍历已有设备查找匹配者。若驱动先出现，device_add 后的探测流程遍历候选驱动。两种先后最终都要由总线 match 选择，再由驱动核心协调 probe。查看 I2C 的匹配函数，找到 OF、ACPI、传统 ID 表各自的判断；在本板上重点对照活动 compatible 与 imx415_i2c_driver.driver.of_match_table。
 
 <Sdk id="device-attach-match" />
 <Sdk id="device-really-probe" />

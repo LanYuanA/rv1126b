@@ -222,7 +222,7 @@ ls "$sdk/device/rockchip/common/scripts"/{mk-rootfs.sh,mk-firmware.sh}
 
 <Sdk id="sdk-multi-dtb" />
 
-## 验收与面试追问
+## 本节复盘
 
 - 给两份 ELF 各写一行 `Machine → Type → Entry → INTERP → NEEDED`，再用宿主 .o 的符号和重定位解释一处 `U ioctl`。说明区表供哪一环处理、哪个程序头决定动态解释器。
 - 程序路径存在，为什么启动仍可能返回 ENOENT？先对照 INTERP 的完整路径，再区分解释器缺失与应用进入 main 后 open 失败。给一个证据能判断自己在哪个阶段。

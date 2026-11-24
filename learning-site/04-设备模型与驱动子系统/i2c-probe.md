@@ -34,10 +34,13 @@ i2c_new_client_device(adap, &info)
 device_register(&client->dev) → 这个实例可以参与驱动匹配
 ~~~
 
-点击第一个入口从 `of_property_read_u32(node, "reg", &addr)` 开始读，然后点第二个入口，找 `client->addr = info->addr`。字符串 `"reg"` 只在第一处出现，后面的 C 代码传递的是已经解析的地址。`for_each_available_child_of_node` 会筛选可用子节点，读取 `reg` 失败时这一条创建路径会提前返回。此时去传感器里给 `imx415_read_reg` 加打印，观察不到这次失败。
+先看第一段的 `of_property_read_u32(node, "reg", &addr)`。字符串 `"reg"` 只在第一处出现，后面的 C 代码传递的是已经解析的地址。`for_each_available_child_of_node` 会筛选可用子节点，读取 `reg` 失败时这一条创建路径会提前返回。此时去传感器里给 `imx415_read_reg` 加打印，观察不到这次失败。
 
-<Sdk id="i2c-of-enum" />
-<Sdk id="i2c-new-client" />
+<Sdk id="i2c-of-enum" :start="35" :lines="6" />
+
+解析成功后，地址继续经 board_info 传递。创建 client 时将解析值复制到 `client->addr`。后续驱动组装消息时会读取这一字段。
+
+<Sdk id="i2c-new-client" :start="979" :lines="6" />
 
 **老板级文件怎样表达同一个地址？** 在使用 C 板级文件的系统中，可以事先用 `i2c_register_board_info` 声明适配器编号、设备类型和地址。下面是只用来对照“总线 3 的 0x1a”这一信息的板级写法。第一行的宏填入 `type` 和 `addr`，总线编号则由注册调用传入。
 
@@ -116,7 +119,21 @@ cc -std=c11 -Wall -Wextra -Wpedantic -Werror -O0 -g \
 ./output/textbook-check/i2c_register_read
 ~~~
 
-<<< ../examples/i2c_register_read.c
+`examples/i2c_register_read.c:26`
+
+~~~c
+if (transfer_ret != 2)
+    return -EIO;
+
+/* 只有两条消息都完成才交付结果。按大端字节顺序复原数值，与宿主端序无关。 */
+memcpy(msgs[1].buf, reply, msgs[1].len);
+*value = 0;
+for (size_t i = 0; i < sizeof(data); ++i)
+    *value = (*value << 8) | data[i];
+return 0;
+~~~
+
+模型先检查完成消息数，再组合缓冲并交付结果。用下一张表验证失败分支保留 value 的初始值。
 
 | 输入用例 | WSL 实际输出中的 helper 与 value | 为什么这样选输入 |
 | --- | --- | --- |
@@ -128,7 +145,7 @@ cc -std=c11 -Wall -Wextra -Wpedantic -Werror -O0 -g \
 
 ### 同一段代码，沿发送缓冲和接收缓冲各读一次
 
-点开 `imx415_read_reg`。`msgs[0]` 和 `msgs[1]` 都使用 `client->addr`。`flags=0` 表示写，`I2C_M_RD` 表示读。`len` 的单位在每条消息里都是字节。`buf` 的归属和方向却不同。把同一只 `client`、同一个 `reg` 和同一个 `len=1` 代入源码，按下表检查。
+对照下面的 `imx415_read_reg`。`msgs[0]` 和 `msgs[1]` 都使用 `client->addr`。`flags=0` 表示写，`I2C_M_RD` 表示读。`len` 的单位在每条消息里都是字节。`buf` 的归属和方向却不同。把同一只 `client`、同一个 `reg` 和同一个 `len=1` 代入源码，按下表检查。
 
 <Sdk id="i2c-msg" />
 <Sdk id="i2c-read" />

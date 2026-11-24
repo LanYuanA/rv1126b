@@ -49,7 +49,7 @@ sleep 1 && adb shell cat /proc/interrupts > "$out/after.txt"
 
 ## 3.4 通知与条件，分别由谁保存？ {#deferred}
 
-镜头转向 ISP。正常缓冲完成的一条源码路径如下。点开 capture.c，找到生产者怎样在锁内入链，然后找到消费者怎样在锁内取走整批链表。
+镜头转向 ISP。正常缓冲完成的一条源码路径如下。对照 capture.c，找到生产者怎样在锁内入链，然后找到消费者怎样在锁内取走整批链表。
 
 ~~~text
 rkisp_stream_buf_done → buf_done_list → tasklet_schedule
@@ -109,7 +109,7 @@ rg -m1 'cap dqbuf:' output/camera-check/capture.log
 
 三帧时间为 12.000、12.040、12.080 s，样本给出 25 fps 和 40 ms；模拟墙钟回拨后同一对事件的墙钟差成了 −960 ms。REALTIME 可受校时影响，MONOTONIC 适合在本机同一时钟口径下算间隔，BOOTTIME 还包含挂起时间。媒体 PTS 是播放时间轴上的位置，需核对 timebase 和起点。两路都是 30 fps，只能说明节奏相近；即使一条链路始终落后十帧，间隔也完全可能相同。
 
-内核的 jiffies 用 tick 计数，换算依赖配置 HZ，可用 msecs_to_jiffies 等接口；比较到期时间要考虑回绕。普通内核定时器适合粗粒度超时，高分辨率定时器可用 ktime 表达到期时刻及允许的松弛范围。到期后用户线程仍可能等调度。点击 hrtimer_start_range_ns 对照 time 和 delta_ns 两个参数，避免把纳秒单位误读为保证纳秒内执行。
+内核的 jiffies 用 tick 计数，换算依赖配置 HZ，可用 msecs_to_jiffies 等接口；比较到期时间要考虑回绕。普通内核定时器适合粗粒度超时，高分辨率定时器可用 ktime 表达到期时刻及允许的松弛范围。到期后用户线程仍可能等调度。对照 hrtimer_start_range_ns 对照 time 和 delta_ns 两个参数，避免把纳秒单位误读为保证纳秒内执行。
 
 <Sdk id="hrtimer-range" />
 

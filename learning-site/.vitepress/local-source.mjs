@@ -10,7 +10,7 @@ export function localSourceReader() {
     apply: 'serve',
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
-        const path = (req.url || '').split('?')[0]
+        const [path, query] = (req.url || '').split('?')
         const match = path.match(/^(?:\/rv1126b)?\/__reader\/([a-z0-9-]+)$/)
         if (!match || !Object.hasOwn(sources, match[1])) return next()
         const [file, start] = sources[match[1]]
@@ -19,6 +19,20 @@ export function localSourceReader() {
         try {
           const content = await readFile(fileURLToPath(new URL(file, sdk)), 'utf8')
           const lines = content.split('\n')
+          if (query) {
+            const params = new URLSearchParams(query)
+            const first = Number(params.get('start'))
+            const count = Number(params.get('lines'))
+            if (!Number.isInteger(first) || first < Math.max(1, start - 20) ||
+                first > start + 90 || first > lines.length ||
+                !Number.isInteger(count) || count < 1 || count > 10) {
+              res.statusCode = 400
+              res.end('源码显示范围无效。')
+              return
+            }
+            res.end(lines.slice(first - 1, first - 1 + count).join('\n'))
+            return
+          }
           const lo = Math.max(0, start - 6)
           const excerpt = lines.slice(lo, start + 90).map((line, i) => (lo + i + 1) + '  ' + line)
           res.end([file + ':' + start, '', ...excerpt].join('\n'))
