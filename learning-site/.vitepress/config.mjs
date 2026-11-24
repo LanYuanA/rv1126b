@@ -75,9 +75,10 @@ const sections = [
     ['5.9　V4L2 subdev 与异步绑定', '05-相机驱动实践/subdev-async'],
     ['5.10　RKISP 与视频设备节点', '05-相机驱动实践/rkisp-video-node'],
     ['5.11　VB2 缓冲队列、DMA 与帧完成', '05-相机驱动实践/vb2-queue'],
-    ['编写 V4L2 单帧采集程序', '05-相机驱动实践/capture-client'],
+    ['5.12　独立实现 C 采帧与图像验证', '05-相机驱动实践/capture-client'],
   ]],
   ['卷6　相机应用、编码与多路分流', [
+    ['6.1　GStreamer 元素、pad 与 caps', '06-相机应用与分流/gst-elements'],
     ['GStreamer 与 appsink', '06-相机应用与分流/gstreamer'],
     ['四路分流与动态照片', '06-相机应用与分流/multistream'],
   ]],

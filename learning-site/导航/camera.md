@@ -26,7 +26,7 @@
 | --- | --- |
 | 从新板补 DTS 到 pinmux、上电和读取 ID | [设备树](../04-设备模型与驱动子系统/devicetree.md) → [GPIO、pinctrl、clock、regulator](../04-设备模型与驱动子系统/pins.md) → [I2C 与 probe](../04-设备模型与驱动子系统/i2c.md) |
 | 从传感器模式表到真正送出像素 | [IMX415、CSI 与 media graph](../05-相机驱动实践/sensor.md) → [V4L2 与 VB2](../05-相机驱动实践/capture.md) |
-| 从 API 到第一次自己写的采集应用 | [完整单帧 C 程序](../05-相机驱动实践/capture-client.md) → [GStreamer 取样](../06-相机应用与分流/gstreamer.md) |
+| 从 API 到第一次自己写的采集应用 | [完整单帧 C 程序](../05-相机驱动实践/capture-client.md) → [GStreamer pad 与 caps](../06-相机应用与分流/gst-elements.md) |
 | 从“有图”到实际产品 | [3A、HDR 与镜头](../07-成像与调校/imaging.md) → [分流和动态照片](../06-相机应用与分流/multistream.md) |
 
 ## 三条关系
