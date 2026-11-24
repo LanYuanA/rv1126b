@@ -70,4 +70,4 @@ findmnt -n -o FSTYPE,TARGET -t tracefs,debugfs
 2. **CmaFree 没有字段和等于零有什么不同？** 缺失是观察能力不足，零才是已暴露统计值的结果。
 3. **为什么 PID 一样仍不能直接相减？** 可能曾退出并复用 PID，需要用 starttime 和采样窗口识别同一个进程。
 
-下一节用 ftrace 和 tracepoint 把不同线程及内核事件按时序关联，从总量差分走向单次慢帧定位。
+下一节用 ftrace 和 tracepoint 把不同线程及内核事件按时序关联，从总量差分走向单次慢帧定位。 [8.4 ftrace、tracepoint 与跨层时间线](./trace-timeline.md)

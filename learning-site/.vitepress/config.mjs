@@ -104,6 +104,8 @@ const sections = [
     ['8.1　性能基线、采样与测量误差', '08-诊断裁剪与面试/performance-baseline'],
     ['8.2　内核日志、dynamic debug、符号与调用栈', '08-诊断裁剪与面试/kernel-debug-log'],
     ['8.3　proc、sysfs 与 debugfs 的测量口径', '08-诊断裁剪与面试/kernel-metrics'],
+    ['8.4　ftrace、tracepoint 与跨层时间线', '08-诊断裁剪与面试/trace-timeline'],
+    ['8.5　perf 与 CPU 热点', '08-诊断裁剪与面试/perf-hotspots'],
     ['调试工具与告警排查', '08-诊断裁剪与面试/diagnostics'],
     ['内核裁剪、依赖与回归', '08-诊断裁剪与面试/trimming'],
     ['FrameScope 设计与验证', '08-诊断裁剪与面试/framescope'],

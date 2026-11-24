@@ -534,3 +534,9 @@
 - 8.2 从候选线性模式复算 CIF 告警 859 µs，核对历史短采集仍有 31 次出队。候选 AArch64 vmlinux 的函数偏移定位到 meminfo.c:33，错误 size 输出 no match。实测该 SDK 的 faddr2line 对 no match 仍可返回零，外层改查输出字段。运行原厂固件仍需同构建符号与实时输入。
 - 8.3 跟读 proc CPU/meminfo、sysfs CPU online 及厂商 proc 注册。WSL 两个快照可算执行比例，USER_HZ=100，CMA 字段缺失。tracefs/debugfs 实际已挂载，但当前用户不能读目录，保留缺失和权限状态。
 - 两个独立实验、四个短摘录、两个下载、站点构建、103 个页面和 185 个 SDK 源码入口通过。下一批接 8.4、8.5。
+
+## 2026-11-24 卷八 8.4、8.5 深度重构
+
+- 8.4 对齐 tracepoint 字段和时钟，用两帧合成轨迹验证嵌套 IRQ、跨 CPU 迁移和 runnable 等待。两条等待是 53 和 65 µs，明确丢失记录会失败。当前 WSL 用户无法访问 tracefs，尚无现场实采结论。
+- 8.5 在 WSL 解包 Ubuntu perf 6.8.12，计算和等待约同墙钟，task-clock 分别约 371.48、0.95 ms。cycles:u 记录 82 个样本，无丢失记录，compute_batch 自身约 99.98%，保留未解析的 libc 地址。板端 PMU 能力待证。
+- 两个实验、三个下载、源码短摘录、站点构建、105 个页面和 189 个 SDK 源码入口通过。下一批接 8.6、8.7。
