@@ -2,7 +2,7 @@
 
 按主题维护笔记；相关讨论和实验持续更新到已有文档，出现全新方向时再新建文档。内容区分实测结果与待验证假设。
 
-- [RV1126B 开发路线](../learning-site/course/roadmap.md) · [从新板开始](../learning-site/course/board.md) · [字符设备入门](../learning-site/course/first-lesson.md) · [资料和面试题](../learning-site/course/references.md)
+- [RV1126B 开发路线](../learning-site/导航/roadmap.md) · [从新板开始](../learning-site/01-开发环境/board.md) · [字符设备入门](../learning-site/02-应用与字符驱动/first-lesson.md) · [资料和面试题](../learning-site/导航/references.md)
 - [00 工作区与学习起点](00-工作区与学习起点.md)
 - [01 内核基线编译](01-内核基线编译.md)
 - [02 学习路线及专题设计](02-学习路线与实验计划.md)
