@@ -90,4 +90,4 @@ return n;
 | 再读 A 和 B | 都得到 0。A 已读完，B 在独立的空会话上 |
 | 关 A 后继续使用 C | C 仍持有同一份 file，最后一位持有者关闭后才清理会话 |
 
-试着解释为什么用两个不同 shell 命令分别 echo 和 cat，通常读不到刚写的文字。两次 open 各自产生一份便笺。这里的输出是源码推导，[2.4 已验证外部模块可以交叉编译](kbuild.md)，板端行为仍待单独验证。下一节在这份接口契约上比较 read、write、ioctl、poll 与 mmap。[2.9 设计 read、write、ioctl、poll 和 mmap](char-driver.md#abi)
+试着解释为什么用两个不同 shell 命令分别 echo 和 cat，通常读不到刚写的文字。两次 open 各自产生一份便笺。这里的输出是源码推导，[2.4 已验证外部模块可以交叉编译](kbuild.md)，板端行为仍待单独验证。下一节在这份接口契约上比较 read、write、ioctl、poll 与 mmap。[2.9 设计 read、write、ioctl、poll 和 mmap](io-contract.md)

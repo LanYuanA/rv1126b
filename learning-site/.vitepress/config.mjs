@@ -25,7 +25,8 @@ const sections = [
     ['2.6　传统 register_chrdev 注册法', '02-应用与字符驱动/register-chrdev'],
     ['2.7　显式 cdev、设备类与设备节点', '02-应用与字符驱动/cdev'],
     ['2.8　miscdevice 与每次打开的私有状态', '02-应用与字符驱动/miscdevice'],
-    ['2.9–2.10　字符驱动接口与寿命', '02-应用与字符驱动/char-driver'],
+    ['2.9　设计 read、write、ioctl、poll 和 mmap', '02-应用与字符驱动/io-contract'],
+    ['2.10　多实例、错误回退与卸载', '02-应用与字符驱动/driver-lifetime'],
   ]],
   ['卷3　Linux 内核核心子系统', [
     ['调度器实现', '03-Linux内核/调度器实现'],

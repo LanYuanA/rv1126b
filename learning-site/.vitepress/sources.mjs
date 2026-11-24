@@ -6,6 +6,7 @@ const i2cCore = kernel + 'drivers/i2c/i2c-core-base.c'
 const i2cController = kernel + 'drivers/i2c/busses/i2c-rk3x.c'
 const cmaSg = kernel + 'drivers/media/common/videobuf2/videobuf2-cma-sg.c'
 export const sources = {
+  'cdev-delete-existing': [kernel + 'fs/char_dev.c', 590],
   'char-special-inode': [kernel + 'fs/inode.c', 2350],
   'char-default-ops': [kernel + 'fs/char_dev.c', 452],
   'register-chr-internal': [kernel + 'fs/char_dev.c', 268],
