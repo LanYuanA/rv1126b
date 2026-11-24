@@ -37,7 +37,7 @@
 
 - [4.1 device、driver、bus 与 sysfs](../04-设备模型与驱动子系统/device-bus.md) · [4.2 platform 总线、资源与 MMIO](../04-设备模型与驱动子系统/platform-mmio.md) · [4.3 传统板文件与 platform_data](../04-设备模型与驱动子系统/legacy-board.md)
 - [4.4 DTS、DTSI、binding 与 DTB](../04-设备模型与驱动子系统/devicetree.md) · [4.5 OF 匹配、probe、remove 与延迟探测](../04-设备模型与驱动子系统/of-probe.md)
-- [4.6 pinctrl 子系统](../04-设备模型与驱动子系统/pinctrl子系统.md) · [4.7 GPIO/gpiolib 子系统](../04-设备模型与驱动子系统/GPIO子系统.md) · [4.8 时钟](../04-设备模型与驱动子系统/pins.md#clock) · [4.9 regulator](../04-设备模型与驱动子系统/pins.md#rails) · [4.10 复位](../04-设备模型与驱动子系统/pins.md#reset) · [4.11 runtime PM](../04-设备模型与驱动子系统/pins.md#pm)
+- [4.6 pinctrl 子系统](../04-设备模型与驱动子系统/pinctrl子系统.md) · [4.7 GPIO/gpiolib 子系统](../04-设备模型与驱动子系统/GPIO子系统.md) · [4.8 Common Clock Framework](../04-设备模型与驱动子系统/clock-framework.md) · [4.9 regulator 与供电时序](../04-设备模型与驱动子系统/regulator.md) · [4.10 复位](../04-设备模型与驱动子系统/pins.md#reset) · [4.11 runtime PM](../04-设备模型与驱动子系统/pins.md#pm)
 - [4.12 I2C 与第一笔组合读](../04-设备模型与驱动子系统/i2c.md)
   - [I2C 上篇 · 两根线与三种地址](../04-设备模型与驱动子系统/i2c-wire.md)
   - [I2C 中篇 · 从设备树到寄存器读](../04-设备模型与驱动子系统/i2c-probe.md)

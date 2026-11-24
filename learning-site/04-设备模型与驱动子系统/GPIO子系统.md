@@ -117,4 +117,4 @@ rg -n 'gpiochip_add_data_with_key|gpiod_get_index\(|FLAG_ACTIVE_LOW' "$k/drivers
 rg -n 'rockchip_gpio_direction_output|gpiochip_generic_request' "$k/drivers/gpio/gpio-rockchip.c"
 ~~~
 
-下一节沿时钟 provider、consumer 和 CRU 输出，追踪 B1 的 XCLK。[4.8 Common Clock Framework](pins.md#clock)
+下一节沿时钟 provider、consumer 和 CRU 输出，追踪 B1 的 XCLK。[4.8 Common Clock Framework](clock-framework.md)
