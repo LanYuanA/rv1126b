@@ -30,7 +30,13 @@ rg -n -A7 'cam_clk0_pins:|i2c3m1_pins:' "$tree/rv1126b-pinctrl.dtsi"
 父节点 `&i2c3` 选择 `i2c3m1_pins`。跟到 `rockchip,pins`，SCL 对应 `<4 RK_PA4 6 …>`，SDA 对应 `<4 RK_PA5 6 …>`。第一格是 GPIO bank，第二格是 bank 内的引脚，第三格选择复用功能，最后一格引用电气配置。两根线服务于整条控制总线。sensor 节点自己的 `pinctrl-0` 指向 `cam_clk0_pins`，这一组把 GPIO4_B1 复用为传感器输入时钟输出。两个同名属性处在不同节点，应沿各自的引用跟读。
 
 <Sdk id="board-dts" />
+
+板级节点选择管脚组。先沿父控制器的引用查看两根 I2C 线，再查 sensor 自己的时钟组。
+
 <Sdk id="board-i2c-pins" />
+
+这里把 A4/A5 交给 I2C3。XCLK 则有自己的一条输出路径，继续读 B1 的复用项。
+
 <Sdk id="board-xclk-pin" />
 
 ~~~text
@@ -204,6 +210,9 @@ cat current
 这里两个失败的 **shell 退出码都为 1**，错误原因却不同。stderr 是 `cat` 对系统调用错误的解释。把 stderr 和退出码一起保留，再核对失败发生在路径解析、权限检查还是设备操作。`stat` 中权限分为属主、组、其他用户三组。目录的执行位影响能否穿过该目录查找子项；排查真实路径时可用 `namei -l 路径` 逐级看。挂载位置可用 `findmnt -T 路径` 核对，同一个路径字符串在 WSL 与板端可能落到不同文件系统。
 
 <Sdk id="board-open-check" />
+
+访问检查在资源打开前发生。打开成功以后，可以从 proc 的 fd 条目反查这一引用指向哪里。
+
 <Sdk id="board-proc-fd" />
 
 换成 `/dev/video23`，先记执行账户、设备节点和完整报错。若 `open` 成功而随后 `VIDIOC_DQBUF` 失败，此时已走过了节点打开阶段，应该记录 ioctl 名称、errno 和队列状态。把应用 stderr 附在同一启动的内核日志旁，按发生时间查对应驱动消息。节点编号会随固件变化，先用 `v4l2-ctl --list-devices` 对照本次枚举结果。[从应用 fd 追到驱动](../02-应用与字符驱动/first-lesson.md)

@@ -28,8 +28,17 @@ consumer 的 pinctrl-names[i] / pinctrl-i → 配置节点 phandle
 ~~~
 
 <Sdk id="pinctrl-parse-state" />
+
+DT 解析生成映射。选择具名 state 后，commit 路径才逐项提交。
+
 <Sdk id="pinctrl-apply-state" />
+
+遇到复用设置时走 pinmux 分支，其他电气配置由 pinconf 处理。
+
 <Sdk id="pinctrl-apply-mux" />
+
+通用层传递组和功能编号。具体厂商回调负责写入 SoC 所需设置。
+
 <Sdk id="rockchip-pinctrl-mux" />
 
 逐层找传进去的 selector。消费者选择状态名。框架解析映射后才得到 group 和 function 选择值，硬件驱动再从组选出各 pin 的 mux 配置。看 commit_state 的先后和失败路径，注意返回失败意味着状态切换未能完整成功，排查要回到报错的具体 setting。脚位交给两个设备时，还要回读 GPIO 或 mux 申请路径与 provider 的约束，解释冲突发生在哪一步。

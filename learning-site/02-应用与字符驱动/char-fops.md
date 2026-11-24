@@ -96,7 +96,13 @@ if (filp->f_op->open) {
 ## read 怎样拿到这个对象和用户缓冲
 
 <Sdk id="file-ops" />
+
+操作表定义回调的参数和返回类型。VFS 从本次 file 上取得它并根据访问方式分派。
+
 <Sdk id="vfs-read-dispatch" />
+
+read 返回只结束一次读操作。文件引用最终释放时另走 release。
+
 <Sdk id="vfs-final-put" />
 
 对照已有的 read 回调签名，按参数逐个解释。

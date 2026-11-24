@@ -79,7 +79,13 @@ rg -n 'could not get module information|Failed to get endpoint|devm_clk_get|ret 
 `rk3x_i2c_probe(struct platform_device *pdev)` 为主控注册 adapter。`imx415_probe(struct i2c_client *client, …)` 才是为这颗传感器初始化状态。`sensor_mod_init` 调用 `i2c_add_driver` 登记了 `imx415_i2c_driver`。在本板 DT 路径，`i2c_device_match` 优先用 OF 匹配表对照 `"sony,imx415"`，I2C core 的 `i2c_device_probe` 最终取 `driver->probe` 调用。回想温度计示例，把“操作表”和“传入实例”分别换成 `imx415_i2c_driver` 和 `client`。设备和驱动谁先注册都可能，设备模型在双方可用时才安排绑定。
 
 <Sdk id="i2c-match" />
+
+总线比对固件描述和 ID 后，最终使用实际驱动登记的探测函数。
+
 <Sdk id="i2c-probe-call" />
+
+I2C core 负责调用已匹配的函数；IMX415 的驱动表提供具体回调。
+
 <Sdk id="imx415-driver" />
 
 ### 按第一次会失败的位置读 probe
@@ -93,8 +99,17 @@ rg -n 'could not get module information|Failed to get endpoint|devm_clk_get|ret 
 | 向媒体框架发布 | 设置媒体实体与 pad，调用 `v4l2_async_register_subdev_sensor` | 即使已读对 ID，注册失败仍需清理资源。媒体设备和帧到达需另找证据 |
 
 <Sdk id="probe" />
+
+实例先从匹配与属性解析得到配置，随后准备时钟和电源。
+
 <Sdk id="power" />
+
+软件完成这条上电路径后，普通 probe 才尝试读寄存器并比较返回的 ID。
+
 <Sdk id="imx415-publish" />
+
+这里只表示框架发布动作。第一次读 ID 是前面的控制链判断，可以单独回看。
+
 <Sdk id="imx415-check-id" />
 
 **用三张故障卡检验顺序。** A 卡只有 client 目录，没有 driver 链接。B 卡能看到 `Failed to get xvclk`。C 卡看到 `Unexpected sensor id`。先不看答案，按“已到达的最深阶段”排序，为每张卡写下一个值得观察的字段。
@@ -148,6 +163,9 @@ return 0;
 对照下面的 `imx415_read_reg`。`msgs[0]` 和 `msgs[1]` 都使用 `client->addr`。`flags=0` 表示写，`I2C_M_RD` 表示读。`len` 的单位在每条消息里都是字节。`buf` 的归属和方向却不同。把同一只 `client`、同一个 `reg` 和同一个 `len=1` 代入源码，按下表检查。
 
 <Sdk id="i2c-msg" />
+
+消息结构定义地址、方向、长度和缓冲。驱动按这套约定分别准备写地址和收数据。
+
 <Sdk id="i2c-read" />
 
 | 现在看哪一行 | 缓冲里的实际字节 | 谁生产、谁消费 |
@@ -174,6 +192,9 @@ return 0;
 在 SDK 中对照这三处判断。`i2c_transfer(..., ARRAY_SIZE(msgs))` 的成功返回值单位是**消息条数**。即使读一字节，这里也期望返回 2。`imx415_write_reg` 调用 `i2c_master_send` 时却检查 **`len + 2` 个字节**，因为一次写缓冲由两个地址字节和若干数据字节组成。最后，`imx415_check_sensor_id` 将局部变量 `id` 初始化为 0，取得 helper 的 `ret` 后对 `id != CHIP_ID` 做判断，打印 `id` 与 `ret`，并返回 `-ENODEV`。
 
 <Sdk id="imx415-write" />
+
+寄存器写是另一种事务。读 ID 则要组合地址写与数据读，再核对返回值。
+
 <Sdk id="imx415-check-id" />
 
 这就能解释一个很容易误判的现场。若传输失败，helper 在给 `*val` 赋值前已经返回 `-EIO`。调用者的 `id` 仍可能是初值 0，所以日志里的 `000000` 并不足以当作总线上真的收到了 `00`。若传输完整却读到 `00`，上层也会报 ID 异常，但这次日志里的 `ret` 应是 0。**把数字和它来自哪一层一起记下来。**

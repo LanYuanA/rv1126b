@@ -15,6 +15,9 @@ cat learning-site/examples/char/Kbuild
 本地基线选择 y。Makefile 的 obj-$(CONFIG_VIDEO_IMX415) 在本次展开为 obj-y。内建索引里的 .ko 后缀是模块名称的索引形式，看到这一行就知道为什么文件系统里可以找不到独立 imx415.ko。System.map 再提供最终链接有 probe 符号的证据。反过来，lsmod 只列已加载模块，无法枚举内建驱动。
 
 <Sdk id="imx415-kconfig" />
+
+实际构建选择由输出目录的 .config 给出。Makefile 再把这个选择转换成对象是否参与构建。
+
 <Sdk id="imx415-kbuild" />
 
 ### 用同一份配置编译独立模块
@@ -54,6 +57,9 @@ rg '[[:space:]]misc_(register|deregister)[[:space:]]' "$base/Module.symvers"
 `kernel.release` 给出构建树的发布字符串。`scripts/mod/modpost.c` 生成的模块元数据引用 `VERMAGIC_STRING`，其中包含发布字符串和若干构建特征。`misc_register`、`misc_deregister` 在模块的符号表中是 `UND`，表示由内核解析。`Module.symvers` 中可查到相应导出记录。当启用 `CONFIG_MODVERSIONS` 时，还要核对符号版本。即使实际板端的 `uname -r` 与构建树相同，也只完成了发布字符串这一项核对。
 
 <Sdk id="module-vermagic" />
+
+这里定义版本信息由哪些标志组成。modpost 再把该定义写进模块的生成文件。
+
 <Sdk id="modpost-vermagic" />
 
 本次交叉构建得到 `vermagic=6.1.141 SMP mod_unload aarch64`，两条 `misc_*` 符号都能在 `Module.symvers` 中找到。目标板能否加载仍待在匹配的实验内核上验证。
@@ -72,6 +78,9 @@ rg '[[:space:]]misc_(register|deregister)[[:space:]]' "$base/Module.symvers"
 内建和模块的初始化入口都能写成 module_init。查看头文件的两边分支。内建时展开为 initcall，由内核启动过程调用。作为模块时则导出模块初始化入口，加载器完成加载准备后调用它。初始化成功通常只是把驱动登记给框架。匹配的设备是否出现，probe 是否成功，是另一组事件。退出函数用于模块卸载时反向撤销，能否卸载还受构建配置、模块引用与系统策略影响。
 
 <Sdk id="kbuild-module-entry" />
+
+宏决定初始化入口如何导出。模块加载准备完成后，运行内核才会调用它。
+
 <Sdk id="kbuild-module-init-run" />
 
 ## 外部模块为什么要借用同一构建树？

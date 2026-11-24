@@ -14,48 +14,13 @@
 
 传统注册与编号区间见[2.6 传统 register_chrdev 注册法](register-chrdev.md)。
 
-## 2.7 显式 cdev 给两个实例分别编号 {#explicit}
+<a id="explicit"></a>
 
-换一个需求：系统可以插入两只采样设备，拔掉 B 后 A 应继续工作。如果所有状态都藏在主设备号的同一张静态表里，谁保存独立实例和它的寿命？本版 IIO 提供了可跟读的写法。
+编号、发布与回退见[2.7 显式 cdev、设备类与设备节点](cdev.md)。
 
-~~~bash
-k=atk_dlrv1126b_linux6.1_sdk/kernel-6.1
-rg -n 'alloc_chrdev_region|cdev_init\(|cdev_device_(add|del)|unregister_chrdev_region' "$k/drivers/iio/industrialio-core.c"
-rg -n -A22 '^int cdev_device_add\(' "$k/fs/char_dev.c"
-~~~
+<a id="misc"></a>
 
-<Sdk id="iio-cdev" />
-<Sdk id="cdev-publish" />
-
-先分配设备号范围；为 A 和 B 各准备一个 device、一个 cdev 和一个 dev_t（同 major，不同 minor）。IIO 根据实例支持的缓冲或事件选择 fops，初始化私有状态后才发布。cdev_device_add 先 cdev_add，后 device_add；若第二步失败，helper 内部会 cdev_del。调用者不应再为这次失败重复删除 cdev。独立管理 class 的驱动还须在所有实例退出后统一销毁类。
-
-**纸上故障实验。** 假设 A 已成功，B 的 device_add 失败。B 的 cdev 映射会撤销，但发布窗口中可能已经有人取得引用；要把 B 标为不可服务并按引用释放。策略若允许 A 单独存在，可保留 A 和公用编号范围。若整体初始化要求两个都成功，则再走 A 的正常撤销路径，最后释放公共资源。两种策略的差别来自产品约定，撤销表必须对应实际成功过的步骤。
-
-## 2.8 miscdevice 与每次打开的便笺 {#misc}
-
-只需要一个入口时，misc 核心管理共享主设备号及动态 minor。对照下面的 misc_open，找它如何按 minor 找到 miscdevice，设置 private_data 并切换到设备的 fops。随后阅读便笺的 note_open：它重新给 private_data 赋值，此后该字段指向这一次打开的 note_file。
-
-<Sdk id="misc-open" />
-
-`examples/char/rvnote.c:17`
-
-~~~c
-struct note_file *note = kzalloc(sizeof(*note), GFP_KERNEL);
-
-if (!note)
-	return -ENOMEM;
-mutex_init(&note->lock);
-file->private_data = note;
-return nonseekable_open(inode, file);
-~~~
-
-这一小段只处理一次打开。分配成功再初始化锁，并将会话挂在本次 file 上。后面的 read、write 和 release 就从同一字段找回它。
-
-note_write 先用栈上临时区接收用户数据；超长或复制失败时直接返回，之前保存的消息仍然完整。成功才持锁更新 text、len 和 cursor。note_read 在同一把 mutex 下调用 simple_read_from_buffer 并推进 cursor。最后一个 file 引用释放时，note_release 归还这次分配的内存。另一次独立 open 可以使用同一张操作表并分配另一份数据。
-
-隔离系统的验收表。分别打开 A、B，再由 A 复制出 C。向 A 写 frame 后先读 2 字节，应得到 fr。向 A 写 129 字节应得到 EMSGSIZE。随后用 C 读 8 字节，应得到 ame；再分别读 A 和 B，均应得到 EOF。板端执行待验。
-
-C 的第一次读取从偏移 2 开始。若超长写入改变了旧内容或重置游标，这条断言就会失败。B 自己的便笺仍为空。如果改用两个 shell 命令分别 echo 和 cat，每个命令各自 open 一次，看到空内容恰好符合这份驱动的约定。
+便笺的打开与私有状态见[2.8 miscdevice 与每次打开的私有状态](miscdevice.md)。
 
 ## 2.9 给每种操作写清用户可见的约定 {#abi}
 

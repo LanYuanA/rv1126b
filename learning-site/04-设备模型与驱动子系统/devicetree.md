@@ -1,5 +1,9 @@
 # 一处板级修改怎样走到 probe
 
+<script setup>
+import exampleFile from '../examples/disable-imx415-overlay.dts?url'
+</script>
+
 ## 4.4 DTS、DTSI 与最后启动的那份 DTB {#dtb}
 
 在 WSL 的工作区根目录执行。先验证 include 关系，再观察基线的编译产物。DTS 是板级源码，DTSI 复用公共描述，DTB 是编译后的扁平设备树。启动时由引导器选择 DTB，内核展开后才有活动设备树。
@@ -87,6 +91,8 @@ endpoint 下的 `reg=<1>` 由其父节点的地址规则解释，是端点编号
 
 先改**临时 DTB 副本**，观察 status 怎样进入产物。以下是纯文件实验，依赖本目录已有的候选 DTB。不动源码、不部署。第一个 `rg` 若找不到目标先停，核对反编译树路径。
 
+<a :href="exampleFile" download="disable-imx415-overlay.dts">完整离线设备树 overlay</a>，仓库路径为 `learning-site/examples/disable-imx415-overlay.dts`。
+
 ~~~bash
 (
 set -eu
@@ -97,17 +103,7 @@ lab=$(mktemp -d)
 trap 'rm -rf -- "$lab"' EXIT
 "$tools/dtc" -q -I dtb -O dts "$src" > "$lab/before.dts"
 rg -n 'i2c@21120000|imx415_0@1a' "$lab/before.dts"
-cat > "$lab/lesson.dts" <<'DTS'
-/dts-v1/;
-/plugin/;
-/ {
-    fragment@0 {
-        target-path = "/i2c@21120000/imx415_0@1a";
-        __overlay__ { status = "disabled"; };
-    };
-};
-DTS
-"$tools/dtc" -@ -I dts -O dtb -o "$lab/lesson.dtbo" "$lab/lesson.dts"
+"$tools/dtc" -@ -I dts -O dtb -o "$lab/lesson.dtbo" learning-site/examples/disable-imx415-overlay.dts
 "$tools/fdtoverlay" -i "$src" -o "$lab/after.dtb" "$lab/lesson.dtbo"
 "$tools/dtc" -q -I dtb -O dts "$lab/after.dtb" > "$lab/after.dts"
 diff -u "$lab/before.dts" "$lab/after.dts" || test $? -eq 1
@@ -124,8 +120,17 @@ diff -u "$lab/before.dts" "$lab/after.dts" || test $? -eq 1
 把设备和驱动看成两份独立登记。若设备先出现，稍后驱动注册时，总线遍历已有设备查找匹配者。若驱动先出现，device_add 后的探测流程遍历候选驱动。两种先后最终都要由总线 match 选择，再由驱动核心协调 probe。查看 I2C 的匹配函数，找到 OF、ACPI、传统 ID 表各自的判断；在本板上重点对照活动 compatible 与 imx415_i2c_driver.driver.of_match_table。
 
 <Sdk id="device-attach-match" />
+
+匹配成功后，驱动核心才准备实际 probe。
+
 <Sdk id="device-really-probe" />
+
+通用探测路径在准备资源后交给总线或驱动回调。I2C 的匹配依据见下段。
+
 <Sdk id="i2c-match" />
+
+总线比对固件描述和 ID 后，最终使用实际驱动登记的探测函数。
+
 <Sdk id="imx415-driver" />
 
 ~~~text
@@ -144,7 +149,13 @@ rg -n -A11 'if \(imx415->is_thunderboot\)' "$sensor" | rg 'skip sensor id|imx415
 ~~~
 
 <Sdk id="sensor-probe-resources" />
+
+拿到并准备资源后才有条件执行普通读 ID。
+
 <Sdk id="imx415-check-id" />
+
+读到 ID 只验证控制链。向媒体框架发布子设备还有独立的成功和错误分支。
+
 <Sdk id="sensor-probe-cleanup" />
 
 这个时钟分支遇到错误指针统一返回 −EINVAL。如果底层原本返回 −EPROBE_DEFER，驱动核心在这里收不到该返回值，不能据此推断此分支会自动延迟重试。相比之下，configure_regulators 的失败分支原样 return ret；只有实际传播到核心的延迟错误，或核心的供应者依赖检查等相应路径，才能解释延迟状态。reset GPIO 申请失败则先警告。读懂“返回、警告后继续、进入错误标签”三种控制流，比只摘错误字符串更能缩小范围。

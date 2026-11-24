@@ -155,7 +155,13 @@ rg -n 'CONFIG_VIDEO_IMX415' drivers/media/i2c/Makefile ../output/kernel-baseline
 Kconfig 声明选项、类型和依赖。defconfig 给出板型建议，生成的 `.config` 才是本次求解后的选择。Kbuild 的 `obj-$(CONFIG_VIDEO_IMX415)` 把选择映射为内建对象、可加载模块或忽略。`y` 时要在内核对象/符号中找驱动，`m` 时要考虑根文件系统中的模块、依赖和加载时机。主机还会编译并运行 dtc 等工具，设置 `CROSS_COMPILE` 无法解决 host 缺少头文件。
 
 <Sdk id="kconfig-defconfig" />
+
+默认配置目标提供输入。选项是否可选及依赖什么，要看驱动自己的 Kconfig。
+
 <Sdk id="imx415-kconfig" />
+
+实际构建选择由输出目录的 .config 给出。Makefile 再把这个选择转换成对象是否参与构建。
+
 <Sdk id="imx415-kbuild" />
 
 如果要确认当前源码仍能生成同样的默认配置，从 WSL 仓库根目录运行下面这段。`O=` 指向单独的目录，只生成配置所需的宿主工具和 `.config`。完整内核构建可沿用上一节。

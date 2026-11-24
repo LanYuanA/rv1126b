@@ -42,6 +42,9 @@ power 允许 → 等 10～20 ms → 释放 reset → 等 10～20 ms
 ~~~
 
 <Sdk id="power" />
+
+软件完成这条上电路径后，普通 probe 才尝试读寄存器并比较返回的 ID。
+
 <Sdk id="imx415-check-id" />
 
 在 WSL 读保存的启动记录。把实例名、返回值和读回字节分栏写；缺少本地日志时可用下表先演算，板端复核仍需另行采样。
@@ -70,7 +73,13 @@ rg -n 'v4l2_i2c_subdev_init|MEDIA_PAD_FL_SOURCE|v4l2_async_register_subdev_senso
 ~~~
 
 <Sdk id="sensor-instance" />
+
+实例保存 sensor 状态，操作表保存框架可调用的函数。两者在运行时通过 subdev 相遇。
+
 <Sdk id="sensor-video-ops" />
+
+回调表定义行为。probe 创建具体实例并把对应 subdev 交给框架。
+
 <Sdk id="probe" />
 
 ~~~text
@@ -118,7 +127,13 @@ rg 'imx415 3-001a: s_stream:' output/camera-check/dmesg-after.log
 两行结果的曝光上限为 2242 和 2284，SHR0 为 1250 和 1292。先变的是**允许的曝光范围**，应用是否要求改变曝光、寄存器实际写入了什么，需再核对。set_ctrl 在线性路径用 cur_vts 减去曝光行数，将 SHR0 拆为低、中、高字节写入；模拟增益走单独的增益寄存器。HDR 的曝光有另外的约束和接口，这个算式只用于上表所选线性模式。
 
 <Sdk id="mode" />
+
+设置格式选择模式。曝光等控制还会走下面的控制处理函数。
+
 <Sdk id="sensor-linear-controls" />
+
+控制值可以先保存在软件中。开流时通常先写寄存器表，再应用已有控制。
+
 <Sdk id="stream" />
 
 **把动作按时间排开。** set_fmt 先回填候选模式的宽、高和 code。TRY 在支持 subdev API 的构建中更新试探状态；ACTIVE 更新当前模式和相关 controls。能力检查时记下请求值与实际返回值，并从正确的 pad 读回 ACTIVE 格式。普通开流路径写全局表、模式表，调用 __v4l2_ctrl_handler_setup 应用已有控制值，最后写 CTRL_MODE 退出待机。设控制时若运行 PM 判定当前设备未在使用，回调可成功返回而未立刻访问寄存器。因此“设置调用成功”“芯片收到写入”“某一帧已经使用该曝光”是三个观察时刻。

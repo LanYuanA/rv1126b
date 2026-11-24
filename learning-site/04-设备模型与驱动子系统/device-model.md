@@ -16,7 +16,13 @@
 ~~~
 
 <Sdk id="device-add-instance" />
+
+device_add 将实例加入设备模型，还需让具体总线知道它存在。
+
 <Sdk id="device-bus-add" />
+
+同一个控制器下面可创建自己的通信对象。I2C 控制器将其 adapter 的父对象设为控制器本身。
+
 <Sdk id="i2c-adapter-setup" />
 
 打开 device_add 后，先找 bus_add_device 与 bus_probe_device。前者把实例接入总线的设备视图，后者触发匹配探测流程。rk3x 的适配器设置中有 `i2c->adap.dev.parent = &pdev->dev`，这一行解释了为什么 sysfs 的实际设备路径上能看见控制器作为上级。适配器设置完成后，I2C 核心才为子节点创建 client。client 的构建输入是固件提供的总线与地址，此时尚未由传感器返回 ID。[I2C 子节点的枚举](i2c-probe.md)
@@ -73,7 +79,13 @@ rg -n 'CHIP_ID|REG_CHIP_ID' "$k/drivers/media/i2c/imx415.c" | head
 | 芯片内部寄存器编号 | 0x311a（IMX415_REG_CHIP_ID） | 由传感器解释，经 I2C 消息发送；同一个编号在不同器件上可以有不同含义 |
 
 <Sdk id="platform-rk-map" />
+
+映射取得寄存器基址。实际读写还要加寄存器偏移并使用 I/O 访问器。
+
 <Sdk id="platform-rk-access" />
+
+控制器寄存器属于 SoC。本板的 sensor ID 寄存器则由总线事务访问。
+
 <Sdk id="imx415-id-defs" />
 
 rk3x 在 probe 中调用 devm_platform_ioremap_resource(pdev, 0)。索引 0 选择第一个内存资源，helper 请求对应区间并建立内核 I/O 映射，返回可供访问器使用的 __iomem 指针；驱动用 IS_ERR/PTR_ERR 检查失败。devm 资源与设备寿命绑定。后续 `readl(i2c->regs + offset)` 从指定寄存器读 32 位值，writel 写入。它们处理 I/O 访问语义，寄存器还可能有读清除、写一清除等硬件行为。这里只通过源码核对区间和访问器，不需要在运行中的控制器上读写寄存器。
@@ -94,7 +106,13 @@ rg -n 'i2c_register_board_info\(|i2c_scan_static_board_info\(' "$k/drivers/i2c/"
 ~~~
 
 <Sdk id="legacy-board-chips" />
+
+这张表描述可能存在的器件。板级初始化函数按硬件修订选择要登记的表。
+
 <Sdk id="legacy-board-select" />
+
+调用方选择表和编号。i2c_register_board_info 把这些信息留给后续 adapter 注册。
+
 <Sdk id="legacy-info-register" />
 
 A/B 表有 `I2C_BOARD_INFO("g760a", 0x3e)`，C 表仍有 0x48、0x68 两项。板文件在启动时按 system_rev 选择表，i2c_register_board_info 的第一个参数 0 是目标适配器编号。登记的是实例信息。对应的编号适配器注册后，I2C 核心扫描已登记的信息并创建 client。旁边的 GPIO LED 和按键则展示另一条路径：板代码可先给 platform_device.dev.platform_data 一个指向板型参数结构的指针，再注册 platform_device，驱动从这份约定的 C 数据结构取参数。i2c_board_info 和 platform_data 承担不同职责，不能互换。

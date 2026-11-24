@@ -7,6 +7,9 @@
 本版 imx415_g_mbus_config 报告 CSI2_DPHY，并从已解析的固件配置取 num_data_lanes。D-PHY 使用差分时钟对和数据对。低功耗状态用于链路状态控制，高速状态以差分信号承载数据。发送端由低功耗转入高速时，接收端需要在规定窗口内稳定接收。I2C 的 SCL 和模组的 XVCLK 都无法代替这条高速时钟。
 
 <Sdk id="sensor-bus-report" />
+
+驱动从解析结果报告总线类型及 lane 数。DTS 则提供这份输入的一个来源。
+
 <Sdk id="board-dts" />
 
 | 模组到 SoC 接收端 | 软件能核对什么 | 电气验证还缺什么 |
@@ -34,6 +37,9 @@ rg -n -m8 '\.vc\[PAD' "$k/drivers/media/i2c/imx415.c"
 ~~~
 
 <Sdk id="csi-packet-types" />
+
+DT 表示 CSI 包里的负载类型。具体 sensor 的模式还分别整理 media bus code、位深和 VC。
+
 <Sdk id="sensor-linear-mode" />
 
 用十六进制样本 000、155、2aa、3ff 练一次 RAW10 载荷编码。先写出每个样本的高八位，按像素顺序放四个字节。再将各自的低两位依次放在第五码字节的位 1:0、3:2、5:4、7:6。
@@ -70,6 +76,9 @@ rg 'vblank need' output/camera-check/dmesg-after.log
 在线路径强调生产者与 ISP 的时序配合；若经内存写入再回读，需额外跟踪中转缓冲的写完与取用，带宽和等待区间也不同。板级图给出候选连接，运行实例可能使用虚拟 ISP、共享物理硬件及独立 MMU。一个驱动名、一个媒体实体、一个物理 IP 和一个 video 节点并不总是一一对应。[设备映射与 MMU](../03-Linux内核/dma.md#iova)
 
 <Sdk id="board-route-csi" />
+
+端点决定信号经过哪些接收组件。CIF 的下一段判断针对接收时序提出告警。
+
 <Sdk id="vblank" />
 
 历史日志出现过 cur 859 us。CIF 的判断将行时间乘以消隐行数并换算微秒，与 1000 µs 比较后打印在线处理的提示。该记录同时保留了成功出队的数据。若要解释具体影响，应对齐告警出现的模式、序号间隔和接收器状态；告警次数不能当丢帧数。[告警定位过程](../01-开发环境/board.md#source-search)
@@ -107,8 +116,17 @@ done'
 I2C 的 probe 用 v4l2_i2c_subdev_init 把 client 与 subdev 联系起来，并装入操作表。core ops 提供设备控制入口，video ops 可承接开停流，pad ops 描述格式、选区等接口。注册 sensor 子设备后，接收端要通过异步 notifier 找到所依赖的远端对象。
 
 <Sdk id="sensor-subdev-init" />
+
+subdev 有了控制对象和操作表后，接收端还要识别图里期待的远端。
+
 <Sdk id="notifier" />
+
+登记依赖后，遇到匹配对象会调用 bound 把它记入框架。
+
 <Sdk id="cif-notify-bound" />
+
+单个对象匹配后继续等待其他依赖。complete 在依赖满足后再查询总线信息。
+
 <Sdk id="cif-notify-complete" />
 
 ~~~text

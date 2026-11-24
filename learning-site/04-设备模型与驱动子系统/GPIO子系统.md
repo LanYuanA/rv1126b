@@ -25,6 +25,9 @@ devm_gpiod_get(dev, "enable", flags)
 ~~~
 
 <Sdk id="gpio-get-index" />
+
+通用获取方法负责资源查找与申请。固件是 OF 时，用下面的查找分支读 consumer 对应属性。
+
 <Sdk id="gpio-of-find" />
 
 例如 enable-gpios 可指向 gpio3 的某条线。phandle 识别 provider，后续 cells 格式由其 binding 和 #gpio-cells 约定。看到 −EPROBE_DEFER 时，追提供者是否已注册。看到 −EBUSY 时追谁已请求。optional API 允许属性缺失返回 NULL，其他错误仍可能以错误指针返回。devm 在设备解绑时释放申请的描述符，硬件关断顺序仍由消费者实现。
@@ -32,6 +35,9 @@ devm_gpiod_get(dev, "enable", flags)
 ## 3. 从逻辑值到寄存器
 
 <Sdk id="gpio-output-logical" />
+
+逻辑电平在核心按标志转换后，SoC GPIO 控制器才收到实际输出值。
+
 <Sdk id="gpio-rockchip-direction" />
 
 逐层读 gpiod_direction_output。消费者要求逻辑 1。框架检查 FLAG_ACTIVE_LOW，若有效低则转换成原始 0，再走方向设置路径。Rockchip 回调先写输出值，再切方向，以减少切输出时出现旧电平的风险。读输入时逻辑 API 同样遵循极性。raw API 使用原始电平。开漏输出还可能通过切输入实现高阻态，需要外部上拉，不能直接把逻辑值解释成电压源。

@@ -16,6 +16,9 @@ rg -n 'platform_get_irq|devm_request_irq' "$k/drivers/i2c/busses/i2c-rk3x.c"
 本版为 `<GIC_SPI 51 IRQ_TYPE_LEVEL_HIGH>`。第一个单元说明类型是共享外设中断 SPI，第二个给出该类型内的编号，第三个描述高电平触发。GIC-400 的翻译函数对 SPI 加 32，所以控制器视角的 hwirq 是 83。irqdomain 维护从硬件编号到 Linux IRQ 描述符的映射。platform_get_irq(pdev, 0) 取设备的第一项 IRQ 资源；返回非负的 Linux IRQ 后，devm_request_irq 用它登记 rk3x_i2c_irq 和本控制器的 i2c 实例。
 
 <Sdk id="gic-translate" />
+
+设备树中断说明符先转为控制器编号。驱动最终取得的是经过映射的 Linux IRQ。
+
 <Sdk id="rk-i2c-irq-register" />
 
 ~~~text
@@ -28,6 +31,9 @@ rg -n 'platform_get_irq|devm_request_irq' "$k/drivers/i2c/busses/i2c-rk3x.c"
 读源码时把最后一行拆开。GIC 应答、优先级下降及 deactivate 的具体次序取决于该 irqchip 的工作模式。外设自己的 pending 位则由驱动按寄存器语义处理。只结束 GIC 侧的处理，外设若仍把电平拉高，就可能再次进中断。查看 rk3x 的停止状态分支，找到对 REG_IPD 写入 REG_INT_STOP 和结束传输、通知等待者的动作。[I2C 控制器中断分支](../04-设备模型与驱动子系统/i2c-irq.md)
 
 <Sdk id="irq" />
+
+控制器分派到通用 IRQ 后，已注册的设备回调才读取外设状态位。
+
 <Sdk id="rk-i2c-irq" />
 
 SPI 名称中的 shared 指这种外设中断可路由到 CPU。Linux 多设备共享同一 IRQ 则需要注册者协商 IRQF_SHARED、提供可区分的 dev_id，并通过设备状态判断事件是否属于自己。本例注册参数 flags 为 0。若驱动采用 request_threaded_irq，主处理函数可快速确认来源并返回 IRQ_WAKE_THREAD，把可睡眠的工作交给线程函数。
@@ -59,7 +65,13 @@ rkisp_stream_buf_done → buf_done_list → tasklet_schedule
 ~~~
 
 <Sdk id="isp-done-task" />
+
+ISP 的 tasklet 把已完成缓冲交给 VB2。框架维护应用等待的完成队列。
+
 <Sdk id="done" />
+
+先提交完成项，再通知等待者。出队端还要重新检查停止、错误和数据是否可用。
+
 <Sdk id="vb2-wait-done" />
 
 hardirq 处理时间紧且不能睡眠；softirq 和本例 tasklet 也不能调用可能阻塞的同步 I2C 操作。tasklet 把工作移出最先处理设备事件的路径，仍有原子上下文的约束。需要等待 I2C 的慢工作可交给普通可睡眠的 worker，但需确定停流或解绑时如何取消、等待并释放对象。用户地址复制通常放在持有正确用户上下文的系统调用路径。短链表更新可以在 IRQ 使用的自旋锁下完成。

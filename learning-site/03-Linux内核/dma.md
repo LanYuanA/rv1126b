@@ -22,7 +22,13 @@ rg -n 'DMA_ATTR_FORCE_CONTIGUOUS|dma_map_sgtable|dma_sync_sgtable_for_(device|cp
 ~~~
 
 <Sdk id="isp-buffer-allocator" />
+
+取得 mem_ops 后继续到选中的分配回调，逐步找页、整成 SG 表并建立映射。
+
 <Sdk id="camera-dma-alloc" />
+
+映射产生设备可用地址。所有权交接仍需由下面的内存回调按方向同步。
+
 <Sdk id="camera-dma-prepare" />
 
 先找 buf->dma_dir 的来源，它来自 VB2 队列。方向以设备为参照，捕获像素通常是 DMA_FROM_DEVICE，送给设备读取的输入通常是 DMA_TO_DEVICE。alloc 按 FORCE_CONTIGUOUS 选页，再从页集合构造 sg_table，用设备、方向和属性建立映射。普通流式 DMA 映射要求在访问方切换时按 API 维护可见性。这段代码在 map 时传 SKIP_CPU_SYNC，常规交接路径在 prepare 中 for_device、finish 中 for_cpu；两者各有跳过分支。要判定一次真实采集是否执行缓存维护，还要核对这些标志和平台一致性。对于 coherent 分配，CPU 与设备的缓存可见性由平台/API 保证，仍需协议和必要的内存屏障保证先写数据、后发布状态。
@@ -51,6 +57,9 @@ rg -n 'orig_nents|unsigned int nents' "$k/include/linux/scatterlist.h" | head
 ~~~
 
 <Sdk id="camera-mmu-dt" />
+
+设备树能指出映射服务提供者。真正建立映射时还要给 IOMMU 域、长度及权限。
+
 <Sdk id="iommu-map-range" />
 
 SoC DTS 把 ISP 和 CIF 分别连到对应的 MMU 提供者。iommu_map 的参数包含 domain、IOVA、物理起点、长度和保护属性。页粒度、权限与是否成功 attach 都决定设备能否访问。设备树里的 status 只能帮助找出候选硬件；运行时还要核对实际驱动绑定、domain、缓冲分配属性以及映射成功与否。
@@ -68,11 +77,17 @@ scatter-gather 用多个段描述一块缓冲。sg_table 保存原始段数 orig
 沿一条候选路径，从捕获端导出 MMAP 槽的一个 plane。VIDIOC_EXPBUF 进入 vb2_core_expbuf，先检查队列内存类型、操作表、type、index 与 plane，再通过 get_dmabuf 取得对象并用 dma_buf_fd 交给应用。这个 fd 引用内核 dma_buf 对象，跨进程传递时两边可以得到不同整数。导出失败先检查哪个条件返回 EINVAL，别在编码器上反复调参数。
 
 <Sdk id="vb2-export-plane" />
+
+EXPBUF 校验队列、槽位与 plane 后，才利用实际内存操作表导出 dma_buf。
+
 <Sdk id="camera-sg-ops" />
 
 编码器作为 importer 取得对象引用后，dma_buf_attach 将**这个设备**与共享对象关联。map_attachment 返回针对 importer 的 sg_table 与 DMA 地址。完成硬件访问后，按对应 API 的约定解除映射、detach、put。fd、attachment 和在途设备操作的寿命分别记录：关闭用户 fd 不代表 importer 引用已消失；还持有 fd 也不能证明硬件已经读完。
 
 <Sdk id="dmabuf-device-attach" />
+
+attach 记录导入设备与缓冲的关系。给设备使用前还要建立该设备自己的 DMA 映射。
+
 <Sdk id="dmabuf-device-map" />
 
 **防止覆盖还需要完成协议。** fence 表达异步工作的完成。可由兼容驱动通过 dma_resv 使用隐式同步，也可由接口显式传递同步对象，或由应用等待消费者的完成回调。应检查当前组件实际支持哪一种、谁等待它。若 CPU 经 DMA-BUF mmap 访问，按 UAPI 用 DMA_BUF_IOCTL_SYNC 的 START/END 与相应读写方向包住访问区间；这处理 CPU 缓存一致性，设备间的排他与执行顺序仍由流水线协议保证。

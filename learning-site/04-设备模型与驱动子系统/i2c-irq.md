@@ -19,6 +19,9 @@ rg -n 'static int rk3x_i2c_setup|reg_addr \|= msgs\[0\].buf|reg_addr, REG_MRXRAD
 `i2c_transfer` 取得总线段的锁，再交给 `__i2c_transfer`。提交两条消息为一组，内核其他使用同段锁的传输者就不会在这两条消息中间插入自己的事务。core 在普通上下文调用 `adap->algo->master_xfer(adap, msgs, num)`。本板操作表指向 `rk3x_i2c_xfer`，它传 `false` 进入 `rk3x_i2c_xfer_common` 的非轮询分支。core 还能在仲裁丢失等返回 `-EAGAIN` 时作有限重试。要判断一次逻辑读取对应几次总线尝试，需要更靠近硬件的证据。
 
 <Sdk id="i2c-core-xfer" />
+
+核心管理调用和重试等公共行为。adapter 的算法表把事务交到 Rockchip 实现。
+
 <Sdk id="rk-i2c-algorithm" />
 
 `rk3x_i2c_setup` 能识别本例的“两条消息、首条为小于四字节的写、次条为读”。寄存器号的两个字节已在 `msgs[0].buf` 中。驱动按 `buf[i] << (i * 8)` 把它们放进控制器的 `REG_MRXRADDR` 字段，各字节另带有效位。`REG_MRXADDR` 放器件地址及有效位。`i2c->msg = &msgs[1]` 保留读缓冲，控制器负责前面的短写。`rk3x_i2c_setup` 此时返回 2，意思是已经为**这两条**做了准备。对上层正式报告成功还要等硬件完成。
@@ -45,8 +48,17 @@ setup 置 busy=true
 ~~~
 
 <Sdk id="i2c-controller" />
+
+控制器初始化阶段准备资源；真正遇到传输时才执行 start。
+
 <Sdk id="rk-i2c-start" />
+
+启动总线动作后，调用线程按条件等待控制器结束。
+
 <Sdk id="rk-i2c-wait" />
+
+等待方只检查驱动状态。结束路径服务 IRQ 并发布完成条件。
+
 <Sdk id="rk-i2c-finish" />
 
 把 `rk3x_i2c_xfer_common` 普通路径的三行放在一起看。若把最后两行简单替换成固定延时，快速设备白等，慢设备又可能没完成。源码中的 `timeout` 是等待宏的结果。成功、错误还要读控制器状态才能区分。
@@ -118,6 +130,9 @@ rg -n 'imx415 [34]-001a: (Detected imx415 id|Unexpected sensor id)' \
 先盖住第二行右边的 `ret`，只看 `000000`。你会如何区分“器件回了 0”和“驱动从未拿到有效数据”？再露出 `ret(-5)`，对照中篇的 C 实验。出错时实验的哨兵仍为 `deadbeef`，实际驱动却打印 `000000`，两者完全可以由同一条提前返回路径解释。
 
 <Sdk id="imx415-check-id" />
+
+读到 ID 只验证控制链。向媒体框架发布子设备还有独立的成功和错误分支。
+
 <Sdk id="i2c-read" />
 
 | 原始观测 | 在这次开机中可以说明什么 | 要继续推断还需要的证据 |

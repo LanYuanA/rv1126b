@@ -17,6 +17,9 @@
 打开 SDK 的 copy_files 和 copy_mm。先看是否设置 CLONE_FILES：设置时增加同一 files_struct 的引用，否则复制 fd 表，复制出的条目仍可引用原来的 struct file。CLONE_VM 控制是否共享 mm。普通 fork 后父子有各自的地址空间，私有可写页常用写时复制实现。已有的 pipe 是内核里的同一个对象，两张 fd 表都能引用它。
 
 <Sdk id="task-copy-files" />
+
+文件表可以共享或复制。地址空间有自己的决定条件，不能从文件表推出来。
+
 <Sdk id="task-copy-mm" />
 
 在此前的 WSL 对照中，父进程创建 pipe 后 fork，子进程写一个字节并退出。父进程在 waitpid 成功后才继续观察，这样能排除“子进程还没跑到 close”这个干扰。读端设置非阻塞，空读和 poll 都有明确的结束条件。
@@ -43,7 +46,13 @@
 ### 用两个调度事件配出哪一段时间？
 
 <Sdk id="scheduler-wakeup" />
+
+唤醒只改变任务的可运行机会。公平调度按运行时间和权重记账。
+
 <Sdk id="sched-fair-runtime" />
+
+更新运行时间后，选择路径还须根据队列中的候选决定下一位。
+
 <Sdk id="sched-fair-pick" />
 
 在 try_to_wake_up 中找任务状态检查和目标 CPU 的选择。任务可以进入某个 CPU 的运行队列，也可在迁移后到另一个 CPU 执行。源码里的 TASK_RUNNING 涵盖就绪和正在运行两种情况；只看 /proc 的瞬时 R 无法分出其间的等待。再看普通调度类 update_curr：把当前实体实际运行增量按权重换算，累加到 vruntime；pick_next_task_fair 从可运行实体中选择。权重影响竞争 CPU 的份额。组调度、亲和性、更高优先级调度类都会影响某个线程下一次何时运行。
@@ -73,6 +82,9 @@
 超时行通常在 20 ms 左右，调度或系统负载可使返回变晚。后两行应分别打印 `b'OK'` 和 EOF。`poll(0)` 是立即查询，空的事件列表表示没有就绪 fd。`POLLIN` 与 `POLLHUP` 是可组合的位，使用相等比较会漏掉同时成立的情况。
 
 <Sdk id="pipe-poll" />
+
+对象返回当前就绪位并登记等待。poll 的通用循环决定空结果时是否等待和重查。
+
 <Sdk id="poll-loop" />
 
 阅读 `pipe_poll` 时，先找 `poll_wait` 对读写队列的登记，再找数据与 writer 数量怎样形成 mask。到 `do_poll` 看扫描结果为空时何时等待，以及唤醒后怎样重新扫描。应用观测到的区间包含从睡眠到再次获得 CPU 的时间。要测调度等待，需要把目标线程的唤醒事件与真正切入的事件配对。

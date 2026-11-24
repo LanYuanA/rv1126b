@@ -19,7 +19,13 @@ rg -A7 'i2c3m1_pins:|cam_clk0_pins:' "$tree/rv1126b-pinctrl.dtsi"
 | GPIO4_B1 | cam_clk0_out，功能 3 | sensor 节点的 default 状态，将时钟输出接到 pad | pcfg_pull_none |
 
 <Sdk id="board-i2c-pins" />
+
+这里把 A4/A5 交给 I2C3。XCLK 则有自己的一条输出路径，继续读 B1 的复用项。
+
 <Sdk id="board-xclk-pin" />
+
+组描述的是 pad 的配置。真正选择哪个状态由设备核心的初始化路径决定。
+
 <Sdk id="core-pinctrl-bind" />
 
 设备核心在 probe 前进入 pinctrl_bind_pins。找到 default 后，若还找到 init，会先选 init；缺 init 时直接选 default。再看 IMX415 自己查找的名字：rockchip,camera_default 和 rockchip,camera_sleep。驱动找不到私有名字时会打印提示，上电函数只在句柄有效时显式切换。二者是两次独立的查找。
@@ -35,6 +41,9 @@ rg 'imx415 3-001a:.*(pinstate|Detected imx415 id)' output/camera-check/dmesg-bef
 看第一路 reset-gpios 的三个部分：gpio4 选择 gpiochip；RK_PA0 是 bank 内偏移 0；GPIO_ACTIVE_LOW 描述逻辑有效时输出低。power-gpios 使用同一个 bank 的 RK_PA2（偏移 2），GPIO_ACTIVE_HIGH。用描述符接口，驱动以 consumer 名 reset 或 power 取线，gpiolib 根据固件解析提供者、偏移与标志，驱动不必假设一个全局整数 GPIO 号。
 
 <Sdk id="sensor-probe-resources" />
+
+拿到并准备资源后才有条件执行普通读 ID。
+
 <Sdk id="gpio-output-logical" />
 
 probe 传入 GPIOD_ASIS，申请句柄时保持原方向和电平。普通上电分支后续才调用 gpiod_direction_output，设置方向与初始**逻辑**值。对照框架函数片段，找到 FLAG_ACTIVE_LOW 的取反。以下电平按描述符及推挽正常输出推导，观察点为 SoC 侧。
@@ -58,6 +67,9 @@ rg -n '#define IMX415_XVCLK_FREQ_|\.xvclk =|clk_set_rate\(|clk_get_rate\(|clk_pr
 ~~~
 
 <Sdk id="ccf-set-rate" />
+
+框架提供设频接口。IMX415 在上电时根据选定模式请求它并检查结果。
+
 <Sdk id="power" />
 
 CCF 把 consumer 请求交给时钟树与提供者，父时钟、可用分频和其他约束共同决定可实现的速率。驱动先 clk_set_rate，再比较 clk_get_rate 与所求值，随后 clk_prepare_enable。设频失败或读回不符仅警告，enable 失败才进入本函数的错误回退。prepare 阶段可执行需要睡眠的准备，enable 控制实际使能；对应退出用 clk_disable_unprepare。多个消费者共享父时钟时，尚存的引用会影响是否真的关断。
@@ -75,6 +87,9 @@ rg 'imx415 3-001a:.*(supply|Detected imx415 id)' output/camera-check/dmesg-befor
 ~~~
 
 <Sdk id="power" />
+
+软件完成这条上电路径后，普通 probe 才尝试读寄存器并比较返回的 ID。
+
 <Sdk id="regulator-bulk-on" />
 
 沿本版普通分支读下面这条时间线。标在箭头上的数值来自 usleep_range 的微秒参数；这是代码请求的等待区间。任务可能晚于上界才重新得到 CPU，物理电源上升时间也需要另测。
@@ -102,6 +117,9 @@ rg -n -A1 'reset-gpios = <&gpio4 RK_PA0' "$tree/rv1126b-alientek.dtsi"
 ~~~
 
 <Sdk id="reset-framework" />
+
+SoC reset 控制器接受 reset_control 句柄。sensor 则通过外部 GPIO 在断电顺序中请求复位。
+
 <Sdk id="sensor-power-down" />
 
 复位控制器 API 以 reset_control 句柄为对象，按 consumer 协议 assert 或 deassert；共享复位线还需遵循框架的共享语义。具体提供者负责把操作转换成寄存器行为。外部 sensor 使用 GPIO 描述符，驱动的复位释放走前述逻辑值转换；SoC 侧电平之后还要经过板上线路才能到达 XCLR。把 GPIO 编号填进 CRU 的复位 ID 会选到另一类资源。
@@ -113,7 +131,13 @@ rg -n -A1 'reset-gpios = <&gpio4 RK_PA0' "$tree/rv1126b-alientek.dtsi"
 把“设备是否可访问”和“是否正在发送像素”画成两行。probe 为读 ID 和注册主动上电，成功后 set_active、enable、idle 把当前设备纳入 runtime PM。runtime_resume/suspend 分别转入前面的 power_on/off。系统整体挂起另有条件编译的 late system sleep 回调，恢复时可能需要重写寄存器和控制值。
 
 <Sdk id="sensor-stream-pm" />
+
+开流前取得运行电源引用。若设备原本休眠，下面的 runtime 回调负责恢复。
+
 <Sdk id="sensor-runtime-pm" />
+
+运行时开关资源和探测失败的回退是两条路径。下一段看首次注册及清理标签。
+
 <Sdk id="sensor-probe-cleanup" />
 
 在 WSL 复核调用顺序。按普通模式、无其他使用者记账；表中数字只计本次 s_stream 持有的那一份引用。

@@ -1,5 +1,9 @@
 # 2.2 ARM64 同步异常与系统调用
 
+<script setup>
+import exampleFile from '../examples/arm64_openat.S?url'
+</script>
+
 应用调用 openat 时，CPU 凭什么进入内核，又怎样把整数结果交还给应用？把同一个线程从用户态到内核态再回来的过程画出来。本节限定为 RV1126B SDK Linux 6.1 的 AArch64 原生 ABI。
 
 ## 先拆开 C 函数、系统调用与异常入口
@@ -21,36 +25,15 @@
 
 在 WSL 仓库根目录使用 SDK 的交叉工具链。程序无需 libc，尝试只读打开相对路径 sample，按返回值选择退出状态，成功打开的描述符由进程退出路径清理。实验只构建和反汇编。
 
+<a :href="exampleFile" download="arm64_openat.S">完整 AArch64 汇编实验</a>，仓库路径为 `learning-site/examples/arm64_openat.S`。
+
 ~~~bash
 (
 set -eu
 lab=$(mktemp -d)
 trap 'rm -rf -- "$lab"' EXIT
 tool="$PWD/atk_dlrv1126b_linux6.1_sdk/prebuilts/gcc/linux-x86/aarch64/gcc-arm-10.3-2021.07-x86_64-aarch64-none-linux-gnu/bin/aarch64-none-linux-gnu-"
-cat > "$lab/openat.S" <<'ASM'
-    .text
-    .global _start
-_start:
-    // 从当前工作目录找 sample，ABI 约定见本节正文。
-    mov x0, #-100
-    adr x1, path
-    mov x2, #0
-    mov x3, #0
-    mov x8, #56
-    svc #0
-
-    // 这个示例只用退出状态表达原始返回值是否为负。
-    cmp x0, #0
-    cset w0, lt
-    mov x8, #93
-    svc #0
-
-    .section .rodata
-path:
-    .asciz "sample"
-    .section .note.GNU-stack,"",%progbits
-ASM
-"${tool}gcc" -nostdlib -static "$lab/openat.S" -o "$lab/openat"
+"${tool}gcc" -nostdlib -static learning-site/examples/arm64_openat.S -o "$lab/openat"
 file "$lab/openat"
 "${tool}objdump" -d "$lab/openat" |
   rg -A10 '<_start>:'
@@ -75,6 +58,9 @@ file "$lab/openat"
 在 entry.S 找 vectors 中 EL0 的 64 位 sync 项，跟到 entry_handler 与 kernel_entry。汇编保存通用寄存器及异常返回信息。入口把保存现场的栈地址送给 C 处理器，系统调用分派和参数包装之后读取的是这份保存的现场。原来的用户 x0 已保存，汇编把当前 x0 改成栈地址不会丢失原参数。
 
 <Sdk id="arm64-el0-vector" />
+
+向量先按异常来源进入对应入口。真正保存现场并把栈地址传给 C 处理器的是下面的入口宏。
+
 <Sdk id="arm64-save-context" />
 
 ### 2. 从异常原因选到 SVC64
@@ -82,6 +68,9 @@ file "$lab/openat"
 el0t_64_sync_handler 从 ESR_EL1 取异常类别。SVC64 与数据访问异常是两个分支。只看到“同步异常”尚不能推断请求了哪项系统服务。从 el0_svc 跟入 do_el0_svc，才能看到以保存的 x8 作为调用号。
 
 <Sdk id="arm64-svc" />
+
+识别到 SVC64 后才进入系统调用处理。下面一段从保存现场中取 x8。
+
 <Sdk id="arm64-dispatch" />
 
 ### 3. 查调用表和参数包装
@@ -89,6 +78,9 @@ el0t_64_sync_handler 从 ESR_EL1 取异常类别。SVC64 与数据访问异常�
 invoke_syscall 先检查编号是否落在表长度内，再读取表项。越界进入未实现路径，通常得到 −ENOSYS。即便编号合法，表项也可能是未实现入口。原生 sys_call_table 按系统调用头文件展开，ARM64 包装把 pt_regs 中的参数变成 C 函数的实参。这样内核的 openat 实现能收到目录 fd、用户指针、flags 和 mode。
 
 <Sdk id="arm64-invoke-syscall" />
+
+分派器按编号查表。该表在编译时由系统调用宏展开，下一段可看到声明与缺省项。
+
 <Sdk id="arm64-native-table" />
 
 ### 4. 哪一行才开始处理用户路径
@@ -96,6 +88,9 @@ invoke_syscall 先检查编号是否落在表长度内，再读取表项。越�
 在 fs/open.c，从 __NR_openat 的表项追到 SYSCALL_DEFINE4(openat, ...)，再到 do_sys_open 和 do_sys_openat2。后者验证标志、取路径，预留 fd 并尝试打开文件。成功才安装 fd，若文件打开失败则归还预留的编号。此时才有 VFS 路径查找和设备回调可讨论。
 
 <Sdk id="arm64-openat-handler" />
+
+包装转换参数之后进入通用打开路径。fd 的预留、错误归还和成功安装在下一段。
+
 <Sdk id="open-install-fd" />
 
 ### 5. 恢复现场并返回

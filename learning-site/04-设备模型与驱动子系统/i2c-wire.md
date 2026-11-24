@@ -13,6 +13,9 @@ rg -A2 'imx415_0: imx415_0@1a' "$k/arch/arm64/boot/dts/rockchip/rv1126b-alientek
 本地基线 `a04e4b3c9` 的三个输入是 `CHIP_ID = 0xE0`、`IMX415_REG_CHIP_ID = 0x311A`、`reg = <0x1a>`。源码入口展开后能直接看带行号的上下文。
 
 <Sdk id="imx415-id-defs" />
+
+头部常量描述要访问的内部寄存器和值。板级节点另给这颗器件的总线地址。
+
 <Sdk id="board-dts" />
 
 下图放在手边。上半部发生在创建和匹配设备时。下半部可以重复很多次，曝光、增益与模式控制也会用到寄存器传输。
@@ -113,7 +116,13 @@ rg -n 'msgs\[0\].addr = client->addr|i2c_transfer\(client->adapter' "$k/drivers/
 ~~~
 
 <Sdk id="i2c-soc-node" />
+
+SoC 节点描述控制器资源。控制器驱动初始化后把通信能力挂在 adapter 上。
+
 <Sdk id="i2c-adapter-setup" />
+
+adapter 提供传输入口；sensor helper 交给它的是已组织好的两条消息。
+
 <Sdk id="i2c-read" />
 
 **给同事解释 `3-001a`。** `3` 标识总线，`001a` 是按十六进制补足位数的器件地址。client 被创建只说明内核按板级描述建立了软件对象。要说明谁已绑定，应看它的 `driver` 链接。要说明物理器件曾有正确回应，应看未跳过读取的 ID 检查。要证明像素到达了用户态，还要看采集队列完成和图像。

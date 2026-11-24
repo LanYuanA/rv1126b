@@ -1,5 +1,9 @@
 # 1.5 用 C 表达驱动里的数据和回调
 
+<script setup>
+import exampleFile from '../examples/byte_order.c?url'
+</script>
+
 打开 RV1126B 的摄像头驱动，搜 `imx415_s_stream(`，很容易找到函数定义，却不容易找到谁调用了它。字符设备驱动也有这个现象。应用写的是 `open("/dev/rvnote", O_RDWR)`，驱动实现的函数却叫 `note_open`。应用没有包含驱动的头文件，两个名字也对不上。内核究竟靠什么把它们接起来？
 
 先单步执行一行 C，再用同样的方法读懂本地 SDK 中的 `filp->f_op->open(inode, filp)`。读代码时反复问自己，**谁决定执行哪段代码？谁保存这次操作的数据？** 先把字节、结构体与回调三项的结果算出来，再到 Linux 中追对象和调用。实验用 WSL 和 `cc`，源码跟读另需工作区中的厂商 SDK。板子可以断开。
@@ -29,34 +33,14 @@
 
 下面在 WSL 项目根目录运行。先预测本机对象和协议缓冲的前两个字节，再核对十六进制与十进制输出。
 
+<a :href="exampleFile" download="byte_order.c">完整端序实验</a>，仓库路径为 `learning-site/examples/byte_order.c`。
+
 ~~~bash
 (
 set -eu
 lab=$(mktemp -d)
 trap 'rm -rf -- "$lab"' EXIT
-cat > "$lab/bytes.c" <<'C'
-#include <inttypes.h>
-#include <stdint.h>
-#include <stdio.h>
-
-int main(void)
-{
-    uint16_t reg = UINT16_C(0x1234);
-    const unsigned char *host = (const unsigned char *)&reg;
-    unsigned char wire[] = { reg >> 8, reg & UINT16_C(0xff) };
-    unsigned char reply[] = { 0x01, 0x23 };
-
-    /* 按协议把最高字节放到高位，结果与主机的字节排列无关。 */
-    uint32_t value = ((uint32_t)reply[0] << 8) | reply[1];
-
-    printf("host=%02x %02x wire=%02x %02x array=%zu bytes\n",
-           (unsigned int)host[0], (unsigned int)host[1],
-           (unsigned int)wire[0], (unsigned int)wire[1], sizeof(wire));
-    printf("value=%" PRIu32 " low=0x%" PRIx32 "\n",
-           value, value & UINT32_C(0xff));
-}
-C
-cc -std=c11 -Wall -Wextra -Werror "$lab/bytes.c" -o "$lab/bytes"
+cc -std=c11 -Wall -Wextra -Werror learning-site/examples/byte_order.c -o "$lab/bytes"
 "$lab/bytes"
 )
 ~~~
@@ -270,6 +254,9 @@ if (filp->f_op->open) {
 ~~~
 
 <Sdk id="vfs-open" />
+
+走过 VFS 的普通打开准备后，字符 inode 的初始 open 交给字符设备层。
+
 <Sdk id="char-open" />
 
 3. **共享一个主设备号，怎样再选中便笺？** `drivers/char/misc.c` 中的 `register_chrdev(MISC_MAJOR, "misc", &misc_fops)` 登记了共享入口。因此上一步新表的 `open` 在本例中是 `misc_open`。它取 `iminor(inode)` 得到次设备号，遍历已注册的 `misc_list`，匹配 `iter->minor` 后从 `iter->fops` 取得具体设备的表。`rvnote` 登记的正是 `&note_ops`。下面摘自它找到表之后的成功路径，注意 `file` 从头到尾是同一个参数。

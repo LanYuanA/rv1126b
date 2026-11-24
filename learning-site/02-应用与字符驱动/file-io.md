@@ -1,5 +1,9 @@
 # 2.1 应用文件 I/O 与 errno
 
+<script setup>
+import exampleFile from '../examples/file_io_demo.c?url'
+</script>
+
 读 5 字节只收到 2 字节，为什么应用有时应继续读，有时应等待，有时应该结束？先用普通文件和 pipe 对照返回值，再沿 Linux 6.1 的读路径确定错误出现的位置。做完这一步，应能从应用的报错中找出失败的是 open、read 还是 ioctl。
 
 ## 先决定如何打开
@@ -18,103 +22,15 @@
 
 在 WSL 用 Bash 执行。只创建并清理一个临时目录。每次 read 请求两字节，先预测普通文件最后两个返回值。再预测非阻塞 pipe 在写端仍开和写端已关时分别返回什么。pipe 大写入请求比容量多一字节，观察正的短写。
 
+<a :href="exampleFile" download="file_io_demo.c">完整 C 实验</a>，仓库路径为 `learning-site/examples/file_io_demo.c`。
+
 ~~~bash
 (
 set -eu
 lab=$(mktemp -d)
 trap 'rm -rf -- "$lab"' EXIT
 printf abc > "$lab/sample"
-cat > "$lab/io.c" <<'C'
-#define _GNU_SOURCE
-#include <errno.h>
-#include <fcntl.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <unistd.h>
-
-static void fail(const char *operation)
-{
-    perror(operation);
-    exit(EXIT_FAILURE);
-}
-
-static ssize_t show_read(const char *label, int fd)
-{
-    char buf[2];
-    ssize_t n;
-
-    do {
-        n = read(fd, buf, sizeof(buf));
-    } while (n == -1 && errno == EINTR);
-
-    if (n == -1) {
-        int saved = errno;
-        printf("%s: -1, %s\n", label, saved == EAGAIN ? "EAGAIN" : "其他错误");
-        if (saved != EAGAIN) {
-            errno = saved;
-            fail("read");
-        }
-    } else {
-        printf("%s: %zd, %.*s\n", label, n, (int)n, buf);
-    }
-    return n;
-}
-
-int main(int argc, char **argv)
-{
-    if (argc != 3)
-        return EXIT_FAILURE;
-
-    int fd = open(argv[1], O_RDONLY | O_CLOEXEC);
-    if (fd == -1)
-        fail("open sample");
-    while (show_read("file", fd) > 0)
-        ;
-    if (close(fd) == -1)
-        fail("close sample");
-
-    fd = open(argv[2], O_RDONLY | O_CLOEXEC);
-    if (fd >= 0) {
-        close(fd);
-        fputs("expected path to be missing\n", stderr);
-        return EXIT_FAILURE;
-    }
-    if (errno != ENOENT)
-        fail("open missing");
-    puts("open missing: -1, ENOENT");
-
-    int ends[2];
-    if (pipe2(ends, O_NONBLOCK | O_CLOEXEC) == -1)
-        fail("pipe2");
-    show_read("empty pipe with writer", ends[0]);
-
-    int capacity = fcntl(ends[1], F_GETPIPE_SZ);
-    if (capacity == -1)
-        fail("F_GETPIPE_SZ");
-    size_t requested = (size_t)capacity + 1;
-    char *data = calloc(requested, 1);
-    if (data == NULL)
-        fail("calloc");
-    ssize_t written = write(ends[1], data, requested);
-    free(data);
-    if (written == -1)
-        fail("write pipe");
-    printf("pipe write: 请求=%zu, 实际=%zd\n", requested, written);
-
-    if (close(ends[1]) == -1)
-        fail("close writer");
-    char remaining[4096];
-    ssize_t n;
-    do {
-        n = read(ends[0], remaining, sizeof(remaining));
-    } while (n > 0 || (n == -1 && errno == EINTR));
-    if (n == -1)
-        fail("drain pipe");
-    show_read("pipe drained without writer", ends[0]);
-    return close(ends[0]) == -1 ? EXIT_FAILURE : EXIT_SUCCESS;
-}
-C
-cc -std=c11 -Wall -Wextra -Werror "$lab/io.c" -o "$lab/io"
+cc -std=c11 -Wall -Wextra -Werror learning-site/examples/file_io_demo.c -o "$lab/io"
 "$lab/io" "$lab/sample" "$lab/missing"
 )
 ~~~
@@ -129,6 +45,18 @@ cc -std=c11 -Wall -Wextra -Werror "$lab/io.c" -o "$lab/io"
 
 本次 WSL 查询到 pipe 容量为 65,536 字节，请求写 65,537 字节，实际写入 65,536 字节。容量随环境变化。write 的“按剩余部分继续”适用于允许分拆的字节流。若驱动约定一次 write 是完整消息，重复 write 剩余字节可能变成另一条消息。先读接口语义再写循环。pipe 小于等于 PIPE_BUF 的原子写条件，也不能用本次超容量实验反推。
 
+### 只读关键三行
+
+`file_io_demo.c` 的 `show_read` 每次向 read 提交两字节缓冲。返回 −1 且 errno 是 EINTR 时重新调用，这一轮没有报告已读取字节。
+
+~~~c
+do {
+    n = read(fd, buf, sizeof(buf));
+} while (n == -1 && errno == EINTR);
+~~~
+
+一旦拿到正数，`n` 就是这轮的进展，哪怕小于两字节。零和 −1 各由调用方按上表处理。测试的临时目录准备、pipe 分配和退出清理由独立文件统一保存。
+
 ## 失败为什么要记下操作名
 
 用户态 C 库通常把内核的负错误码变成 −1，并设置线程的 errno。成功调用之后只处理返回值，旧 errno 可能仍保留。失败后若还要清理或输出，先存 errno，避免后续函数覆盖它。
@@ -142,6 +70,9 @@ cc -std=c11 -Wall -Wextra -Werror "$lab/io.c" -o "$lab/io"
 沿 `ksys_read` 找到 `fdget_pos`。查不到有效 fd 时可直接返回 −EBADF；找到打开文件后才进入 `vfs_read` 检查访问方式和用户缓冲，分派到操作表中的 read 或 read_iter。应用日志里的 EBADF 需要结合当次参数判断发生在获取对象还是访问方式检查。下面两个入口可逐步核对。
 
 <Sdk id="read-fd-lookup" />
+
+查到 file 后才有对象可读。下一段在 VFS 检查访问方向，再决定调用哪个读入口。
+
 <Sdk id="vfs-read-dispatch" />
 
 ## 本节复盘

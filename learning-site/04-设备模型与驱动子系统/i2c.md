@@ -28,6 +28,9 @@ rg -n -A8 'ret = i2c_transfer\(client->adapter|ret = imx415_read_reg\(client, IM
 ~~~
 
 <Sdk id="i2c-read" />
+
+helper 成功才给输出缓冲赋值。调用者结合读值及错误判断芯片身份。
+
 <Sdk id="imx415-check-id" />
 
 第一路得到 Detected imx415 id 0000e0。第二路得到 Unexpected sensor id(000000), ret(-5)。跟进 helper 可知，第一条消息用大端的两个字节选择寄存器地址，第二条以 I2C_M_RD 请求一个字节。返回值以**完成消息数**计，等于 2 才把结果写进调用者的 val。数量不符时 helper 返回 −EIO，包含负的底层错误和正的短传输两种情况。外层 id 初值为 0，所以第二行不能证明线上收到零。要再定位，需要更下层的原始传输返回值或对应电气波形。
