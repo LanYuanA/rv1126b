@@ -2,47 +2,9 @@
 
 假设应用每秒收到 30 帧压缩数据，写到一个临时文件，最后改名为正式录像。三个问题可以分别验证：删掉名字后，写入者还能操作文件吗？一次 write 成功后，还可能在哪里遇到错误？平均写得足够快，为什么队列还会积压？硬链接实验在 WSL 项目根目录执行，只使用临时文件。同步边界沿源码与历史计时对照。
 
-## 3.10 名字删了，为什么还能继续读？ {#unlink}
+<a id="unlink"></a>
 
-先确认实验目录落在哪个挂载上。Linux 从进程所见的挂载树解析路径，挂载点把一处路径连到某个文件系统视图，superblock 描述文件系统实例。同一实例可以从不同路径挂载。inode 标识文件对象，在同一时刻应连同设备标识一起比较；单独拿两个文件的 inode 号跨文件系统比较没有意义。
-
-用 Bash 保留已打开的 fd，直接跟踪硬链接计数和读回。
-
-~~~bash
-(
-set -eu
-findmnt -no TARGET,SOURCE,FSTYPE -T .
-lab=$(mktemp -d -p .)
-trap 'rm -rf -- "$lab"' EXIT
-printf frame > "$lab/clip"
-ln "$lab/clip" "$lab/second"
-exec 3< "$lab/clip"
-stat -Lc "%i %h" "$lab/clip" "$lab/second"
-rm "$lab/clip"
-stat -Lc "%i %h" "/proc/$BASHPID/fd/3"
-rm "$lab/second"
-stat -Lc "%i %h" "/proc/$BASHPID/fd/3"
-readlink "/proc/$BASHPID/fd/3"
-cat <&3
-)
-~~~
-
-两个名字起初对应同一个设备与 inode，硬链接数为 2。第一次 unlink 后另一个名字仍可解析，链接数为 1。第二次后两个名字都消失，fstat 仍成功，链接数为 0。已有 fd 经 struct file 保有文件引用，所以 seek 后仍读到 frame。进程退出或关闭最后一个相关 fd 后，还需考虑映射等活动引用；满足释放条件后，具体回收由文件系统完成。
-
-~~~text
-目录中的 clip ─┐
-              ├─ 同一 inode ← 打开的 file ← 进程 fd
-另一个硬链接 ──┘
-unlink 改变左侧名字和硬链接数；close 归还右侧的打开引用。
-~~~
-
-<Sdk id="storage-unlink" />
-
-VFS 分派到文件系统的 unlink。普通缓冲写则经另一套文件操作进入页缓存。
-
-<Sdk id="ext4-remove-name" />
-
-看本版 vfs_unlink 如何检查目录和对象，再找 dir->i_op->unlink 分派给文件系统。ext4 的 __ext4_unlink 中可分别找到删除目录项、修改硬链接计数和对无链接 inode 的后续处理。需要定位录像删后空间没回升时，先在有权限的进程 /proc/PID/fd 中寻找带 (deleted) 的链接，记录设备号、inode、大小及持有者；再观察最后引用释放后的同一挂载可用空间。文件的逻辑长度、已分配块和整个挂载的空闲量是不同计数。确认板上录像目录时应查该路径所在的挂载，根分区为 ext4 无法证明 SD 卡或另一分区也用 ext4。
+文件名和打开引用的寿命见[3.10 文件系统、挂载与打开文件的寿命](文件管理.md)。
 
 ## 3.11 write、fsync 和录像封装分别完成什么？ {#writeback}
 

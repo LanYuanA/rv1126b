@@ -122,4 +122,4 @@ if (ret)
 3. 有 IOMMU，驱动就可以使用任意离散页吗？沿实际的 VB2 分配属性、DMA mask、映射后段需求核对。
 4. MemAvailable 很高但 REQBUFS 失败。列出大小、失败阶段和同窗口计数，说明每项能排除哪一种假设。
 
-下一节看内核如何从页上切出对象槽，并区分 kfree 后的对象和页。[3.9 SLUB、kmalloc 与内存分配上下文](memory.md#slub)
+下一节看内核如何从页上切出对象槽，并区分 kfree 后的对象和页。[3.9 SLUB、kmalloc 与内存分配上下文](slub.md)
