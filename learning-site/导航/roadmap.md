@@ -47,7 +47,7 @@
 
 - [5.1 接手未适配模组，先写移植清单](../05-相机驱动实践/module-checklist.md) · [5.2 第一次上电、复位、XCLK 与读 ID](../05-相机驱动实践/first-power-id.md) · [5.3 拆开一个完整 sensor 驱动](../05-相机驱动实践/sensor-driver.md) · [5.4 寄存器表、模式、曝光与增益](../05-相机驱动实践/sensor-mode.md)
 - [5.5 MIPI D-PHY 的物理链路](../05-相机驱动实践/dphy.md) · [5.6 CSI-2 的包、数据类型与虚拟通道](../05-相机驱动实践/csi2-packets.md) · [5.7 Rockchip DPHY、CSI 接收器与 CIF](../05-相机驱动实践/rockchip-receiver.md)
-- [5.8 媒体图](../05-相机驱动实践/sensor.md#graph) · [5.9 异步绑定](../05-相机驱动实践/sensor.md#async)
+- [5.8 Media Controller 的 entity、pad 与 link](../05-相机驱动实践/media-graph.md) · [5.9 V4L2 subdev 与异步绑定](../05-相机驱动实践/subdev-async.md)
 - [从 open 到 VB2 取帧](../05-相机驱动实践/capture.md)
 - [编写 V4L2 单帧采集程序](../05-相机驱动实践/capture-client.md)
 

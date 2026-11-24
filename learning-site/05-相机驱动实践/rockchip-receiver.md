@@ -90,4 +90,4 @@ bash learning-site/examples/frame-intervals.sh output/camera-check/capture.log
 3. 使用内存中转时，哪些新的带宽、缓冲和完成时刻要纳入分析？
 4. 859 µs 告警和短采集成功能否同时出现？怎样验证该告警是否影响长时间运行？
 
-下一节在运行媒体图里标出 entity、pad、link 和活动格式。[5.8 Media Controller 的 entity、pad 与 link](sensor.md#graph)
+下一节在运行媒体图里标出 entity、pad、link 和活动格式。[5.8 Media Controller 的 entity、pad 与 link](media-graph.md)
