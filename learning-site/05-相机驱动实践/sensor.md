@@ -6,62 +6,13 @@
 
 物理线路和带宽估算见[5.5 MIPI D-PHY 的物理链路](dphy.md)。
 
-## 5.6 RAW10 的四个像素为什么占五字节？ {#packets}
+<a id="packets"></a>
 
-接收器从 CSI-2 数据标识中辨认虚拟通道 VC 和数据类型 DT。经典短包可标记帧开始、结束等事件；长包头含有效载荷的字节数与头部 ECC，后面是载荷和 CRC。VC 用于区分逻辑流，DT 区分 RAW10 等内容类型。线性模式表的 PAD0 取 VC0；HDR 应逐项核对该模式的 VC 定义、接收路由及曝光标识，不能仅凭 VC 数量猜出长短曝光。
+包头、虚拟通道和 RAW10 载荷见[5.6 CSI-2 的包、数据类型与虚拟通道](csi2-packets.md)。
 
-~~~bash
-k=atk_dlrv1126b_linux6.1_sdk/kernel-6.1
-rg -n 'MIPI_CSI2_DT_(FS|FE|RAW10)\s' "$k/include/media/mipi-csi2.h"
-rg -n -m8 '\.vc\[PAD' "$k/drivers/media/i2c/imx415.c"
-~~~
+<a id="receiver"></a>
 
-<Sdk id="csi-packet-types" />
-
-DT 表示 CSI 包里的负载类型。具体 sensor 的模式还分别整理 media bus code、位深和 VC。
-
-<Sdk id="sensor-linear-mode" />
-
-用十六进制样本 000、155、2aa、3ff 练一次 RAW10 载荷编码。先写出每个样本的高八位，按像素顺序放四个字节。再将各自的低两位依次放在第五码字节的位 1:0、3:2、5:4、7:6。
-
-按位手算得到 `00 55 aa ff e4`。解包时将各高位字节左移两位，再合并第 5 字节中对应低两位。
-
-输出为 00 55 aa ff e4。一行 3864 个像素可以按这种打包得到 4830 个载荷字节。这个练习描述逻辑载荷；它既不是各条 lane 的示波器采样，也没有加 CSI 包头包尾。对同一张图要区分三种描述：
-
-| 观察点 | 示例 | 能决定什么 |
-| --- | --- | --- |
-| CSI-2 包 | DT=0x2b，VC0 | 接收器按哪种载荷及通道路由；DT 本身不表示 Bayer 排列 |
-| subdev pad | SGBRG10_1X10 | 媒体总线上的采样格式、Bayer 顺序与位深 |
-| 应用内存 | 历史 mainpath 的 FourCC 为 NV12 | 应用按 Y 与交错 UV 解释平面；若走 RAW 捕获，须另核对 FourCC、packing 和 stride |
-
-接收端只有包数增长时，仍要查对应 VC/DT 是否进入预期队列。若 ECC/CRC 错误随速率或线缆变化，应记录同模式的计数增量与帧错误；若校验干净却只有某 VC 无帧，则先核对包类型、路由与过滤。两种线索都需要同一采集窗口的观测。
-
-## 5.7 DPHY、CSI 与 CIF 分别在哪一跳？ {#receiver}
-
-沿本板第一路 endpoint 的双向引用读。以下命令在同一个文件打印各标签及其下一项。rg 搜索 remote-endpoint 的另一端时，还要确认它所属的父节点和端口方向。
-
-~~~bash
-dts=atk_dlrv1126b_linux6.1_sdk/kernel-6.1/arch/arm64/boot/dts/rockchip/rv1126b-alientek.dtsi
-rg -n -A3 'imx415_out0:|csi_dphy_input0:|csidphy0_out:|mipi0_csi2_input:|mipi0_csi2_output:|cif_mipi_in0:|mipi_lvds_sditf:|isp_vir0:' "$dts"
-rg 'vblank need' output/camera-check/dmesg-after.log
-~~~
-
-| 跳点 | 板级引用或功能 | 有实体却无帧时先查什么 |
-| --- | --- | --- |
-| sensor → DPHY | imx415_out0 ↔ csi_dphy_input0，收取高速信号 | 开流写表是否成功、lane 配置、接收端时钟与物理错误 |
-| DPHY → CSI-2 | csidphy0_out ↔ mipi0_csi2_input，解析包 | 接收控制器是否报告期待的 DT、VC 和帧边界 |
-| CSI-2 → CIF | mipi0_csi2_output ↔ cif_mipi_in0，CIF 接收和路由 | CIF 是否见到对应 stream 的帧事件，错误计数有无增加 |
-| CIF → ISP | mipi_lvds_sditf ↔ isp_vir0，送 ISP 的接口 | ISP 是否取得预期 Bayer 输入和有效帧；再向输出端查缓冲 |
-
-在线路径强调生产者与 ISP 的时序配合；若经内存写入再回读，需额外跟踪中转缓冲的写完与取用，带宽和等待区间也不同。板级图给出候选连接，运行实例可能使用虚拟 ISP、共享物理硬件及独立 MMU。一个驱动名、一个媒体实体、一个物理 IP 和一个 video 节点并不总是一一对应。[设备映射与 MMU](../03-Linux内核/dma.md#iova)
-
-<Sdk id="board-route-csi" />
-
-端点决定信号经过哪些接收组件。CIF 的下一段判断针对接收时序提出告警。
-
-<Sdk id="vblank" />
-
-历史日志出现过 cur 859 us。CIF 的判断将行时间乘以消隐行数并换算微秒，与 1000 µs 比较后打印在线处理的提示。该记录同时保留了成功出队的数据。若要解释具体影响，应对齐告警出现的模式、序号间隔和接收器状态；告警次数不能当丢帧数。[告警定位过程](../01-开发环境/board.md#source-search)
+接收路径和帧证据见[5.7 Rockchip DPHY、CSI 接收器与 CIF](rockchip-receiver.md)。
 
 ## 5.8 在运行媒体图上标出 Bayer 和 NV12 {#graph}
 
