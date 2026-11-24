@@ -2,67 +2,9 @@
 
 这次用同一套内核构建树处理两个例子。IMX415 已由内核构建系统管理；便笺驱动只有一个 C 文件和一行 Kbuild。先判断编译产物在哪里，再追设备号，最后看驱动怎样为每个打开者保存消息。
 
-## 2.4 有源码却找不到同名模块 {#kbuild}
+<a id="kbuild"></a>
 
-从 WSL 项目根目录执行。先问“这次构建选了哪一项”，再去找文件。tristate 配置取 y 时对象进入内建链接，取 m 时由模块链接产生 .ko，未选择时相应对象不会由这条规则加入。
-
-~~~bash
-sdk=atk_dlrv1126b_linux6.1_sdk
-base="$sdk/output/kernel-baseline/normal"
-rg 'CONFIG_VIDEO_IMX415=' "$base/.config"
-rg 'CONFIG_VIDEO_IMX415' "$sdk/kernel-6.1/drivers/media/i2c/Makefile"
-rg '/imx415\.ko$' "$base/modules.builtin"
-rg -w 'imx415_probe' "$base/System.map"
-cat learning-site/examples/char/Kbuild
-~~~
-
-本地基线选择 y。Makefile 的 obj-$(CONFIG_VIDEO_IMX415) 在本次展开为 obj-y。内建索引里的 .ko 后缀是模块名称的索引形式，看到这一行就知道为什么文件系统里可以找不到独立 imx415.ko。System.map 再提供最终链接有 probe 符号的证据。反过来，lsmod 只列已加载模块，无法枚举内建驱动。
-
-<Sdk id="imx415-kconfig" />
-<Sdk id="imx415-kbuild" />
-
-### 用同一份配置编译独立模块
-
-先完成基线内核构建，确认 `normal/Module.symvers` 存在。在仓库根目录执行。`M=` 告诉 Kbuild 外部模块所在目录，`Kbuild` 中唯一一行是 `obj-m := rvnote.o`。
-
-~~~bash
-(
-set -eu
-sdk="$PWD/atk_dlrv1126b_linux6.1_sdk"
-lab="$PWD/output/textbook-check/char"
-cross="$sdk/prebuilts/gcc/linux-x86/aarch64/gcc-arm-10.3-2021.07-x86_64-aarch64-none-linux-gnu/bin/aarch64-none-linux-gnu-"
-mkdir -p "$lab"
-cp learning-site/examples/char/{rvnote.c,Kbuild} "$lab/"
-test -f "$sdk/output/kernel-baseline/normal/Module.symvers"
-make -C "$sdk/kernel-6.1" O="$sdk/output/kernel-baseline/normal" M="$lab" ARCH=arm64 CROSS_COMPILE="$cross" modules
-file "$lab/rvnote.ko"
-)
-~~~
-
-在 WSL 仓库根目录执行。交叉工具链中的 `readelf` 可以直接读取上一节生成的 `.ko`，包括模块元数据和需要内核提供的符号。
-
-~~~bash
-(
-set -euo pipefail
-sdk="$PWD/atk_dlrv1126b_linux6.1_sdk"
-base="$sdk/output/kernel-baseline/normal"
-tool="$sdk/prebuilts/gcc/linux-x86/aarch64/gcc-arm-10.3-2021.07-x86_64-aarch64-none-linux-gnu/bin/aarch64-none-linux-gnu-readelf"
-mod=output/textbook-check/char/rvnote.ko
-cat "$base/include/config/kernel.release"
-"$tool" -p .modinfo "$mod" | rg 'vermagic=|name='
-"$tool" -Ws "$mod" | rg 'UND.*misc_(register|deregister)'
-rg '[[:space:]]misc_(register|deregister)[[:space:]]' "$base/Module.symvers"
-)
-~~~
-
-`kernel.release` 给出构建树的发布字符串。`scripts/mod/modpost.c` 生成的模块元数据引用 `VERMAGIC_STRING`，其中包含发布字符串和若干构建特征。`misc_register`、`misc_deregister` 在模块的符号表中是 `UND`，表示由内核解析。`Module.symvers` 中可查到相应导出记录。当启用 `CONFIG_MODVERSIONS` 时，还要核对符号版本。即使实际板端的 `uname -r` 与构建树相同，也只完成了发布字符串这一项核对。
-
-<Sdk id="module-vermagic" />
-<Sdk id="modpost-vermagic" />
-
-本次交叉构建得到 `vermagic=6.1.141 SMP mod_unload aarch64`，两条 `misc_*` 符号都能在 `Module.symvers` 中找到。目标板能否加载仍待在匹配的实验内核上验证。
-
-**复盘。** 一个 .ko 成功生成、能解析到符号、能在当前机器加载，是三个阶段。用文件类型判断 CPU 架构，用 vermagic、导出符号及配置检查 ABI，再由目标内核验证实际加载策略。在卷一看到的 HOSTCC 错误则发生在构建主机阶段。
+先验证构建产物和加载边界。[2.4 模块、内建驱动与 Kbuild](kbuild.md)
 
 ## 2.5 VFS 如何把设备号换成操作表 {#fops}
 

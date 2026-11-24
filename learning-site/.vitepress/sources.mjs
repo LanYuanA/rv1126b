@@ -6,6 +6,10 @@ const i2cCore = kernel + 'drivers/i2c/i2c-core-base.c'
 const i2cController = kernel + 'drivers/i2c/busses/i2c-rk3x.c'
 const cmaSg = kernel + 'drivers/media/common/videobuf2/videobuf2-cma-sg.c'
 export const sources = {
+  'vfs-dup-slot': [kernel + 'fs/file.c', 1263],
+  'kbuild-module-entry': [kernel + 'include/linux/module.h', 87],
+  'kbuild-module-init-run': [kernel + 'kernel/module/main.c', 2454],
+  'kbuild-module-check': [kernel + 'kernel/module/main.c', 1959],
   'vfs-read-dispatch': [kernel + 'fs/read_write.c', 450],
   'arm64-el0-vector': [kernel + 'arch/arm64/kernel/entry.S', 518],
   'arm64-save-context': [kernel + 'arch/arm64/kernel/entry.S', 560],
