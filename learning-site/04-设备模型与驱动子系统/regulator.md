@@ -100,4 +100,4 @@ if (ret < 0) {
 3. bulk enable 的数组与并发行为怎样影响时序判断？报错时谁回滚哪一层？
 4. 代码请求的睡眠区间如何换算？为什么要把 XCLR、时钟、轨稳定与首个 START 画在同一时间轴上？
 
-下一节从 XCLR 和 SoC 模块复位的不同资源开始。[4.10 reset controller 与复位 GPIO](pins.md#reset)
+下一节从 XCLR 和 SoC 模块复位的不同资源开始。[4.10 reset controller 与复位 GPIO](reset.md)
