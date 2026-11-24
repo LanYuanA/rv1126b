@@ -38,14 +38,14 @@
 - [4.1 device、driver、bus 与 sysfs](../04-设备模型与驱动子系统/device-bus.md) · [4.2 platform 总线、资源与 MMIO](../04-设备模型与驱动子系统/platform-mmio.md) · [4.3 传统板文件与 platform_data](../04-设备模型与驱动子系统/legacy-board.md)
 - [4.4 DTS、DTSI、binding 与 DTB](../04-设备模型与驱动子系统/devicetree.md) · [4.5 OF 匹配、probe、remove 与延迟探测](../04-设备模型与驱动子系统/of-probe.md)
 - [4.6 pinctrl 子系统](../04-设备模型与驱动子系统/pinctrl子系统.md) · [4.7 GPIO/gpiolib 子系统](../04-设备模型与驱动子系统/GPIO子系统.md) · [4.8 Common Clock Framework](../04-设备模型与驱动子系统/clock-framework.md) · [4.9 regulator 与供电时序](../04-设备模型与驱动子系统/regulator.md) · [4.10 reset controller 与复位 GPIO](../04-设备模型与驱动子系统/reset.md) · [4.11 runtime PM 与系统休眠](../04-设备模型与驱动子系统/runtime-pm.md)
-- [4.12 I2C 与第一笔组合读](../04-设备模型与驱动子系统/i2c.md)
+- [4.12 I2C 核心、控制器与 IMX415 client](../04-设备模型与驱动子系统/i2c.md)
   - [I2C 上篇 · 两根线与三种地址](../04-设备模型与驱动子系统/i2c-wire.md)
   - [I2C 中篇 · 从设备树到寄存器读](../04-设备模型与驱动子系统/i2c-probe.md)
   - [I2C 下篇 · 中断、等待与故障定位](../04-设备模型与驱动子系统/i2c-irq.md)
 
 ### 卷5　从空白适配到 IMX415 第一帧
 
-- [5.1 移植清单](../05-相机驱动实践/sensor-bringup.md#checklist) · [5.2 第一次读 ID](../05-相机驱动实践/sensor-bringup.md#first-id) · [5.3 驱动结构](../05-相机驱动实践/sensor-bringup.md#structure) · [5.4 线性模式与控制](../05-相机驱动实践/sensor-bringup.md#mode-card)
+- [5.1 接手未适配模组，先写移植清单](../05-相机驱动实践/module-checklist.md) · [5.2 第一次读 ID](../05-相机驱动实践/sensor-bringup.md#first-id) · [5.3 驱动结构](../05-相机驱动实践/sensor-bringup.md#structure) · [5.4 线性模式与控制](../05-相机驱动实践/sensor-bringup.md#mode-card)
 - [5.5 D-PHY](../05-相机驱动实践/sensor.md#dphy) · [5.6 CSI-2 包与 VC](../05-相机驱动实践/sensor.md#packets) · [5.7 接收端与 CIF](../05-相机驱动实践/sensor.md#receiver)
 - [5.8 媒体图](../05-相机驱动实践/sensor.md#graph) · [5.9 异步绑定](../05-相机驱动实践/sensor.md#async)
 - [从 open 到 VB2 取帧](../05-相机驱动实践/capture.md)
