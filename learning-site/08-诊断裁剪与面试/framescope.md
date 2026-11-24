@@ -1,37 +1,68 @@
-# 19　FrameScope 怎样定位录像卡顿
+# 8.8 FrameScope 的采集、关联与可验证诊断
 
-## 19.1 一个值得实现的具体问题
+<script setup>
+import commandFile from '../examples/framescope.sh?url'
+import parserFile from '../examples/framescope-replay.awk?url'
+import inputFile from '../examples/framescope-replay.tsv?url'
+</script>
 
-用户报“录像每隔几秒顿一下”。系统总 CPU 和可用内存可能都正常。工具应该能回答：**这段时间采集的 sequence 连续吗，已完成缓冲在等谁，写盘变慢是否反过来耗尽了捕获池？** 先给一次相机启动分配 session，把传感器模式、video node、时钟类型、应用 PID、输出分支附到观测上。缺少某一层的观测时，报告明确标“未知”。帧间隔的离线计算可以当第一个分析部件，完整工具仍属设计。
+备录变慢后预览也卡，工具要回答的是哪块缓冲什么时候归还、哪条支路一直持有它、还有哪些证据缺失。先实现一个小的离线回放入口，把相机槽位、支路引用、分配地址与停止窗口关联起来。
 
-## 19.2 去作者仓库读哪段，回来自己补哪块
+## 按采集、关联和报告分工
 
-| 现有开源实现 | 具体读法 | 在本板增加的工作 |
+| 层 | 这版已有的输入/实现 | 接到板端还需要 |
 | --- | --- | --- |
-| BCC libbpf-tools 的 memleak | 对照用户端聚合和 BPF 端如何记录分配地址、大小、栈及释放 | 把分配生命周期和启流/停流对齐，跨多轮图区分预热常驻池与持续增长。[用户侧实现](https://github.com/iovisor/bcc/blob/master/libbpf-tools/memleak.c) · [BPF 侧实现](https://github.com/iovisor/bcc/blob/master/libbpf-tools/memleak.bpf.c) |
-| Perfetto 的 ftrace 数据源 | 看事件如何进入已有的时间线，以及时钟/丢失如何影响解释 | 把 EOF、DQBUF、编码、写盘窗口关联，附来源、误差和不可见区间。[Perfetto 源仓库](https://github.com/google/perfetto) · [ftrace 采集](https://perfetto.dev/docs/getting-started/ftrace) |
-| libbpf-bootstrap | 读 skeleton 加载、attach、事件消费和退出清理 | 独立实验内核支持时才增加 eBPF 后端，沿用相同的 session / 分析输入。[libbpf-bootstrap](https://github.com/libbpf/libbpf-bootstrap) |
-| libcamera 的 pipeline handler | 看单个 request、stream 和完成 buffer 如何由应用框架关联 | 为本板实际可取得的槽位或帧序号建关联，保留一帧经分流后多个消费者的归还时间。[libcamera 的实现指南](https://github.com/libcamera-org/libcamera/blob/master/Documentation/guides/pipeline-handler.rst) |
+| 采集及能力 | 历史 V4L2 出队日志、标准化事件夹具；8.3 可单独做 proc 快照 | 应用埋点、真实 tracefs 事件与能力标记；可选的 eBPF 后端 |
+| 关联 | 回放按单 session、共同单调时钟、队列与槽位归并 | 相机实际 ID 和归还钩子，统一日志与 trace 时钟 |
+| 报告 | 间隔、序号缺口、支路持有、停止时活跃字节、数据不完整提示 | 事件窗口背景、采集影响、稳定重复和运行态证据 |
 
-## 19.3 设计三个可独立验证的模块
+工具的数据字段要带来源、单位、时钟、session 与上下文。历史出队日志只有帧元数据，可推导观测序号及 EOF 间隔，缺少归还、调用者调度或分配。标准化轨迹是可手算的合成对照，用来检验关联规则。没有对应后端时保留缺失状态。
 
-1. **能力探测与采集。** 输出 available、denied、absent、untested 等状态，来源为只读文件、应用埋点、ftrace 或选配 eBPF。统一事件字段至少要有来源、session、原始时间和时钟域、PID/TID、事件类型、序号/槽位或对象标识。高频路径写有界环形缓冲并统计丢失。内核分配可处在 IRQ 上下文，此处的 current PID 不能直接当资源所有者。
-2. **关联和假设。** 同一 session 内，键取“队列+槽位+本次交付序号”，防止 index 周期复用造成串帧。分别计算 EOF→出队、出队→归还、编码提交→完成、写入→返回。只有同一时钟域或经过校准的时间才能相减；不可靠的关联只显示候选。观测到归还延迟增长且所有槽位在应用侧，能提出“下游持有过久”，仍需改一个消费者的速度复验。
-3. **报告与回归。** 捕获异常前后有限窗口，导出事件和一张可重算的表。对同场景比较无工具、仅快照、开启事件三组，报告 CPU、RSS、P95/P99 帧间隔变化、事件丢失和样本量。裁剪前后复用相同定长负载；不把工具新增的开销误记为内核退化。
+参考 BCC 的分配地址和栈聚合，Perfetto 的跨层时序及丢失元数据，libcamera 的 request/stream 完成。这版自己实现的是**同一个启停会话中的槽位和支路生命周期，加上资源活跃量的对应**。后续增加带时间戳的采集后端仍可复用回放格式。 [BCC memleak](https://github.com/iovisor/bcc/tree/master/libbpf-tools) · [Perfetto ftrace](https://perfetto.dev/docs/getting-started/ftrace) · [libcamera Pipeline Handler 指南](https://github.com/libcamera-org/libcamera/blob/master/Documentation/guides/pipeline-handler.rst)
 
-## 19.4 分配跟踪怎么避免一眼假的“泄漏 Top 10”
+## 槽位复用为什么要带交付序号
 
-分配成功时记 `地址 → {大小、时间、调用栈标识、上下文}`，释放时查询并删除。实时维护计数、在用户态按大小区间、生命周期、栈和可归属的进程聚合。处理空地址、地址复用、已有对象先于观测窗口分配、无匹配的 free、map 满和事件缺失。把“在窗口结束仍存活”与“多轮完全停止后持续增长且可复现”分开。块分配与页分配使用不同事件/单位，不能相加而重复计数。源代码调用点使用匹配的 vmlinux 符号化。
+同一块 mmap 内存的 index 在 STREAMON 生命周期里反复复用。每次用户得到不同的 sequence，必须同时记队列、槽位和此次帧号。再次 DQ 的时点一定要和上次 QBUF 区分。支路持有期是进入、退出处理引用的时间，槽位总持有期则从 DQBUF 到同帧 QBUF。
 
-当前固件缺 bpf syscall，不能运行要求该接口的用户态 loader。kprobes 也未开，这影响 kprobe 类挂点。已有 ftrace 和部分 kmem 事件可作基础。实验内核需逐项确认 syscall、目标 hook、权限、内存限制、所需的栈/符号能力；CO-RE 路径另查 BTF。不是每种 BPF 程序都需要 kprobe 或 BTF。若没有追到所有 free，只给出“疑似”并披露覆盖率。
+~~~awk
+frame = frame_key(queue, $6 + 0, $7 + 0)
+branch = frame SUBSEP $8
+~~~
 
-## 19.5 用反例检验工具的诊断
+`hold` 增加支路引用，`release` 记录各自占用。从所有支路收齐引用再 QBUF。若应用过早还槽，脚本拒绝完成样本。这与驱动的所有权约束对应，真实应用还需加锁或明确跨线程移交。对照慢支路实验时先看改变该分支速度后其它支路是否恢复。
 
-| 隔离条件下的已知输入 | 应该看见的现象 | 误报检查 |
+## 内存地址如何配对，怎样防止误报泄漏
+
+alloc 记录地址、大小、分配时 PID/上下文与一个栈标识。free 按地址删记录，释放者可与分配者不同。未匹配释放可能因为对象先于窗口分配，也可能是采集丢失。当前活跃量按地址去重，不重复叠加页层和对象层。窗口内活跃对象按原分配上下文及栈聚合，分配大小报告 ≤64、65–4096、>4096 三桶。栈是输入标签，符号化还需与运行内核的符号匹配。地址重复、表容量不足、时钟倒退和跨域输入会被拒绝，已知掉事件会降低报告质量。
+
+每轮停止时看待归还槽位、活跃量及足够冷却后的状态。首轮预分配一个池，之后各轮停流保持相同活跃量，可能只是长寿命缓存。只有可复现的增长、资源归属、完整 alloc/free 跟踪与受控干预，才支持更具体的泄漏判断。
+
+## 在 WSL 回放三类已知输入
+
+工具入口可<a :href="commandFile" download="framescope.sh">下载</a>，另需同目录下的<a :href="parserFile" download="framescope-replay.awk">解析脚本</a>与间隔工具；<a :href="inputFile" download="framescope-replay.tsv">回放轨迹</a>可单独检查。在仓库根目录执行。
+
+~~~bash
+bash learning-site/examples/framescope.sh replay learning-site/examples/framescope-replay.tsv
+bash learning-site/examples/framescope.sh v4l2-log output/camera-check/capture.log
+~~~
+
+| 输入条件 | 实验结果 | 观察允许说到哪里 |
 | --- | --- | --- |
-| 日志回放人工删一行 | 报序号缺口并标记证据来自日志 | 不能指认 MIPI 出错 |
-| 单支消费者受控延迟，队列有限 | 归还变慢或队列水位升，丢弃策略决定传播范围 | 只延迟备录时核对预览支是否受同一反压 |
-| 重复开关流，启动时预分配后保持稳定 | 首轮高水位后平台化 | 不应判定每一轮都泄漏 |
-| 模拟丢事件或跨不同时钟域 | 关联缺失或降级，统计完整度下降 | 不应生成负延迟或高置信度根因 |
+| main 序号 11 直接到 13 | 一个缺口 | 观测缺一条，可能是丢帧、事件或日志 |
+| 备录保留槽位 0 的第 10 帧 | 备录持引用 89 ms，总持槽 92 ms，峰值同时在途 2 | 明确该合成例中延迟归还的消费者，实际还要干预验证 |
+| 三次停流仍有同一池 | 每次 4096 B、待归还槽 0 | 相邻停流状态稳定，不能称作泄漏 |
+| 原厂短采集 | 31 帧、无序号缺口、P95 33.377 ms | 能说明这一秒出队，依然缺谁在持有及内存数据 |
 
-**本节复盘**　说清用了哪个已存在的采集机制，自己实现的是哪段关联和诊断，拿一份能打破错误归因的数据作证。每个性能收益附测量条件；已复现的离线示例可以演示，eBPF 追踪和四路板端回归待开发。[案例答辩](defense.md)
+反例将一个环节改成其它时钟域时应拒绝；注入 lost 后应保留观察并标记限制；支路引用没释放就 QBUF 时必须报输入无效。这一批做了宿主回放和历史导入，在线 kmem、真实栈与板端帧关联仍待采集接口。
+
+## 以后怎样评价工具而不是被工具影响
+
+为每次实验设相同的 workload、session 标记和清理条件，先无工具测基本数据，再加低频 proc 快照、再加事件。比较采集 CPU、RSS、写入字节、事件丢失和帧间隔尾部，复用同一输入对照。高频档需要有界缓冲、覆盖/丢失标记、停止后资源释放。先保留每个事件和阈值，再在报告里引用完整区间。 [8.1 基线和观察开销](./performance-baseline.md)
+
+## 本节复盘
+
+1. **为什么 index 不能单独作为帧键？** 同一个槽会被反复占用，必须和队列与当前 sequence（及 session）结合。
+2. **free 的 PID 和分配者不同就会漏配吗？** 按地址配对；PID 是当时执行上下文，用于辅助分类。
+3. **怎样从相关性推进到原因？** 只改变涉嫌的消费者速度或队列配置，比较归还时间、源和各支路指标，还应复现与恢复。
+
+下一节将这个判断放进可量化的重复启动、并发和恢复矩阵。 [8.9 稳定性、并发回归与恢复](./camera-regression.md)

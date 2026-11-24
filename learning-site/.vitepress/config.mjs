@@ -109,7 +109,8 @@ const sections = [
     ['调试工具与告警排查', '08-诊断裁剪与面试/diagnostics'],
     ['8.6　eBPF、BTF 与板端配置判定', '08-诊断裁剪与面试/ebpf-prerequisites'],
     ['8.7　Kconfig、内核裁剪与可恢复的适配', '08-诊断裁剪与面试/trimming'],
-    ['FrameScope 设计与验证', '08-诊断裁剪与面试/framescope'],
+    ['8.8　FrameScope 的采集、关联与可验证诊断', '08-诊断裁剪与面试/framescope'],
+    ['8.9　稳定性、并发回归与恢复', '08-诊断裁剪与面试/camera-regression'],
     ['项目答辩与面试追问', '08-诊断裁剪与面试/defense'],
   ]],
 ].map(([text, pages], index) => ({
