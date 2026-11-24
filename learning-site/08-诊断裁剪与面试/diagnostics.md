@@ -1,23 +1,10 @@
-# 17　有症状时怎样选调试工具
+# 内核诊断的工具与入口
 
-## 17.1 从 vblank 警告开始，保留推理过程
+- [8.1 性能基线、采样与测量误差](./performance-baseline.md)
+- [8.2 内核日志、dynamic debug、符号与调用栈](./kernel-debug-log.md)
+- [8.3 proc、sysfs 与 debugfs 的测量口径](./kernel-metrics.md)
 
-本项目已经遇到一个很好的面试案例：默认固件能取到图，日志同时出现 `vblank need >= 1000us ... cur 859 us`。先在 WSL 找决定打印日志的表达式，再问哪些上游值参与计算。
-
-~~~bash
-rg -n -B9 -A3 'vblank need >=' atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/platform/rockchip/cif/capture.c
-rg -n 'vblank need|cap dqbuf:' output/camera-check/{dmesg-after,capture}.log | head -12
-~~~
-
-<Sdk id="vblank" />
-
-源码先求一行时长 tline，乘传感器垂直消隐行数，再除以 1000 转成微秒，计算值低于 1000 才告警。它描述 online ISP 路径所关注的消隐时间预算。第一次短采集有 31 次出队、保存一帧，因此可以排除“警告必然导致当次完全不出图”。仍待证实的是行时长来源、实际工作路径、是否在更长时间及不同负载下出现帧错。不要把增加 vblank 当作无副作用的修复：它可能改变帧周期或曝光上限，还会影响 3A。下一次测量计划先只读记录 mode、帧周期和两项计算输入，再提出单一可回退变量。
-
-## 帧间隔与基线
-
-平均速率、序号缺口、尾部间隔与 A/B/A 的验证见 [8.1 性能基线、采样与测量误差](./performance-baseline.md)。
-
-## 17.3 工具各自回答什么问题
+## 工具各自回答什么问题
 
 | 问题 | 首选证据 | 容易漏掉什么 |
 | --- | --- | --- |

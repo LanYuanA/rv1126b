@@ -72,6 +72,7 @@
 ### 卷8　内核诊断、裁剪、FrameScope 与答辩
 
 - [8.1 性能基线、采样与测量误差](../08-诊断裁剪与面试/performance-baseline.md)
+- [8.2 内核日志、dynamic debug、符号与调用栈](../08-诊断裁剪与面试/kernel-debug-log.md) · [8.3 proc、sysfs 与 debugfs 的测量口径](../08-诊断裁剪与面试/kernel-metrics.md)
 - [调试工具与告警排查](../08-诊断裁剪与面试/diagnostics.md)
 - [内核裁剪、依赖与回归](../08-诊断裁剪与面试/trimming.md)
 - [FrameScope 设计与验证](../08-诊断裁剪与面试/framescope.md)
