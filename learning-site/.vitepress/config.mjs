@@ -3,6 +3,7 @@ import { localSourceReader } from './local-source.mjs'
 
 const sections = [
   ['从哪里开始', [
+    ['完整学习大纲', '导航/学习大纲'],
     ['开发路线与实验状态', '导航/roadmap'],
     ['参考资料与题目出处', '导航/references'],
   ]],

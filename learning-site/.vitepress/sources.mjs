@@ -6,6 +6,17 @@ const i2cCore = kernel + 'drivers/i2c/i2c-core-base.c'
 const i2cController = kernel + 'drivers/i2c/busses/i2c-rk3x.c'
 const cmaSg = kernel + 'drivers/media/common/videobuf2/videobuf2-cma-sg.c'
 export const sources = {
+  'vfs-walk-origin': [kernel + 'fs/namei.c', 2346],
+  'vfs-walk-components': [kernel + 'fs/namei.c', 2243],
+  'vfs-lookup-cache': [kernel + 'fs/namei.c', 1614],
+  'vfs-lookup-filesystem': [kernel + 'fs/namei.c', 1700],
+  'vfs-close-slot': [kernel + 'fs/file.c', 644],
+  'vfs-filemap-read': [kernel + 'mm/filemap.c', 2725],
+  'vfs-filemap-get-pages': [kernel + 'mm/filemap.c', 2644],
+  'scheduler-pick-switch': [kernel + 'kernel/sched/core.c', 6531],
+  'scheduler-wake-enqueue': [kernel + 'kernel/sched/core.c', 3902],
+  'scheduler-fair-weight': [kernel + 'kernel/sched/fair.c', 694],
+  'scheduler-fair-enqueue': [kernel + 'kernel/sched/fair.c', 6093],
   'gpio-register-chip': [kernel + 'drivers/gpio/gpiolib.c', 595],
   'gpio-get-index': [kernel + 'drivers/gpio/gpiolib.c', 4084],
   'gpio-of-find': [kernel + 'drivers/gpio/gpiolib-of.c', 504],
