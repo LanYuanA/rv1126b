@@ -8,6 +8,7 @@
 | [7.1 光学、曝光、噪声与 Bayer 采样](optics-exposure.md) | 比较同亮度的曝光/增益模型和 Bayer 相位 | 同场景实测读回、噪声与拖影 |
 | [7.2 像素布局](pixel-layout.md) · [7.3 ISP 流程](isp-pipeline.md) | 用 4×4 NV12 反例和 ISP 小信号模型区分布局与处理 | 固定元数据、图像、统计与参数，再找变化层 |
 | [7.4 RKAIQ 控制路径](rkaiq-control.md) · [7.5 自动曝光](auto-exposure.md) | 用历史拓扑核对三个数据方向，用离线反馈模型观察过冲与稳定 | 固定场景逐帧记录曝光、增益、统计及图像 |
+| [7.6 自动白平衡](auto-white-balance.md) · [7.7 自动对焦](auto-focus.md) | 比对灰卡通道比例、峰值和迟滞 | 固定光源并检查实际镜头执行器与光学响应 |
 | [HDR、AI ISP、镜头控制](advanced.md) | 对照两套 mode 表和 VC，计算数字变焦 ROI | 实际曝光合成、运动伪影、模型开销及镜头能力 |
 | [四路输出](../06-相机应用与分流/multistream.md) · [动态照片](../06-相机应用与分流/motion-photo.md) | 合成预览、主备文件与 JPEG；核对容器、内容及解码 | 同 sensor 的并发矩阵、快门时间对齐、目标相册识别 |
 

@@ -94,6 +94,8 @@ const sections = [
     ['7.3　ISP 图像处理流程', '07-成像与调校/isp-pipeline'],
     ['7.4　RKAIQ、统计节点、参数节点与 IQ', '07-成像与调校/rkaiq-control'],
     ['7.5　自动曝光 AE', '07-成像与调校/auto-exposure'],
+    ['7.6　自动白平衡 AWB', '07-成像与调校/auto-white-balance'],
+    ['7.7　自动对焦 AF 与镜头执行器', '07-成像与调校/auto-focus'],
     ['HDR、AI ISP 与变焦', '07-成像与调校/advanced'],
   ]],
   ['卷8　内核诊断、裁剪、FrameScope 与答辩', [
