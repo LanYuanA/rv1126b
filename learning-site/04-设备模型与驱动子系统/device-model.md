@@ -2,62 +2,9 @@
 
 新板上焊着 I2C 控制器，插座上接着 IMX415。Linux 刚启动时，哪一行代码能证明摄像头存在？要回答这个问题，先把“板上接了什么”“固件描述了什么”“内核创建了什么”“实际应答了什么”分开。下面一直跟第一路 I2C3。
 
-## 4.1 内核什么时候知道这颗 sensor？ {#objects}
+<a id="objects"></a>
 
-一个 device 描述**一个实例**，比如第一路上地址为 0x1a 的芯片；一个 driver 描述**怎样操作一类实例**。bus_type 组织属于该总线的设备和驱动，提供它们的匹配方式。class 则从功能角度把设备展示给用户，例如 video4linux；一个视频节点的编号无法代替 sensor 的总线地址。
-
-~~~text
-活动树中的 i2c@21120000
-  → platform_device（控制器，挂 platform 总线）
-      → rk3x_i2c_probe 注册 i2c_adapter（提供一条通信通道）
-          → 枚举可用子节点，建立 i2c_client（第一路为 3-001a）
-              → I2C 总线选择 imx415 驱动 → 对这个 client 执行 probe
-                  → 上电、读取芯片 ID、登记 V4L2 子设备
-~~~
-
-<Sdk id="device-add-instance" />
-
-device_add 将实例加入设备模型，还需让具体总线知道它存在。
-
-<Sdk id="device-bus-add" />
-
-同一个控制器下面可创建自己的通信对象。I2C 控制器将其 adapter 的父对象设为控制器本身。
-
-<Sdk id="i2c-adapter-setup" />
-
-打开 device_add 后，先找 bus_add_device 与 bus_probe_device。前者把实例接入总线的设备视图，后者触发匹配探测流程。rk3x 的适配器设置中有 `i2c->adap.dev.parent = &pdev->dev`，这一行解释了为什么 sysfs 的实际设备路径上能看见控制器作为上级。适配器设置完成后，I2C 核心才为子节点创建 client。client 的构建输入是固件提供的总线与地址，此时尚未由传感器返回 ID。[I2C 子节点的枚举](i2c-probe.md)
-
-### 做一张可以复核的设备身份卡
-
-先读 WSL 中同次启动保存的内核日志。若自己的检出没有这个本地文件，可先用下表中的原始摘录对照源码，等有板端日志再独立验证。
-
-~~~bash
-rg 'imx415 [34]-001a:.*(driver version|Detected imx415 id|Unexpected sensor id)' output/camera-check/dmesg-before.log
-~~~
-
-| 身份项 | 第一颗的证据 | 证据支持到哪一步 |
-| --- | --- | --- |
-| 固件节点与地址 | 候选板级 DTS 为 i2c3 下 imx415_0@1a；reg 为 0x1a | 本地源码描述，实际启动使用的节点需看活动树 |
-| 设备实例与驱动执行 | 历史日志前缀 imx415 3-001a，包含 driver version: 00.01.08 | 这次启动中已进入对应实例的驱动代码 |
-| 器件应答 | 同一实例打印 Detected imx415 id 0000e0 | 对照读 ID 函数可确认该分支接受了读值；其后还有注册子设备等可能失败的步骤 |
-| 稳定绑定 | 在运行系统查看 client 的 driver 符号链接 | 用该次采样判断当前绑定关系；单条启动日志不能证明之后从未解绑 |
-
-在已选定目标的 WSL 终端执行下面的只读查询。数字 3 来自这次记录，换一版固件应先从节点和日志重新定位。每条链接单独检查存在性，避免把解析了父目录的字符串当成成功绑定。这里列的是板端复核方法，本批未重新采样。
-
-~~~bash
-adb shell 'd=/sys/bus/i2c/devices/3-001a
-ls -ld "$d" || exit 1
-for entry in of_node subsystem driver; do
-    if test -L "$d/$entry"; then
-        echo "$entry -> $(readlink -f "$d/$entry")"
-    else
-        echo "$entry 缺少链接"
-    fi
-done
-cat "$d/name"'
-~~~
-
-of_node 指向活动固件节点，subsystem 指向所属总线，driver 指向当前驱动。/sys/bus/i2c/devices 下的名字还是指向 /sys/devices 树中实例的入口。若看见 3-001a 却无 driver，先查驱动在该内核内建还是模块、匹配表是否包含活动 compatible、同一启动是否出现 probe 错误或等待供应者的记录。缺其中一条证据时，记录“尚不确定”，不要仅凭目录就开始改寄存器。
+设备、总线和驱动的注册与绑定见[4.1 device、driver、bus 与 sysfs](device-bus.md)。
 
 ## 4.2 控制器的寄存器与芯片的寄存器隔了什么？ {#platform}
 

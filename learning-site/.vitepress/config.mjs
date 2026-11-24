@@ -44,10 +44,11 @@ const sections = [
     ['3.12　块层、存储请求与尾延迟', '03-Linux内核/block-io'],
     ['3.13　DMA 与缓冲所有权', '03-Linux内核/dma-ownership'],
     ['3.14　IOMMU、IOVA 与 scatter-gather', '03-Linux内核/iommu'],
-    ['3.15　DMA-BUF 导出、导入与同步', '03-Linux内核/dma'],
+    ['3.15　DMA-BUF 导出、导入与同步', '03-Linux内核/dmabuf'],
   ]],
   ['卷4　Linux 设备模型与板级资源', [
-    ['4.1–4.3　设备模型、MMIO 与板文件', '04-设备模型与驱动子系统/device-model'],
+    ['4.1　device、driver、bus 与 sysfs', '04-设备模型与驱动子系统/device-bus'],
+    ['4.2–4.3　MMIO 与板文件', '04-设备模型与驱动子系统/device-model'],
     ['4.4–4.5　设备树与驱动绑定', '04-设备模型与驱动子系统/devicetree'],
     ['pinctrl 子系统', '04-设备模型与驱动子系统/pinctrl子系统'],
     ['GPIO 子系统', '04-设备模型与驱动子系统/GPIO子系统'],

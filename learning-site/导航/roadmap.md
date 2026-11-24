@@ -29,13 +29,13 @@
 - [3.7 虚拟内存、页表与缺页](../03-Linux内核/virtual-memory.md) · [3.8 物理页、伙伴系统与 CMA](../03-Linux内核/page-allocation.md) · [3.9 SLUB、kmalloc 与内存分配上下文](../03-Linux内核/slub.md)
 - [3.10 文件系统、挂载与打开文件的寿命](../03-Linux内核/文件管理.md) · [3.11 页缓存、脏页与写回](../03-Linux内核/writeback.md) · [3.12 块层、存储请求与尾延迟](../03-Linux内核/block-io.md)
 
-- [3.13 DMA 与缓冲所有权](../03-Linux内核/dma-ownership.md) · [3.14 IOMMU、IOVA 与 scatter-gather](../03-Linux内核/iommu.md) · [3.15 DMA-BUF 与多消费者](../03-Linux内核/dma.md#dmabuf)
+- [3.13 DMA 与缓冲所有权](../03-Linux内核/dma-ownership.md) · [3.14 IOMMU、IOVA 与 scatter-gather](../03-Linux内核/iommu.md) · [3.15 DMA-BUF 导出、导入与同步](../03-Linux内核/dmabuf.md)
 
 ### 卷4　Linux 设备模型与板级资源
 
 - 框架源码：[pinctrl](../04-设备模型与驱动子系统/pinctrl子系统.md) · [GPIO](../04-设备模型与驱动子系统/GPIO子系统.md)
 
-- [4.1 device、driver 与 bus](../04-设备模型与驱动子系统/device-model.md#objects) · [4.2 platform 与 MMIO](../04-设备模型与驱动子系统/device-model.md#platform) · [4.3 板文件](../04-设备模型与驱动子系统/device-model.md#board-data)
+- [4.1 device、driver、bus 与 sysfs](../04-设备模型与驱动子系统/device-bus.md) · [4.2 platform 与 MMIO](../04-设备模型与驱动子系统/device-model.md#platform) · [4.3 板文件](../04-设备模型与驱动子系统/device-model.md#board-data)
 - [4.4 DTS 到 DTB](../04-设备模型与驱动子系统/devicetree.md#dtb) · [4.5 匹配、探测与回退](../04-设备模型与驱动子系统/devicetree.md#probe)
 - [4.6 pinctrl](../04-设备模型与驱动子系统/pins.md#pinmux) · [4.7 GPIO](../04-设备模型与驱动子系统/pins.md#gpio) · [4.8 时钟](../04-设备模型与驱动子系统/pins.md#clock) · [4.9 regulator](../04-设备模型与驱动子系统/pins.md#rails) · [4.10 复位](../04-设备模型与驱动子系统/pins.md#reset) · [4.11 runtime PM](../04-设备模型与驱动子系统/pins.md#pm)
 - [4.12 I2C 与第一笔组合读](../04-设备模型与驱动子系统/i2c.md)
