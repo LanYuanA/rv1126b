@@ -6,6 +6,10 @@ const i2cCore = kernel + 'drivers/i2c/i2c-core-base.c'
 const i2cController = kernel + 'drivers/i2c/busses/i2c-rk3x.c'
 const cmaSg = kernel + 'drivers/media/common/videobuf2/videobuf2-cma-sg.c'
 export const sources = {
+  'sched-tick-dispatch': [kernel + 'kernel/sched/core.c', 5524],
+  'task-kernel-clone': [kernel + 'kernel/fork.c', 2716],
+  'task-exec-mm': [kernel + 'fs/exec.c', 983],
+  'task-wait-zombie': [kernel + 'kernel/exit.c', 1096],
   'cdev-delete-existing': [kernel + 'fs/char_dev.c', 590],
   'char-special-inode': [kernel + 'fs/inode.c', 2350],
   'char-default-ops': [kernel + 'fs/char_dev.c', 452],
