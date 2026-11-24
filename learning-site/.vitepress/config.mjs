@@ -73,7 +73,8 @@ const sections = [
     ['5.7　Rockchip DPHY、CSI 接收器与 CIF', '05-相机驱动实践/rockchip-receiver'],
     ['5.8　Media Controller 的 entity、pad 与 link', '05-相机驱动实践/media-graph'],
     ['5.9　V4L2 subdev 与异步绑定', '05-相机驱动实践/subdev-async'],
-    ['从 open 到 VB2 取帧', '05-相机驱动实践/capture'],
+    ['5.10　RKISP 与视频设备节点', '05-相机驱动实践/rkisp-video-node'],
+    ['5.11　VB2 缓冲队列、DMA 与帧完成', '05-相机驱动实践/vb2-queue'],
     ['编写 V4L2 单帧采集程序', '05-相机驱动实践/capture-client'],
   ]],
   ['卷6　相机应用、编码与多路分流', [

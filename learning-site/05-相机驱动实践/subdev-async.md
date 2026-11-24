@@ -97,4 +97,4 @@ rg -n 'video, s_stream|v4l2_set_subdevdata|i2c_set_clientdata' \
 3. 如果缺少 remote-endpoint，你会怎样区分解析没有建立依赖和已登记但一直未匹配？
 4. probe、complete、STREAMON 和 DQBUF 分别能支持什么结论？
 
-本轮复跑离线注册时序并核对源码，板端未改变拓扑。下一节沿 ISP 的视频节点查应用打开的是哪个对象。[5.10 RKISP 与视频设备节点](capture.md)
+本轮复跑离线注册时序并核对源码，板端未改变拓扑。下一节沿 ISP 的视频节点查应用打开的是哪个对象。[5.10 RKISP 与视频设备节点](rkisp-video-node.md)
