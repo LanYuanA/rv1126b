@@ -26,7 +26,7 @@
 
 - [3.1 进程、线程与资源共享](../03-Linux内核/process.md#tasks) · [3.2 调度器与唤醒延迟](../03-Linux内核/调度器实现.md)
 - [3.3 ARM64 中断与通用 IRQ 子系统](../03-Linux内核/irq.md) · [3.4 延后处理、等待队列与 completion](../03-Linux内核/deferred-work.md) · [3.5 锁与对象寿命](../03-Linux内核/locking.md) · [3.6 时间戳与帧间隔](../03-Linux内核/kernel-time.md)
-- [3.7 虚拟内存、缺页与 COW](../03-Linux内核/memory.md#faults) · [3.8 伙伴系统与 CMA](../03-Linux内核/memory.md#buddy) · [3.9 SLUB 与分配上下文](../03-Linux内核/memory.md#slub)
+- [3.7 虚拟内存、页表与缺页](../03-Linux内核/virtual-memory.md) · [3.8 物理页、伙伴系统与 CMA](../03-Linux内核/page-allocation.md) · [3.9 SLUB 与分配上下文](../03-Linux内核/memory.md#slub)
 - [3.10 文件系统与打开引用](../03-Linux内核/storage.md#unlink) · [3.11 页缓存与写回](../03-Linux内核/storage.md#writeback) · [3.12 块层与尾延迟](../03-Linux内核/storage.md#block)
 
 - [3.13 DMA 与所有权](../03-Linux内核/dma.md#ownership) · [3.14 IOVA 与 SG](../03-Linux内核/dma.md#iova) · [3.15 DMA-BUF 与多消费者](../03-Linux内核/dma.md#dmabuf)
