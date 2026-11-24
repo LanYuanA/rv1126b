@@ -1,12 +1,18 @@
-# 一处板级修改怎样走到 probe
+# 4.4 DTS、DTSI、binding 与 DTB
 
 <script setup>
 import exampleFile from '../examples/disable-imx415-overlay.dts?url'
+import scriptFile from '../examples/check-imx415-overlay.sh?url'
 </script>
 
-## 4.4 DTS、DTSI 与最后启动的那份 DTB {#dtb}
+## 改动进入哪一份 DTB？ {#dtb}
 
 在 WSL 的工作区根目录执行。先验证 include 关系，再观察基线的编译产物。DTS 是板级源码，DTSI 复用公共描述，DTB 是编译后的扁平设备树。启动时由引导器选择 DTB，内核展开后才有活动设备树。
+
+~~~text
+SoC DTSI → 板级 DTSI 覆盖 → 顶层 DTS → Kbuild 预处理与 dtc
+  → 候选 DTB → 打包及引导器选用 → 内核展开 → 总线枚举
+~~~
 
 ~~~bash
 sdk="$PWD/atk_dlrv1126b_linux6.1_sdk"
@@ -28,36 +34,35 @@ rg -n -A5 'data-lanes:|link-frequencies:' "$tree/Documentation/devicetree/bindin
 rg -n '#include' "$tree/arch/arm64/boot/dts/rockchip/rv1126b-alientek-mipi720x1280.dts"
 ~~~
 
-binding 给属性的类型、含义和顺序提供约定。例如 data-lanes 的数组位置表示逻辑 lane，值表示物理 lane；link-frequencies 表达允许的链路频率，单位 Hz。schema 能约束能用哪些字段和类型；判断本版驱动究竟消费了哪个字段还需看 parser 和驱动。编译 DTB 的完整 Kbuild 命令、ARCH、CROSS_COMPILE 和 O= 沿用[本地构建基线](../01-开发环境/build.md)。
+binding 给属性的类型、含义和顺序提供约定。例如 data-lanes 的数组位置表示逻辑 lane，值表示物理 lane；link-frequencies 表达允许的链路频率，单位 Hz。schema 能约束能用哪些字段和类型；判断本版驱动究竟消费了哪个字段还需看 parser 和驱动。编译 DTB 的完整 Kbuild 命令沿用[1.7 本地构建基线](../01-开发环境/build.md#用已有工具链生成独立输出)。只复编 DTB 时，可把同一环境中的 make 目标限制为 `rockchip/rv1126b-alientek-mipi720x1280.dtb`。dtc 的编译与可用时的 schema 检查分别回答语法与属性契约。厂商扩展应查本地 binding 及其实际消费者。
 
 ### 把原理图翻译成一段节点
 
-先从原理图抄出插座到 SoC 的 SCL/SDA、XCLK、RESET、POWER、供电和 CSI 差分对。有模组手册才能填写电平、上电时序和可用输入时钟。下面是本板第一颗的关键片段，用它学习写法。实际工程还需配套 DPHY/CIF/ISP 节点，后文解释每一项。
+先从原理图抄出插座到 SoC 的 SCL/SDA、XCLK、RESET、POWER、供电和 CSI 差分对。有模组手册才能填写电平、上电时序和可用输入时钟。将原理图上的连接按总线身份、资源引用和媒体端口分开填。下面三处取自 `arch/arm64/boot/dts/rockchip/rv1126b-alientek.dtsi`。
+
+第 493 行起先给 Adapter 枚举用的名字、驱动匹配字符串和七位从地址。
 
 ~~~text
-&i2c3 {
-    status = "okay";
-    pinctrl-0 = <&i2c3m1_pins>;
-    imx415_0: imx415_0@1a {
-        compatible = "sony,imx415";
-        reg = <0x1a>;
-        clocks = <&cru CLK_MIPI0_OUT2IO>;
-        clock-names = "xvclk";
-        reset-gpios = <&gpio4 RK_PA0 GPIO_ACTIVE_LOW>;
-        power-gpios = <&gpio4 RK_PA2 GPIO_ACTIVE_HIGH>;
-        pinctrl-names = "default";
-        pinctrl-0 = <&cam_clk0_pins>;
-        rockchip,camera-module-index = <0>;
-        rockchip,camera-module-facing = "back";
-        rockchip,camera-module-name = "default";
-        rockchip,camera-module-lens-name = "default";
-        port {
-            imx415_out0: endpoint {
-                remote-endpoint = <&csi_dphy_input0>;
-                data-lanes = <1 2 3 4>;
-            };
-        };
-    };
+imx415_0: imx415_0@1a {
+	compatible = "sony,imx415";
+	reg = <0x1a>;
+~~~
+
+第 496 行起引用提供者。时钟名字给消费者查找，GPIO 的标志随线号交给各自的控制器驱动处理。
+
+~~~text
+clocks = <&cru CLK_MIPI0_OUT2IO>;
+clock-names = "xvclk";
+reset-gpios = <&gpio4 RK_PA0 GPIO_ACTIVE_LOW>;
+power-gpios = <&gpio4 RK_PA2 GPIO_ACTIVE_HIGH>;
+~~~
+
+第 507 行起给媒体图上另一端提供引用。本端被远端引用时也要有自己的 label。
+
+~~~text
+imx415_out0: endpoint {
+	remote-endpoint = <&csi_dphy_input0>;
+	data-lanes = <1 2 3 4>;
 };
 ~~~
 
@@ -85,88 +90,51 @@ CSI.mipi0_csi2_output           ↔ CIF.cif_mipi_in0
 CIF 输出接口.mipi_lvds_sditf     ↔ ISP 虚拟输入.isp_vir0
 ~~~
 
-endpoint 下的 `reg=<1>` 由其父节点的地址规则解释，是端点编号。I2C 子节点的 `reg=<0x1a>` 则是从地址。两处都叫 reg，要先问“父总线是谁”。相机连线有误时，sensor 仍可能成功 probe，接收端的异步 notifier 却无法完成配对；先比较固件图和运行 media graph，再决定需改哪一端。
+这里 DPHY 的 `port@1` 中 `reg=<1>` 由父节点的地址规则解释，是 graph 端口编号。若再给 endpoint 编号，也要读该端口下的地址规则。I2C 子节点的 `reg=<0x1a>` 则是从地址。两处都叫 reg，要先问“父总线是谁”。相机连线有误时，sensor 仍可能成功 probe，接收端的异步 notifier 却无法完成配对；先比较固件图和运行 media graph，再决定需改哪一端。
 
-### 用离线 overlay 隔离一个变量
+## 用离线 overlay 隔离一个变量
 
-先改**临时 DTB 副本**，观察 status 怎样进入产物。以下是纯文件实验，依赖本目录已有的候选 DTB。不动源码、不部署。第一个 `rg` 若找不到目标先停，核对反编译树路径。
-
-<a :href="exampleFile" download="disable-imx415-overlay.dts">完整离线设备树 overlay</a>，仓库路径为 `learning-site/examples/disable-imx415-overlay.dts`。
+从仓库根目录执行。脚本读取现有候选 DTB，用同一个 dtc 反编译输入和结果。它构造“只在目标节点加入 status”的预期文本，再与实际输出做完整 diff。所有生成文件及告警日志保留在本次独立的 output 子目录。<a :href="scriptFile" download="check-imx415-overlay.sh">下载复验脚本</a>和<a :href="exampleFile" download="disable-imx415-overlay.dts">下载 overlay 源文件</a>。
 
 ~~~bash
-(
-set -eu
-base="$PWD/atk_dlrv1126b_linux6.1_sdk/output/kernel-baseline/normal"
-tools="$base/scripts/dtc"
-src="$base/arch/arm64/boot/dts/rockchip/rv1126b-alientek-mipi720x1280.dtb"
-lab=$(mktemp -d)
-trap 'rm -rf -- "$lab"' EXIT
-"$tools/dtc" -q -I dtb -O dts "$src" > "$lab/before.dts"
-rg -n 'i2c@21120000|imx415_0@1a' "$lab/before.dts"
-"$tools/dtc" -@ -I dts -O dtb -o "$lab/lesson.dtbo" learning-site/examples/disable-imx415-overlay.dts
-"$tools/fdtoverlay" -i "$src" -o "$lab/after.dtb" "$lab/lesson.dtbo"
-"$tools/dtc" -q -I dtb -O dts "$lab/after.dtb" > "$lab/after.dts"
-diff -u "$lab/before.dts" "$lab/after.dts" || test $? -eq 1
-
-)
+bash learning-site/examples/check-imx415-overlay.sh
 ~~~
 
-本机用候选 DTB 实跑，反编译前后的差异仅在 `/i2c@21120000/imx415_0@1a` 增加 `status = "disabled"`。这验证了路径与离线 overlay 生效，活动设备树继续由当次引导使用的 DTB 决定。
+本轮只在 `/i2c@21120000/imx415_0@1a` 新增 `status = "disabled"`。脚本失败时先看产物目录和 fdtoverlay 的报错。目标找不到就从反编译的路径确认父总线与节点名。若目标已带显式 status，则这一实验的“新增一行”前提不成立，应换对照基线。这个步骤只验证离线产物里的字段和范围。
 
-真正适配时，先选与板修订一致的顶层 DTS → 在板级文件下启用实际总线和管脚组 → 添加 sensor 及资源 → 从 sensor、DPHY、CSI、CIF 到 ISP 接通所有 endpoints → 打开配套驱动 Kconfig → 编译并反编译候选 → 核对备份和恢复入口后才讨论部署。每一阶段保留能回退的一份，验证次序是活动树、client、读 ID、媒体图、首帧。dtc 主要检查描述能被编码；它测不到供电电压、排线方向或实际启动选择。
+`drivers/of/base.c:620`
 
-## 4.5 match 选中以后，probe 还可能在哪里失败？ {#probe}
+~~~c
+status = __of_get_property(device, "status", &statlen);
+if (status == NULL)
+	return true;
 
-把设备和驱动看成两份独立登记。若设备先出现，稍后驱动注册时，总线遍历已有设备查找匹配者。若驱动先出现，device_add 后的探测流程遍历候选驱动。两种先后最终都要由总线 match 选择，再由驱动核心协调 probe。查看 I2C 的匹配函数，找到 OF、ACPI、传统 ID 表各自的判断；在本板上重点对照活动 compatible 与 imx415_i2c_driver.driver.of_match_table。
-
-<Sdk id="device-attach-match" />
-
-匹配成功后，驱动核心才准备实际 probe。
-
-<Sdk id="device-really-probe" />
-
-通用探测路径在准备资源后交给总线或驱动回调。I2C 的匹配依据见下段。
-
-<Sdk id="i2c-match" />
-
-总线比对固件描述和 ID 后，最终使用实际驱动登记的探测函数。
-
-<Sdk id="imx415-driver" />
-
-~~~text
-client 已建立 + driver 已登记 → match → 准备资源 → 上电 → 普通模式读 ID
- → 注册 V4L2 subdev → 启用 runtime PM → 返回成功，绑定稳定
-                                    ↓ 运行中另一路径
-应用 open 视频节点 → VFS / V4L2 / 采集端 → 配置、排队、STREAMON
+if (statlen > 0) {
+	if (!strcmp(status, "okay") || !strcmp(status, "ok"))
+		return true;
+}
 ~~~
 
-**亲自跟一个错误码。** 在 WSL 执行，先遮住 return 行，预测资源提供者尚未就绪时上层会得到什么。沿本版代码对照结果，再判断是否能等到 deferred probe 重试。
+内核以这个判断筛选可用节点。没有 status 等同可用，disabled 不会进入正常的可用子节点枚举。更上层总线也必须能注册，且节点是否已对应运行设备还要到 sysfs 另查。
 
-~~~bash
-sensor=atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/i2c/imx415.c
-rg -n -A5 'xvclk = devm_clk_get|ret = imx415_configure_regulators|ret = imx415_check_sensor_id|ret = v4l2_async_register_subdev_sensor' "$sensor"
-rg -n -A11 'if \(imx415->is_thunderboot\)' "$sensor" | rg 'skip sensor id|imx415_read_reg|id != CHIP_ID'
-~~~
+## 怎样核对启动现场采用了哪份描述？
 
-<Sdk id="sensor-probe-resources" />
-
-拿到并准备资源后才有条件执行普通读 ID。
-
-<Sdk id="imx415-check-id" />
-
-读到 ID 只验证控制链。向媒体框架发布子设备还有独立的成功和错误分支。
-
-<Sdk id="sensor-probe-cleanup" />
-
-这个时钟分支遇到错误指针统一返回 −EINVAL。如果底层原本返回 −EPROBE_DEFER，驱动核心在这里收不到该返回值，不能据此推断此分支会自动延迟重试。相比之下，configure_regulators 的失败分支原样 return ret；只有实际传播到核心的延迟错误，或核心的供应者依赖检查等相应路径，才能解释延迟状态。reset GPIO 申请失败则先警告。读懂“返回、警告后继续、进入错误标签”三种控制流，比只摘错误字符串更能缩小范围。
-
-| 观察到的现象 | 该查哪一步 | 仍缺哪项证据 |
+| 证据层 | 查询什么 | 能支持的结论 |
 | --- | --- | --- |
-| client 存在，未见 probe 内的版本日志 | 查候选驱动配置、注册状态、匹配表和日志窗口 | 无日志可能因日志范围不全；尚不能断言不匹配 |
-| 核心报告等待供应者或延迟探测 | 查依赖者与供应者实际状态，有权限时对照 debugfs 的 devices_deferred | 需要区分尚未进入回调与回调显式返回延迟 |
-| 出现 Unexpected sensor id | 已进入读 ID 分支，保留 client 名称、打印的 id 与 ret | ret 若表明传输失败，打印的零可能只是初值。仅有此行不足以判断实际芯片型号 |
-| 成功读 ID，后续异步注册失败 | 找 err_clean_entity、err_power_off、err_free_handler 的逆序收尾 | 确认日志来自同一实例与同次启动。已读到 ID 并不保证媒体链已就绪 |
+| 预处理与编译 | 顶层 DTS、include、编译命令和生成 DTB 路径 | 知道哪些文件参与形成输出 |
+| 启动物料与引导 | 打包输入、镜像版本与引导选择 | 知道候选产物交到哪一份启动配置 |
+| 活动树 | /sys/firmware/devicetree/base 下目标节点的 status、compatible、reg 和端点 | 知道本次内核看到的属性 |
+| 运行对象与硬件 | client 的 of_node、driver、ID 日志及媒体图 | 知道内核创建与探测到哪一层 |
 
-同一驱动还有 thunderboot 跳过 ID 检查的分支；只有明确执行读事务的证据才能写“实读芯片 ID”。remove 通常针对已成功绑定的实例，撤销 subdev、控制项及运行 PM 等；probe 中途失败则从相应标签回退。两条退出路径的起始状态不同。应用反复 open 针对的是已经发布的文件操作表，通常不会因此重新匹配总线设备。
+真实适配从板修订、供电和引脚表出发，再选择 DTS、实际安装的同地址 sensor 和配套驱动。完成后按活动树、client、读 ID、媒体图、首帧依次取证。编译器能编码属性，也能发现部分描述问题。供电电压和排线方向要另查图纸、模组手册或测量。
 
-**复盘。** 先口述从板文件或 DTB 到 client 的过程，再从 client 说到 ID 成功、子设备注册和首帧。每一步都给出可以检查的一个文件、符号或日志。下一节拿本板的 SCL、SDA、XCLK 分别核对管脚复用与资源提供者。[引脚与供电](pins.md)
+## 本节复盘
+
+1. 几处 reg 含义为什么不同？逐个说明谁规定参数结构、谁消费数值。
+2. DTS 写了 label，反编译只看到数字，怎样找到对应节点？
+3. 候选 DTB 里禁用了 sensor，板端却还有 client。沿打包、启动选择和活动树列出检查步骤。
+4. 编译通过后，哪些错误仍只能靠现场证据区分？
+
+<a id="probe"></a>
+
+下一节追活动节点怎样进入匹配，以及探测从哪里退出。[4.5 OF 匹配、probe、remove 与延迟探测](of-probe.md)
