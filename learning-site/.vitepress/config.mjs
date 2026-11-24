@@ -111,7 +111,7 @@ const sections = [
     ['8.7　Kconfig、内核裁剪与可恢复的适配', '08-诊断裁剪与面试/trimming'],
     ['8.8　FrameScope 的采集、关联与可验证诊断', '08-诊断裁剪与面试/framescope'],
     ['8.9　稳定性、并发回归与恢复', '08-诊断裁剪与面试/camera-regression'],
-    ['项目答辩与面试追问', '08-诊断裁剪与面试/defense'],
+    ['8.10　项目报告、简历陈述与面试答辩', '08-诊断裁剪与面试/defense'],
   ]],
 ].map(([text, pages], index) => ({
   text,
