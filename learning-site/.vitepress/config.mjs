@@ -21,7 +21,9 @@ const sections = [
     ['2.2　ARM64 同步异常与系统调用', '02-应用与字符驱动/arm64-syscall'],
     ['2.3　VFS 中的路径、设备号与一次打开', '02-应用与字符驱动/first-lesson#vfs'],
     ['2.4　模块、内建驱动与 Kbuild', '02-应用与字符驱动/kbuild'],
-    ['2.5–2.10　字符驱动的注册与寿命', '02-应用与字符驱动/char-driver'],
+    ['2.5　字符设备号与 file_operations', '02-应用与字符驱动/char-fops'],
+    ['2.6　传统 register_chrdev 注册法', '02-应用与字符驱动/register-chrdev'],
+    ['2.7–2.10　字符驱动的注册与寿命', '02-应用与字符驱动/char-driver'],
   ]],
   ['卷3　Linux 内核核心子系统', [
     ['调度器实现', '03-Linux内核/调度器实现'],

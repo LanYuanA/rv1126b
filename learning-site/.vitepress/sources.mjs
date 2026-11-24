@@ -6,6 +6,11 @@ const i2cCore = kernel + 'drivers/i2c/i2c-core-base.c'
 const i2cController = kernel + 'drivers/i2c/busses/i2c-rk3x.c'
 const cmaSg = kernel + 'drivers/media/common/videobuf2/videobuf2-cma-sg.c'
 export const sources = {
+  'char-special-inode': [kernel + 'fs/inode.c', 2350],
+  'char-default-ops': [kernel + 'fs/char_dev.c', 452],
+  'register-chr-internal': [kernel + 'fs/char_dev.c', 268],
+  'unregister-chr-internal': [kernel + 'fs/char_dev.c', 335],
+  'mem-null-zero-ops': [kernel + 'drivers/char/mem.c', 664],
   'vfs-dup-slot': [kernel + 'fs/file.c', 1263],
   'kbuild-module-entry': [kernel + 'include/linux/module.h', 87],
   'kbuild-module-init-run': [kernel + 'kernel/module/main.c', 2454],

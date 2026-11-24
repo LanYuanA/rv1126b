@@ -6,48 +6,13 @@
 
 先验证构建产物和加载边界。[2.4 模块、内建驱动与 Kbuild](kbuild.md)
 
-## 2.5 VFS 如何把设备号换成操作表 {#fops}
+<a id="fops"></a>
 
-把设备号写成 major:minor。例如 WSL 的 /dev/null 是 1:3。查一下不同进程怎样描述同一节点，再看 /sys 的设备视图。下面只做查询。
+设备号与回调切换见[2.5 字符设备号与 file_operations](char-fops.md)。
 
-~~~bash
-stat -Lc '名字=%n major:minor(十六进制)=%t:%T' /dev/null /dev/zero
-cat /sys/class/mem/null/dev /sys/class/mem/zero/dev
-~~~
+<a id="legacy"></a>
 
-本机这两个 minor 分别为 3 和 5，共用 major 1。进程 open 后得到的整数可能也是 3，两个 3 的范围完全不同：minor 用于辨别设备，fd 只索引当前进程的打开文件表。在 SDK 的 chrdev_open 中，inode 已缓存 i_cdev 时可直接使用，否则用 i_rdev 查 cdev_map；成功才进入下列操作。
-
-~~~c
-fops = fops_get(p->ops);
-~~~
-
-<Sdk id="char-open" />
-
-沿下一行的错误检查读到 replace_fops，再找 filp->f_op->open。注册时提供的表在这里连接到本次打开的 file。以后 read(fd, buf, 8) 找到这份 file，将用户地址和请求长度交给对应读取路径。读回调返回实际交付长度。对于需要把内核数据写进用户缓冲的实现，__user 标注指针所属地址空间；普通进程上下文可用 copy_to_user 处理用户地址与缺页，必须按接口处理未复制的字节。/dev/null 的 read 直接返回零，不需要触碰用户缓冲。
-
-**画图核对。** 开两次 /dev/null，画两个 fd 和两份 file，共用一张只读表。再把一个打开复制一次，新增的箭头该指向哪个 file？答案可用[偏移实验](first-lesson.md#vfs)核对。
-
-## 2.6 传统 register_chrdev 到底代办了什么？ {#legacy}
-
-同为主设备号 1，为什么读 null 立即结束，而读 zero 能读到指定数量的零？先用相同的长度试一次，再追驱动内部的第二次分派。
-
-<Sdk id="mem-chr-init" />
-<Sdk id="mem-minor" />
-<Sdk id="register-chr-wrapper" />
-
-本版 register_chrdev 包装 __register_chrdev(major, 0, 256, name, fops)，占用一段连续 minor 并登记内部 cdev。major 传 0 请求动态分配，成功返回主设备号；传固定 major，成功返回 0。比较 mem.c 的三步：
-
-1. chr_dev_init 用固定 MEM_MAJOR 登记 memory_fops。此时已经建立设备号与回调的关系。
-2. class_create 建立 mem 类，循环调用 device_create 发布命名实例和 dev_t。在挂有 devtmpfs 的系统，设备模型可据此生成节点。节点是否在进程的 /dev 下可见还取决于挂载与权限。
-3. 打开时 memory_open 从 inode 提取 minor，检查 devlist 项是否存在，再将对应 fops 装入 file。下标 3 的 null 返回空；下标 5 的 zero 在本次读返回三个零字节。越界或该项没有 fops 可在这一层返回 ENXIO。
-
-| 新写一个可卸载驱动时的失败位置 | 已拥有资源 | 应对 |
-| --- | --- | --- |
-| register_chrdev 返回负数 | 没有成功登记 | 直接返回错误，保留冲突的主设备号和日志 |
-| 已登记，class_create 失败 | 设备号和 cdev | unregister_chrdev，动态 major 要使用实际分配值 |
-| 第 N 次 device_create 失败 | 前 N−1 个实例、class、登记 | 依次撤下已发布实例，销毁 class，注销登记，并按引用释放对象 |
-
-表中给出新驱动的回退设计。SDK 的内建 mem 初始化对个别错误仅打印或继续，阅读时要把每行实际分支与自己需要的寿命管理分开。手工创建一个相同设备号的节点只能提供名字；没有有效注册仍可能在 open 时得到 ENXIO。
+传统注册与编号区间见[2.6 传统 register_chrdev 注册法](register-chrdev.md)。
 
 ## 2.7 显式 cdev 给两个实例分别编号 {#explicit}
 

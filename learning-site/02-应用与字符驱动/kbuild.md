@@ -102,4 +102,4 @@ readelf -Ws "$lab/rvnote.ko" | rg 'UND.*misc_(register|deregister)'
 
 <Sdk id="kbuild-module-check" />
 
-**面试验收。** 如果对方说“lsmod 没有 imx415，说明没编进去”，先指出 lsmod 显示的对象集合，再给出内建索引和内核符号的对照。然后区分 `rvnote.ko` 成功生成、目标加载成功、设备节点可用和实际 read 回调运行这四件事。接下来从设备号和操作表解释节点怎么进入驱动。[2.5 字符设备号与 file_operations](char-driver.md#fops)
+**面试验收。** 如果对方说“lsmod 没有 imx415，说明没编进去”，先指出 lsmod 显示的对象集合，再给出内建索引和内核符号的对照。然后区分 `rvnote.ko` 成功生成、目标加载成功、设备节点可用和实际 read 回调运行这四件事。接下来从设备号和操作表解释节点怎么进入驱动。[2.5 字符设备号与 file_operations](char-fops.md)
