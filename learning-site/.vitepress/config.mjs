@@ -40,7 +40,8 @@ const sections = [
     ['3.8　物理页、伙伴系统与 CMA', '03-Linux内核/page-allocation'],
     ['3.9　SLUB、kmalloc 与内存分配上下文', '03-Linux内核/slub'],
     ['3.10　文件系统、挂载与打开文件的寿命', '03-Linux内核/文件管理'],
-    ['3.11–3.12　写回与块层', '03-Linux内核/storage'],
+    ['3.11　页缓存、脏页与写回', '03-Linux内核/writeback'],
+    ['3.12　块层、存储请求与尾延迟', '03-Linux内核/block-io'],
     ['3.13–3.15　DMA、IOMMU 与共享缓冲', '03-Linux内核/dma'],
   ]],
   ['卷4　Linux 设备模型与板级资源', [
