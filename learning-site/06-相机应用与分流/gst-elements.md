@@ -72,4 +72,4 @@ bash learning-site/examples/gst-caps-demo.sh
 2. **RGB 与 NV12 都属于 raw video，为什么直接连接仍失败？** 这一条边的像素布局字段没有交集。插入具备两侧能力的转换器后，入口和出口可以各自协商。
 3. **三帧跑完又收到 EOS，能推断出真实摄像头以 30 fps 输出吗？** 本次数据来自合成源，空 sink 关闭了时钟同步。30/1 写的是媒体格式，实时时间测量还需要源、时间戳与时钟。
 
-下一节拆开 pipeline 的状态转换，解释 preroll、PTS、running time 和 EOS 属于哪些对象，以及怎样在应用中安全收尾。
+下一节拆开 pipeline 的状态转换，解释 preroll、PTS、running time 和 EOS 属于哪些对象，以及怎样在应用中安全收尾。 [6.2 pipeline 状态、时钟、PTS 与 bus](./gst-timing.md)

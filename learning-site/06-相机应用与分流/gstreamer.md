@@ -1,12 +1,14 @@
-# 13　从一个 V4L2 fd 到 GStreamer 应用
+# GStreamer 学习入口与 WSL 环境
 
-第一条单路管线及 RGB/NV12 反例已归入 [6.1 GStreamer 元素、pad 与 caps](./gst-elements.md)。
+- [6.1 GStreamer 元素、pad 与 caps](./gst-elements.md)
+- [6.2 pipeline 状态、时钟、PTS 与 bus](./gst-timing.md)
+- [6.3 v4l2src、appsink 与内存协商](./gst-appsink.md)
 
 <a id="local-runtime"></a>
 
 ## WSL 宿主运行环境
 
- 本次验证在 WSL 中将已缓存的 Ubuntu deb 包解压到实验目录。若当前终端没有 gst-launch，在工作区根目录执行下面整段（同一终端继续本章和第 16 章），无需安装系统包。依赖系统已有 GStreamer core、GLib 和 coreelements。换主机可用发行版提供的 `gstreamer1.0-tools`、`gstreamer1.0-plugins-base`、`gstreamer1.0-plugins-good` 提供对应命令与绑定。
+本工作区在 WSL 中将已缓存的 Ubuntu deb 包解压到实验目录。若当前终端没有 gst-launch，在工作区根目录执行下面整段，保留该终端供后续实验使用，无需安装系统包。依赖系统已有 GStreamer core、GLib 和 coreelements。换主机可用发行版提供的 `gstreamer1.0-tools`、`gstreamer1.0-plugins-base`、`gstreamer1.0-plugins-good` 提供对应命令与绑定。
 
 ~~~bash
 gstroot="$PWD/output/textbook-check/gst"
@@ -27,26 +29,31 @@ gst-inspect-1.0 videotestsrc >/dev/null
 
 若这里显示命令或插件缺失，在进入实验前先核对上面相应软件包。首次运行可能报告其他无关插件缺少动态库，可以用 `gst-inspect-1.0 元素名` 单独确认实际使用的每个元素。
 
-## 13.2 用应用代码把样本取出来
+<a id="local-build-env"></a>
 
-GStreamer C 应用从 appsink 调用 `gst_app_sink_pull_sample` 获得样本，处理完用 `gst_sample_unref` 释放引用。
+## WSL 解包式 C 构建环境
 
-预期三条数据各 115200 字节，PTS 以纳秒约每 33.33 ms 递增。`GstSample` 持有 `GstBuffer` 及其 caps，`get_size` 可以查数据长度；不需要看像素时无需映射或复制。应用持有样本会延长缓冲寿命，过慢时 appsink 会积压或反压上游。`max-buffers` 给出上限，丢弃还是阻塞要按用途选择。bus 报告错误和 EOS，退出时将管线设回 NULL 并释放引用。[appsink 应用接口](https://gstreamer.freedesktop.org/documentation/app/appsink.html)
-
-## 13.3 换回 RV1126B 时，哪些条件会变
-
-先执行只读查询。若程序或元素缺失，把输出记为根文件系统能力缺口。`gst-inspect-1.0` 在 WSL 的结果不能证明板端镜像也有插件。
+仓库根目录下的 `output/textbook-check/gst` 已放入这次使用的运行库和开发头文件。Ubuntu 24.04 x86_64 上，如果需建立同样的本地环境，在仓库根目录下载并解包。命令不需要管理员权限。其他架构使用对应发行版的运行包和开发包。
 
 ~~~bash
-adb shell 'command -v gst-launch-1.0; command -v gst-inspect-1.0'
-adb shell 'gst-inspect-1.0 v4l2src'
-adb shell 'v4l2-ctl -d /dev/video23 --get-fmt-video'
+gstroot="$PWD/output/textbook-check/gst"
+mkdir -p "$gstroot" output/gst-dev-debs
+(
+  cd output/gst-dev-debs
+  apt-get download pkgconf-bin libpkgconf3 libglib2.0-dev libglib2.0-0t64 \
+    libgstreamer1.0-dev libgstreamer1.0-0 libgstreamer-plugins-base1.0-dev \
+    libgstreamer-plugins-base1.0-0 gstreamer1.0-tools gstreamer1.0-plugins-base \
+    gstreamer1.0-plugins-good liborc-0.4-0t64 liborc-0.4-dev libdrm-dev libdrm2 \
+    libpcre2-dev libffi-dev libunwind-dev libdw-dev libelf-dev zlib1g-dev libbz2-dev liblzma-dev libzstd-dev
+)
+for deb in output/gst-dev-debs/*.deb; do dpkg-deb -x "$deb" "$gstroot"; done
 ~~~
 
-到上板实验时，确认节点和业务占用后，用 `adb shell 'gst-launch-1.0 -v v4l2src device=/dev/video23 io-mode=mmap num-buffers=30 ! fakesink sync=false'` 建立第一条真实路径。`v4l2src` 封装应用本来要写的 open、ioctl 和缓冲池操作，协商出的实际格式以日志为准；订阅同一输出的两个独立 v4l2src 可能竞争同一队列。先用一个 source；需要分流时再把它接到 tee。[v4l2src 的能力与 I/O 模式](https://gstreamer.freedesktop.org/documentation/video4linux2/v4l2src.html)
+在同一终端按上一节导出运行环境。然后让 pkgconf 从解包路径读 `.pc` 并用该目录作为 sysroot。若已用发行版包安装开发环境，可直接用系统 pkg-config。
 
-## 13.4 黑屏、慢、协商失败怎样分开
-
-`no element` 先解决插件注册；`not-negotiated` 看相邻 pad 的 caps 和 memory features；`Device or resource busy` 先查谁拥有队列；有样本但显示黑屏则先看文件样本、stride、sink 的显示环境。需要追协商时只给当前命令临时设置 `GST_DEBUG=GST_CAPS:5,v4l2*:4`，保留第一处冲突。导出和导入 DMA-BUF 是两侧独立能力，选择 `io-mode=dmabuf` 后还要验证下游能接受相应格式、布局和同步机制。
-
-**验收**　说明一帧的三种标识：V4L2 sequence 标源端顺序、index 标槽位、GstBuffer PTS 是展示时间轴；关联前核对时钟与变换。要解释画面中的颜色、曝光和噪声，还需要看 ISP 与 3A 如何处理像素。[ISP 与 3A](../07-成像与调校/isp.md)
+~~~bash
+export PKG_CONFIG_LIBDIR="$gstroot/usr/lib/x86_64-linux-gnu/pkgconfig"
+export PKG_CONFIG_SYSROOT_DIR="$gstroot"
+gst_pc="$gstroot/usr/bin/pkgconf"
+"$gst_pc" --modversion gstreamer-app-1.0
+~~~

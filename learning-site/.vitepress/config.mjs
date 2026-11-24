@@ -79,7 +79,9 @@ const sections = [
   ]],
   ['卷6　相机应用、编码与多路分流', [
     ['6.1　GStreamer 元素、pad 与 caps', '06-相机应用与分流/gst-elements'],
-    ['GStreamer 与 appsink', '06-相机应用与分流/gstreamer'],
+    ['6.2　pipeline 状态、时钟、PTS 与 bus', '06-相机应用与分流/gst-timing'],
+    ['6.3　v4l2src、appsink 与内存协商', '06-相机应用与分流/gst-appsink'],
+    ['GStreamer 的 WSL 环境', '06-相机应用与分流/gstreamer'],
     ['四路分流与动态照片', '06-相机应用与分流/multistream'],
   ]],
   ['卷7　成像、ISP 与高级控制', [
