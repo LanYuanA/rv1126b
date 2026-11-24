@@ -151,4 +151,4 @@ done'
 3. 3-001a 已经出现却没有 driver，怎样区分驱动尚未载入、匹配条件不符、probe 失败以及依赖延迟？
 4. ID 读对了以后，为什么还需要帧序号和视频数据？
 
-下一节拆开控制器的 platform 资源和 sensor 的 I2C 地址。[4.2 platform 总线、资源与 MMIO](device-model.md#platform)
+下一节拆开控制器的 platform 资源和 sensor 的 I2C 地址。[4.2 platform 总线、资源与 MMIO](platform-mmio.md)

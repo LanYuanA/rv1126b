@@ -48,7 +48,8 @@ const sections = [
   ]],
   ['卷4　Linux 设备模型与板级资源', [
     ['4.1　device、driver、bus 与 sysfs', '04-设备模型与驱动子系统/device-bus'],
-    ['4.2–4.3　MMIO 与板文件', '04-设备模型与驱动子系统/device-model'],
+    ['4.2　platform 总线、资源与 MMIO', '04-设备模型与驱动子系统/platform-mmio'],
+    ['4.3　传统板文件与 platform_data', '04-设备模型与驱动子系统/legacy-board'],
     ['4.4–4.5　设备树与驱动绑定', '04-设备模型与驱动子系统/devicetree'],
     ['pinctrl 子系统', '04-设备模型与驱动子系统/pinctrl子系统'],
     ['GPIO 子系统', '04-设备模型与驱动子系统/GPIO子系统'],
