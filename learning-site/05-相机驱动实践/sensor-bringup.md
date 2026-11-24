@@ -6,76 +6,13 @@
 
 新板、模组与出图基线的准备见[5.1 接手未适配模组，先写移植清单](module-checklist.md)。
 
-## 5.2 第一笔读 ID 能证明哪一段链路？ {#first-id}
+<a id="first-id"></a>
 
-把上电函数、I2C 事务、日志按因果顺序叠在一起。下图的等待来自本地普通分支，未测模组端的物理时刻。
+普通上电和芯片 ID 的证据见[5.2 第一次上电、复位、XCLK 与读 ID](first-power-id.md)。
 
-~~~text
-power 允许 → 等 10～20 ms → 释放 reset → 等 10～20 ms
- → 请求模式 XVCLK 并使能 → 成组使能供电 → 等 20～30 ms
- → START 0x1a(W) 0x31 0x1a → 重复 START 0x1a(R) → 返回字节 → STOP
- → 驱动比较 id 与 0xe0 → 成功后仍需注册 subdev，接通接收端
-~~~
+<a id="structure"></a>
 
-<Sdk id="power" />
-
-软件完成这条上电路径后，普通 probe 才尝试读寄存器并比较返回的 ID。
-
-<Sdk id="imx415-check-id" />
-
-在 WSL 读保存的启动记录。把实例名、返回值和读回字节分栏写；缺少本地日志时可用下表先演算，板端复核仍需另行采样。
-
-~~~bash
-rg 'imx415 [34]-001a:.*(Detected imx415 id|Unexpected sensor id|skip sensor id)' output/camera-check/dmesg-before.log
-~~~
-
-| 判读情形 | 能作的判断 | 下一份证据 |
-| --- | --- | --- |
-| 历史 3-001a 打印 Detected imx415 id 0000e0 | 本版普通检查接受了期望 ID。这是第一条跨过软件枚举、到达器件读事务的成功证据 | 继续核对 subdev 注册、格式和接收链 |
-| 历史 4-001a 打印 id(000000), ret(-5) | helper 报错，调用者的 id 初值为零。传输失败原因已被归并 | 查控制器状态、是否实际装有第二颗、供电与线上 ACK |
-| 假设传输完成而收到不同字节 | 核对读宽、寄存器地址、芯片/模组型号，再判定 ID 不匹配 | 留存原始消息数、成功读回的字节及手册版本 |
-| 明确打印 thunderboot 的 skip sensor id check | 此次检查直接返回成功 | 要宣称读过 ID，需要另有实际传输记录 |
-
-线上每个地址阶段和主机接收末字节的应答见[两条 I2C 消息](../04-设备模型与驱动子系统/i2c-wire.md)。遇到“probe 成功”时先问走了哪条分支。遇到“出图失败”时把 ID 的成功时刻和 STREAMON 的时刻分开，不要从前者推出传感器已经开始发送像素。
-
-## 5.3 几千行 imx415.c 怎样按职责读？ {#structure}
-
-若从第一张寄存器表逐行往下看，很快会失去方向。先定位三类对象：整个驱动共享的常量和表、每颗芯片自己的状态、框架持有的回调入口。随后任选一个真实动作，从注册点走到实现。
-
-~~~bash
-f=atk_dlrv1126b_linux6.1_sdk/kernel-6.1/drivers/media/i2c/imx415.c
-rg -n '^struct imx415(_mode)? \{|^#define to_imx415|^static const struct v4l2_subdev_.*ops|^static struct i2c_driver|imx415_(probe|remove)\(' "$f"
-rg -n 'v4l2_i2c_subdev_init|MEDIA_PAD_FL_SOURCE|v4l2_async_register_subdev_sensor' "$f"
-~~~
-
-<Sdk id="sensor-instance" />
-
-实例保存 sensor 状态，操作表保存框架可调用的函数。两者在运行时通过 subdev 相遇。
-
-<Sdk id="sensor-video-ops" />
-
-回调表定义行为。probe 创建具体实例并把对应 subdev 交给框架。
-
-<Sdk id="probe" />
-
-~~~text
-i2c_driver.probe(client) → 为这一颗器件建立 struct imx415
-                                ├─ client → 从地址、adapter
-                                ├─ subdev → core/video/pad 操作表
-                                ├─ ctrl_handler → 控制对象与范围
-                                └─ cur_mode、streaming、资源句柄、mutex
-框架以 subdev 调用回调 → to_imx415(sd) → 回到包含它的同一个实例
-remove(client) → 从 clientdata 找到 subdev → 找回实例并撤销发布
-~~~
-
-| 区域 | 谁使用，什么时候用 | 阅读时找出的边界 |
-| --- | --- | --- |
-| 芯片常量、regval 与模式表 | 驱动选模式、开流写表时 | 共用静态描述，每颗器件有独立的当前选择 |
-| I2C 匹配表与 probe/remove | I2C core 对一个 client 绑定或解绑时 | 识别、申请和撤销资源；应用多次 open 通常不重复 probe |
-| subdev pad/video 操作表 | 媒体框架协商格式或调用 s_stream 时 | 返回实际格式、接收开停请求；像素由接收端搬入内存 |
-| controls 与源 pad | controls 在设曝光等路径被调用，源 pad 描述输出接口 | 曝光范围与媒体图连接描述不同问题 |
-
-**删减练习。** 假设漏掉曝光 control 的注册，上层枚举和标准设曝光的入口就缺失，即使模式表仍有默认曝光。若创建了 controls 却漏掉异步注册，远端 notifier 等不到期望的 subdev，已有 client 仍可能在 sysfs 可见。为 sensor 另注册私有字符设备还需自行解决格式协商、控制与接收端如何发现它；复用 V4L2 可以让现有应用和管线使用同一套约定。请从 [probe 的错误回退](../04-设备模型与驱动子系统/devicetree.md#probe) 找出“上电后 ID 失败”和“注册失败”分别从哪一个标签开始清理。
+实例、回调与资源收尾见[5.3 拆开一个完整 sensor 驱动](sensor-driver.md)。
 
 ## 5.4 从一个线性模式算出曝光上限 {#mode-card}
 

@@ -45,7 +45,7 @@
 
 ### 卷5　从空白适配到 IMX415 第一帧
 
-- [5.1 接手未适配模组，先写移植清单](../05-相机驱动实践/module-checklist.md) · [5.2 第一次读 ID](../05-相机驱动实践/sensor-bringup.md#first-id) · [5.3 驱动结构](../05-相机驱动实践/sensor-bringup.md#structure) · [5.4 线性模式与控制](../05-相机驱动实践/sensor-bringup.md#mode-card)
+- [5.1 接手未适配模组，先写移植清单](../05-相机驱动实践/module-checklist.md) · [5.2 第一次上电、复位、XCLK 与读 ID](../05-相机驱动实践/first-power-id.md) · [5.3 拆开一个完整 sensor 驱动](../05-相机驱动实践/sensor-driver.md) · [5.4 线性模式与控制](../05-相机驱动实践/sensor-bringup.md#mode-card)
 - [5.5 D-PHY](../05-相机驱动实践/sensor.md#dphy) · [5.6 CSI-2 包与 VC](../05-相机驱动实践/sensor.md#packets) · [5.7 接收端与 CIF](../05-相机驱动实践/sensor.md#receiver)
 - [5.8 媒体图](../05-相机驱动实践/sensor.md#graph) · [5.9 异步绑定](../05-相机驱动实践/sensor.md#async)
 - [从 open 到 VB2 取帧](../05-相机驱动实践/capture.md)

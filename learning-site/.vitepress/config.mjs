@@ -65,7 +65,9 @@ const sections = [
   ]],
   ['卷5　从空白适配到 IMX415 第一帧', [
     ['5.1　接手未适配模组，先写移植清单', '05-相机驱动实践/module-checklist'],
-    ['5.2–5.4　上电、驱动与线性模式', '05-相机驱动实践/sensor-bringup'],
+    ['5.2　第一次上电、复位、XCLK 与读 ID', '05-相机驱动实践/first-power-id'],
+    ['5.3　拆开一个完整 sensor 驱动', '05-相机驱动实践/sensor-driver'],
+    ['5.4　寄存器表、模式、曝光与增益', '05-相机驱动实践/sensor-bringup'],
     ['5.5–5.9　D-PHY、CSI-2 与媒体绑定', '05-相机驱动实践/sensor'],
     ['从 open 到 VB2 取帧', '05-相机驱动实践/capture'],
     ['编写 V4L2 单帧采集程序', '05-相机驱动实践/capture-client'],

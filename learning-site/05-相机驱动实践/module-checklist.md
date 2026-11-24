@@ -97,4 +97,4 @@ bash learning-site/examples/check-camera-reference.sh
 3. 候选 DTB 哈希与历史出帧文件各说明什么？怎样再确认启动时采用的描述？
 4. 如果最先缺失的是 client，先查哪些条件？为什么曝光寄存器与这个阶段无关？
 
-下一节按本版实际分支跟读上电、复位和读 ID。[5.2 第一次上电、复位、XCLK 与读 ID](sensor-bringup.md#first-id)
+下一节按本版实际分支跟读上电、复位和读 ID。[5.2 第一次上电、复位、XCLK 与读 ID](first-power-id.md)
