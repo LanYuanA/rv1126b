@@ -83,8 +83,9 @@ const sections = [
     ['6.3　v4l2src、appsink 与内存协商', '06-相机应用与分流/gst-appsink'],
     ['6.4　tee、queue、背压与丢帧策略', '06-相机应用与分流/gst-queues'],
     ['6.5　Rockchip VI、VPSS、VENC 与 MPP', '06-相机应用与分流/rockchip-media'],
+    ['6.6　H.264/H.265、GOP、封装与分段', '06-相机应用与分流/video-segments'],
+    ['6.7　单 sensor 的预览、主录、备录与拍照', '06-相机应用与分流/multistream'],
     ['GStreamer 的 WSL 环境', '06-相机应用与分流/gstreamer'],
-    ['四路分流与动态照片', '06-相机应用与分流/multistream'],
   ]],
   ['卷7　成像、ISP 与高级控制', [
     ['ISP、IQ 与 3A', '07-成像与调校/isp'],

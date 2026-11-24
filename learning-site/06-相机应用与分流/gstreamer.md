@@ -57,3 +57,25 @@ export PKG_CONFIG_SYSROOT_DIR="$gstroot"
 gst_pc="$gstroot/usr/bin/pkgconf"
 "$gst_pc" --modversion gstreamer-app-1.0
 ~~~
+
+<a id="local-codecs"></a>
+
+## WSL 的 H.264 与 H.265 实验插件
+
+已经使用发行版标准安装的环境，可先检查 x264enc、x265enc、h264parse、h265parse、openh264dec 和 libde265dec。Ubuntu 24.04 x86_64 的解包式环境可在上述运行目录基础上增加插件和对应库。
+
+~~~bash
+gstroot="$PWD/output/textbook-check/gst"
+mkdir -p "$gstroot" output/gst-codec-debs
+(
+  cd output/gst-codec-debs
+  apt-get download gstreamer1.0-plugins-ugly gstreamer1.0-plugins-bad \
+    libgstreamer-plugins-bad1.0-0 libx264-164 libx265-199 libopenh264-7 libde265-0
+)
+for deb in output/gst-codec-debs/*.deb; do dpkg-deb -x "$deb" "$gstroot"; done
+for element in x264enc x265enc h264parse h265parse openh264dec libde265dec; do
+  gst-inspect-1.0 "$element" >/dev/null || break
+done
+~~~
+
+这组软件编解码插件用于宿主实验。若插件扫描打印其他插件的库缺失，优先逐条确认此次命令使用的元素。板端硬件解码和编码沿 Rockchip 的运行库单独确认。
