@@ -2,60 +2,13 @@
 
 第一次读 ID 之前，CPU 要能驱动 I2C3，模组要得到电源、退出复位并取得输入时钟。按这几个条件回读第一路 DTS，可以把 pinctrl、GPIO、时钟、供电和运行时电源管理放到同一次探测里。本文所有命令在 WSL 的项目根目录执行，读的是 SDK 和历史日志。
 
-## 4.6 引脚究竟被谁选成摄像头时钟？ {#pinmux}
+<a id="pinmux"></a>
 
-先找每一组由哪一个节点引用，再看组内的四格数值。pin 是一个物理 pad，group 把若干 pad 组合起来，function 选择它们连接到哪个内部外设。pinconf 另行描述上下拉、输入特性等电气设置。两个 pinctrl-0 位于不同设备节点，状态归各自设备管理。
+管脚复用、状态与电气设置见[4.6 pinctrl 子系统](pinctrl子系统.md)。
 
-~~~bash
-tree=atk_dlrv1126b_linux6.1_sdk/kernel-6.1/arch/arm64/boot/dts/rockchip
-rg -A23 '^&i2c3 ' "$tree/rv1126b-alientek.dtsi"
-rg -A7 'i2c3m1_pins:|cam_clk0_pins:' "$tree/rv1126b-pinctrl.dtsi"
-~~~
+<a id="gpio"></a>
 
-| pad | 功能与复用号 | 谁选、何时选 | pinconf 引用 |
-| --- | --- | --- | --- |
-| GPIO4_A4 | I2C3 SCL，功能 6 | I2C3 控制器的 default 状态，控制器探测时准备 | pcfg_pull_none_smt |
-| GPIO4_A5 | I2C3 SDA，功能 6 | 与 SCL 同组 | pcfg_pull_none_smt |
-| GPIO4_B1 | cam_clk0_out，功能 3 | sensor 节点的 default 状态，将时钟输出接到 pad | pcfg_pull_none |
-
-<Sdk id="board-i2c-pins" />
-
-这里把 A4/A5 交给 I2C3。XCLK 则有自己的一条输出路径，继续读 B1 的复用项。
-
-<Sdk id="board-xclk-pin" />
-
-组描述的是 pad 的配置。真正选择哪个状态由设备核心的初始化路径决定。
-
-<Sdk id="core-pinctrl-bind" />
-
-设备核心在 probe 前进入 pinctrl_bind_pins。找到 default 后，若还找到 init，会先选 init；缺 init 时直接选 default。再看 IMX415 自己查找的名字：rockchip,camera_default 和 rockchip,camera_sleep。驱动找不到私有名字时会打印提示，上电函数只在句柄有效时显式切换。二者是两次独立的查找。
-
-~~~bash
-rg 'imx415 3-001a:.*(pinstate|Detected imx415 id)' output/camera-check/dmesg-before.log
-~~~
-
-同一次启动先出现 default/sleep pinstate 提示，后来第一路仍读到 e0。这能否证明输出频率正确？不能。要验证当前 pinmux，可在有相应 debugfs 和读取权限的板上核对 pinctrl 的 pinmux-pins、pinconf-pins 与 owner，再结合时钟框架状态和模组端波形。原理图确认连线，示波器确认当时有无输出；当前只核对了软件与历史 ID。
-
-## 4.7 给 reset 写 0，SoC 输出高还是低？ {#gpio}
-
-看第一路 reset-gpios 的三个部分：gpio4 选择 gpiochip；RK_PA0 是 bank 内偏移 0；GPIO_ACTIVE_LOW 描述逻辑有效时输出低。power-gpios 使用同一个 bank 的 RK_PA2（偏移 2），GPIO_ACTIVE_HIGH。用描述符接口，驱动以 consumer 名 reset 或 power 取线，gpiolib 根据固件解析提供者、偏移与标志，驱动不必假设一个全局整数 GPIO 号。
-
-<Sdk id="sensor-probe-resources" />
-
-拿到并准备资源后才有条件执行普通读 ID。
-
-<Sdk id="gpio-output-logical" />
-
-probe 传入 GPIOD_ASIS，申请句柄时保持原方向和电平。普通上电分支后续才调用 gpiod_direction_output，设置方向与初始**逻辑**值。对照框架函数片段，找到 FLAG_ACTIVE_LOW 的取反。以下电平按描述符及推挽正常输出推导，观察点为 SoC 侧。
-
-| consumer | 输入逻辑值 | SoC 侧预期电平 | 对该功能的含义 |
-| --- | ---: | --- | --- |
-| reset，低有效 | 1 | 低 | 请求复位 |
-| reset，低有效 | 0 | 高 | 释放复位 |
-| power，高有效 | 1 | 高 | 请求允许供电 |
-| power，高有效 | 0 | 低 | 撤销允许 |
-
-**纸面改动。** 保持代码的 0 不变，只把 reset 属性改成 ACTIVE_HIGH，释放操作预期会输出低。若模组复位输入实际低有效且线路直连，芯片就可能一直处于复位；若板上有反相器，需从 SoC 到模组再推导一次。两种结论依赖同一版原理图。驱动代码中这些方向设置的返回值没有逐个检查，执行过该行也不能证明引脚方向设置成功。若访问的是挂在慢速总线上的 GPIO 扩展器，还要确认访问器是否可能睡眠，选择合适的上下文及可睡眠接口。
+GPIO 描述符与逻辑电平见[4.7 GPIO/gpiolib 子系统](GPIO子系统.md)。
 
 ## 4.8 xvclk 从哪里来，何时才会运行？ {#clock}
 
