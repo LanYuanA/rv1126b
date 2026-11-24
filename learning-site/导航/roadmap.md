@@ -66,7 +66,8 @@
 - [7.2 RAW10、RAW12、NV12 与色彩解释](../07-成像与调校/pixel-layout.md) · [7.3 ISP 图像处理流程](../07-成像与调校/isp-pipeline.md)
 - [7.4 RKAIQ、统计节点、参数节点与 IQ](../07-成像与调校/rkaiq-control.md) · [7.5 自动曝光 AE](../07-成像与调校/auto-exposure.md)
 - [7.6 自动白平衡 AWB](../07-成像与调校/auto-white-balance.md) · [7.7 自动对焦 AF 与镜头执行器](../07-成像与调校/auto-focus.md)
-- [HDR、AI ISP 与变焦](../07-成像与调校/advanced.md)
+- [7.8 多曝光 HDR 与运动伪影](../07-成像与调校/hdr-exposure.md) · [7.9 AI ISP 的输入契约与性能代价](../07-成像与调校/ai-isp.md)
+- [光学变焦与数字变焦](../07-成像与调校/advanced.md)
 
 ### 卷8　内核诊断、裁剪、FrameScope 与答辩
 

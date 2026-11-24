@@ -195,6 +195,13 @@ export const sources = {
 
   'video-open': [isp + 'capture.c', 1004],
   'done': [kernel + 'drivers/media/common/videobuf2/videobuf2-core.c', 1062],
+  'imx415-hdr2-mode': [sensor, 1123],
+  'imx415-hdr2-rhs': [sensor, 2074],
+  'cif-hdr-channel-query': [kernel + 'drivers/media/platform/rockchip/cif/capture.c', 1063],
+  'aiisp-library-loader': ['external/camera_engine_rkaiq/rkaiq/hwi_c/aiq_aiIspLoader.c', 46],
+  'aiisp-queue-command': [kernel + 'drivers/media/platform/rockchip/aiisp/aiisp.c', 1942],
+  'aiisp-mode-raw-contract': ['external/camera_engine_rkaiq/rkaiq/hwi_c/aiq_CamHwBase.c', 7561],
+  'isp35-aiisp-allocation': [isp + 'isp_params_v35.c', 5887],
   'hdr': [sensor, 2006],
   'board-isp-match': [kernel + 'drivers/media/platform/rockchip/isp/hw.c', 911],
   'vblank': [kernel + 'drivers/media/platform/rockchip/cif/capture.c', 13689],

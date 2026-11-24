@@ -96,7 +96,9 @@ const sections = [
     ['7.5　自动曝光 AE', '07-成像与调校/auto-exposure'],
     ['7.6　自动白平衡 AWB', '07-成像与调校/auto-white-balance'],
     ['7.7　自动对焦 AF 与镜头执行器', '07-成像与调校/auto-focus'],
-    ['HDR、AI ISP 与变焦', '07-成像与调校/advanced'],
+    ['7.8　多曝光 HDR 与运动伪影', '07-成像与调校/hdr-exposure'],
+    ['7.9　AI ISP 的输入契约与性能代价', '07-成像与调校/ai-isp'],
+    ['光学变焦与数字变焦', '07-成像与调校/advanced'],
   ]],
   ['卷8　内核诊断、裁剪、FrameScope 与答辩', [
     ['调试工具与告警排查', '08-诊断裁剪与面试/diagnostics'],
