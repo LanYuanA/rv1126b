@@ -6,6 +6,8 @@ const i2cCore = kernel + 'drivers/i2c/i2c-core-base.c'
 const i2cController = kernel + 'drivers/i2c/busses/i2c-rk3x.c'
 const cmaSg = kernel + 'drivers/media/common/videobuf2/videobuf2-cma-sg.c'
 export const sources = {
+  'arm64-el0-irq-entry': [kernel + 'arch/arm64/kernel/entry-common.c', 722],
+  'irq-fasteoi-flow': [kernel + 'kernel/irq/chip.c', 689],
   'sched-tick-dispatch': [kernel + 'kernel/sched/core.c', 5524],
   'task-kernel-clone': [kernel + 'kernel/fork.c', 2716],
   'task-exec-mm': [kernel + 'fs/exec.c', 983],

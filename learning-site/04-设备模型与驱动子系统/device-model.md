@@ -90,7 +90,7 @@ rg -n 'CHIP_ID|REG_CHIP_ID' "$k/drivers/media/i2c/imx415.c" | head
 
 rk3x 在 probe 中调用 devm_platform_ioremap_resource(pdev, 0)。索引 0 选择第一个内存资源，helper 请求对应区间并建立内核 I/O 映射，返回可供访问器使用的 __iomem 指针；驱动用 IS_ERR/PTR_ERR 检查失败。devm 资源与设备寿命绑定。后续 `readl(i2c->regs + offset)` 从指定寄存器读 32 位值，writel 写入。它们处理 I/O 访问语义，寄存器还可能有读清除、写一清除等硬件行为。这里只通过源码核对区间和访问器，不需要在运行中的控制器上读写寄存器。
 
-接着读 platform_get_irq(pdev, 0)。这里的 0 又是资源索引，只在 IRQ 这类资源中计数。中断说明符经控制器域映射成 Linux IRQ，再配处理函数。时钟提供者还负责总线时钟和功能时钟；即使地址正确，访问仍要满足硬件的时钟、电源状态。控制器资源取得失败时先查 platform 一侧；adapter 已可传输但芯片 ID 读失败时，才查供电、接线、I2C 地址和事务返回值。[本板 IRQ 编号翻译](../03-Linux内核/interrupts.md#irq)
+接着读 platform_get_irq(pdev, 0)。这里的 0 又是资源索引，只在 IRQ 这类资源中计数。中断说明符经控制器域映射成 Linux IRQ，再配处理函数。时钟提供者还负责总线时钟和功能时钟；即使地址正确，访问仍要满足硬件的时钟、电源状态。控制器资源取得失败时先查 platform 一侧；adapter 已可传输但芯片 ID 读失败时，才查供电、接线、I2C 地址和事务返回值。[本板 IRQ 编号翻译](../03-Linux内核/irq.md)
 
 **复盘。** 把 0x1a 当物理地址做 ioremap 会绕开哪一整段链？它绕开了 adapter、消息和总线事务，CPU 的物理地址空间并没有因此多出这颗 sensor 的内部寄存器。下一节看设备树之前板级代码怎样描述相同的“某条总线上有某颗芯片”。
 
