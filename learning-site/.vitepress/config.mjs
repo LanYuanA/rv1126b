@@ -90,6 +90,8 @@ const sections = [
   ]],
   ['卷7　成像、ISP 与高级控制', [
     ['7.1　光学、曝光、噪声与 Bayer 采样', '07-成像与调校/optics-exposure'],
+    ['7.2　RAW10、RAW12、NV12 与色彩解释', '07-成像与调校/pixel-layout'],
+    ['7.3　ISP 图像处理流程', '07-成像与调校/isp-pipeline'],
     ['ISP、IQ 与 3A', '07-成像与调校/isp'],
     ['HDR、AI ISP 与变焦', '07-成像与调校/advanced'],
   ]],
