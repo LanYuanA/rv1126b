@@ -5,6 +5,7 @@
 - [8.3 proc、sysfs 与 debugfs 的测量口径](./kernel-metrics.md)
 - [8.4 ftrace、tracepoint 与跨层时间线](./trace-timeline.md)
 - [8.5 perf 与 CPU 热点](./perf-hotspots.md)
+- [8.6 eBPF、BTF 与板端配置判定](./ebpf-prerequisites.md)
 
 ## 工具各自回答什么问题
 

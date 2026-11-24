@@ -75,7 +75,7 @@
 - [8.2 内核日志、dynamic debug、符号与调用栈](../08-诊断裁剪与面试/kernel-debug-log.md) · [8.3 proc、sysfs 与 debugfs 的测量口径](../08-诊断裁剪与面试/kernel-metrics.md)
 - [8.4 ftrace、tracepoint 与跨层时间线](../08-诊断裁剪与面试/trace-timeline.md) · [8.5 perf 与 CPU 热点](../08-诊断裁剪与面试/perf-hotspots.md)
 - [调试工具与告警排查](../08-诊断裁剪与面试/diagnostics.md)
-- [内核裁剪、依赖与回归](../08-诊断裁剪与面试/trimming.md)
+- [8.6 eBPF、BTF 与板端配置判定](../08-诊断裁剪与面试/ebpf-prerequisites.md) · [8.7 Kconfig、内核裁剪与可恢复的适配](../08-诊断裁剪与面试/trimming.md)
 - [FrameScope 设计与验证](../08-诊断裁剪与面试/framescope.md)
 - [项目答辩与面试追问](../08-诊断裁剪与面试/defense.md)
 
