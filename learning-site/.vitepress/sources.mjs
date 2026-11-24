@@ -6,6 +6,13 @@ const i2cCore = kernel + 'drivers/i2c/i2c-core-base.c'
 const i2cController = kernel + 'drivers/i2c/busses/i2c-rk3x.c'
 const cmaSg = kernel + 'drivers/media/common/videobuf2/videobuf2-cma-sg.c'
 export const sources = {
+  'vfs-read-dispatch': [kernel + 'fs/read_write.c', 450],
+  'arm64-el0-vector': [kernel + 'arch/arm64/kernel/entry.S', 518],
+  'arm64-save-context': [kernel + 'arch/arm64/kernel/entry.S', 560],
+  'arm64-invoke-syscall': [kernel + 'arch/arm64/kernel/syscall.c', 41],
+  'arm64-native-table': [kernel + 'arch/arm64/kernel/sys.c', 58],
+  'arm64-openat-handler': [kernel + 'fs/open.c', 1345],
+  'arm64-return-el0': [kernel + 'arch/arm64/kernel/entry.S', 599],
   'elf-open-interpreter': [kernel + 'fs/binfmt_elf.c', 900],
   'kbuild-host-compile': [kernel + 'scripts/Makefile.host', 109],
   'board-boot-dt-verify': [kernel + 'drivers/of/fdt.c', 1271],

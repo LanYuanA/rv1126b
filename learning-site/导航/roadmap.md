@@ -16,7 +16,7 @@
 
 ### 卷2　从应用接口到第一个字符驱动
 
-- [2.1 I/O 与 errno](../02-应用与字符驱动/first-lesson.md#io) · [2.2 ARM64 系统调用](../02-应用与字符驱动/first-lesson.md#svc) · [2.3 VFS 与一次打开](../02-应用与字符驱动/first-lesson.md#vfs)
+- [2.1 应用文件 I/O 与 errno](../02-应用与字符驱动/file-io.md) · [2.2 ARM64 同步异常与系统调用](../02-应用与字符驱动/arm64-syscall.md) · [2.3 VFS 与一次打开](../02-应用与字符驱动/first-lesson.md#vfs)
 - [2.4 Kbuild](../02-应用与字符驱动/char-driver.md#kbuild) · [2.5 设备号与 fops](../02-应用与字符驱动/char-driver.md#fops) · [2.6 传统注册](../02-应用与字符驱动/char-driver.md#legacy) · [2.7 显式 cdev](../02-应用与字符驱动/char-driver.md#explicit)
 - [2.8 misc 与会话](../02-应用与字符驱动/char-driver.md#misc) · [2.9 接口约定](../02-应用与字符驱动/char-driver.md#abi) · [2.10 错误回退与卸载](../02-应用与字符驱动/char-driver.md#lifetime)
 
