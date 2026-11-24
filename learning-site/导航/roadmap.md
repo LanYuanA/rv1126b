@@ -64,7 +64,7 @@
 
 - [7.1 光学、曝光、噪声与 Bayer 采样](../07-成像与调校/optics-exposure.md)
 - [7.2 RAW10、RAW12、NV12 与色彩解释](../07-成像与调校/pixel-layout.md) · [7.3 ISP 图像处理流程](../07-成像与调校/isp-pipeline.md)
-- [ISP、IQ 与 3A](../07-成像与调校/isp.md)
+- [7.4 RKAIQ、统计节点、参数节点与 IQ](../07-成像与调校/rkaiq-control.md) · [7.5 自动曝光 AE](../07-成像与调校/auto-exposure.md)
 - [HDR、AI ISP 与变焦](../07-成像与调校/advanced.md)
 
 ### 卷8　内核诊断、裁剪、FrameScope 与答辩
