@@ -109,4 +109,4 @@ adb shell 'gst-launch-1.0 -v v4l2src device=/dev/video23 io-mode=mmap num-buffer
 2. **为什么设置 max-buffers=2，应用仍能积压很多帧？** 该值限制 appsink 队列，应用取出自己留存的引用要独立限制。
 3. **一帧报告 `dmabuf=1`，还缺什么证据？** 检查下游导入同一底层存储、实际 layout 和同步，以及经过中间元素时是否复制。
 
-下一节加多个消费者，沿每条边追踪谁持有这帧、哪条支路可能拖住其它消费者。
+下一节加多个消费者，沿每条边追踪谁持有这帧、哪条支路可能拖住其它消费者。 [6.4 tee、queue、背压与丢帧策略](./gst-queues.md)

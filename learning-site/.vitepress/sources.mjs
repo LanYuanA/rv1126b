@@ -197,5 +197,8 @@ export const sources = {
   'board-isp-match': [kernel + 'drivers/media/platform/rockchip/isp/hw.c', 911],
   'vblank': [kernel + 'drivers/media/platform/rockchip/cif/capture.c', 13689],
   'rkaiq': ['external/camera_engine_rkaiq/rkaiq_3A_server/rkaiq_3A_server.cpp', 146],
+  'rockit-vpss-channel': ['external/samples/simple_test/simple_vi_bind_vpss_bind_venc.c', 398],
+  'rockit-venc-pack': ['external/rockit/mpi/sdk/include/rk_comm_venc.h', 132],
+  'rockchip-mpp-encode': ['external/mpp/test/mpi_enc_test.c', 393],
   'bind': ['external/samples/simple_test/simple_vi_bind_vpss_bind_venc.c', 588],
 }

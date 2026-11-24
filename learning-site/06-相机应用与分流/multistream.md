@@ -17,7 +17,7 @@ sensor → CSI/CIF → ISP → 原始视频帧
 
 需要 GStreamer base/good 和 `jpegenc`、`matroskamux` 等元素。用合成帧，预览分支用空 sink 以兼容无显示器 WSL，主备录像共享同一封装结果，低频 JPEG 代表拍照支路。输出到新临时目录。
 
-在本工作区的新终端先执行[第 13 章的 WSL 环境命令](gstreamer.md)，并用 `gst-inspect-1.0 jpegenc` 和 `gst-inspect-1.0 matroskamux` 确认编码与封装插件可用。
+在本工作区的新终端先执行[WSL 环境命令](gstreamer.md#local-runtime)，并用 `gst-inspect-1.0 jpegenc` 和 `gst-inspect-1.0 matroskamux` 确认编码与封装插件可用。
 
 ~~~bash
 (
@@ -42,9 +42,7 @@ tee 为多个下游发出 buffer 引用。每个 queue 提供线程边界和有�
 
 ## 16.3 如何落到 Rockchip
 
-<Sdk id="bind" />
-
-读 SDK `simple_vi_bind_vpss_bind_venc.c` 里的两次 `RK_MPI_SYS_Bind`：第一次的源/目标分别是 VI 通道和 VPSS，第二次是 VPSS 与 VENC。先抄下 module ID、device ID、channel ID、输出尺寸和缓冲数量。继续追 `UnBind` 及退出清理。再读 `simple_vi_bind_venc_jpeg.c` 的 JPEG 支路。样例的平台条件、内核 ABI、库和实际可用通道要逐项核对。已有 3A 服务参与时要明确谁拥有初始化和控制权。
+[6.5 Rockchip VI、VPSS、VENC 与 MPP](rockchip-media.md) 已展开两个 SYS Bind、编码输出归还、平台分支与 3A 归属。本节在此基础上增加各消费支路。JPEG 输出还可对照厂商样例的单拍路径。
 
 每加一路就测一遍相同场景：先预览，再主录，再同码流备录或独立备录，最后在录像中触发单拍。每一格填 `sequence 间隙 / fps / 首帧 ms / 尾延迟 / 编码通道数 / 内存峰值 / 每个文件可解码性`。保留失败的组合。主码流和备码流分辨率尚未定，不能提前宣布“四路 4K”。按 GOP 分段时，关键帧间隔决定能多接近目标段长。[GStreamer splitmuxsink](https://gstreamer.freedesktop.org/documentation/multifile/splitmuxsink.html)
 

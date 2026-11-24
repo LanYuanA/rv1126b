@@ -81,6 +81,8 @@ const sections = [
     ['6.1　GStreamer 元素、pad 与 caps', '06-相机应用与分流/gst-elements'],
     ['6.2　pipeline 状态、时钟、PTS 与 bus', '06-相机应用与分流/gst-timing'],
     ['6.3　v4l2src、appsink 与内存协商', '06-相机应用与分流/gst-appsink'],
+    ['6.4　tee、queue、背压与丢帧策略', '06-相机应用与分流/gst-queues'],
+    ['6.5　Rockchip VI、VPSS、VENC 与 MPP', '06-相机应用与分流/rockchip-media'],
     ['GStreamer 的 WSL 环境', '06-相机应用与分流/gstreamer'],
     ['四路分流与动态照片', '06-相机应用与分流/multistream'],
   ]],
