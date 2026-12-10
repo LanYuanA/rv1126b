@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>1.2 Kconfig、Kbuild 与内核配置机制 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+    .chapter-nav a.disabled { color: #94a3b8; pointer-events: none; background: var(--surface-alt); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html">
+          <span>文档首页与总览</span>
+          <span class="status-dot done"></span>
+        </a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第一篇 · 构建与启动链路</div>
+        <a class="nav-link" href="01-01-交叉编译与ELF边界.html">
+          <span>1.1 交叉编译与 ELF 边界</span>
+          <span class="status-dot done"></span>
+        </a>
+        <a class="nav-link active" href="01-02-Kconfig与Kbuild机制.html">
+          <span>1.2 Kconfig 与 Kbuild 机制</span>
+          <span class="status-dot wip"></span>
+        </a>
+        <a class="nav-link disabled" href="#"><span>1.3 启动链路与 DTB 匹配</span><span class="status-dot todo"></span></a>
+        <a class="nav-link disabled" href="#"><span>1.4 双路 IMX415 上电基线</span><span class="status-dot todo"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. Kconfig 与 Kbuild 分工</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 追踪 IMX415 生效全链路</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. depends on 与 select 差异</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. y / m / n 三态与内建产物</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. O= 外置构建与 diffconfig</span></a>
+        <a class="nav-link" href="#sec-6"><span>6. 动手验证命令</span></a>
+        <a class="nav-link" href="#sec-7"><span>7. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第一篇：开发环境、内核构建与启动链路 / <strong>1.2 Kconfig、Kbuild 与内核配置机制</strong>
+      </div>
+
+      <section class="hero">
+        <h1>1.2 Kconfig、Kbuild 与内核配置机制</h1>
+        <p>
+          以本板 <code>CONFIG_VIDEO_IMX415</code> 为线索，完整追踪一个配置项从 <code>defconfig</code> 精简配置、<code>Kconfig</code> 依赖求解、<code>.config</code> 展开，到同时驱动 <code>Makefile</code> 编译决策与 C 代码条件编译的全过程。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">defconfig：717 行</span>
+          <span class="hero-tag">.config：8002 行</span>
+          <span class="hero-tag">autoconf.h：2186 行</span>
+          <span class="hero-tag">实例：CONFIG_VIDEO_IMX415=y</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 问题定义：Kconfig 和 Kbuild 各自负责什么？</h2>
+      <p>
+        Linux 内核包含数万个源码文件和上万个开关选项。如果靠人工手写巨大的 Makefile 来决定“编译哪些驱动、不编译哪些驱动、哪个编进内核、哪个编成模块”，根本无法维护。内核构建系统将这件事拆成两层协作：
+      </p>
+      <ul>
+        <li><strong>Kconfig（配置系统）</strong>：定义有哪些配置选项、选项类型（布尔/三态/整数/字符串）、选项之间的依赖关系，最终根据板级 <code>defconfig</code> 或 <code>menuconfig</code> 求解出一份逻辑自洽的 <code>.config</code>。</li>
+        <li><strong>Kbuild（构建系统）</strong>：消费配置结果，一方面把 <code>.config</code> 转成 <code>include/config/auto.conf</code> 交给各级 <code>Makefile</code> 决定编译哪些 <code>.o</code> / <code>.ko</code>；另一方面转成 <code>include/generated/autoconf.h</code> 注入 C 预处理器，控制代码内部的 <code>#ifdef CONFIG_...</code> 和 <code>IS_ENABLED()</code> 分支。</li>
+      </ul>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 880 230" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 12px;">
+          <defs>
+            <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
+            </marker>
+          </defs>
+
+          <rect x="14" y="75" width="155" height="64" rx="8" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.5"/>
+          <text x="91" y="102" text-anchor="middle" font-weight="bold" fill="#1e3a8a">defconfig + Kconfig</text>
+          <text x="91" y="122" text-anchor="middle" fill="#475569">717 行精简配置</text>
+
+          <rect x="205" y="75" width="150" height="64" rx="8" fill="#f8fafc" stroke="#64748b" stroke-width="1.5"/>
+          <text x="280" y="102" text-anchor="middle" font-weight="bold" fill="#0f172a">.config（完整配置）</text>
+          <text x="280" y="122" text-anchor="middle" fill="#475569">8002 行 · conf 求解</text>
+
+          <!-- Top Branch: Makefile -->
+          <rect x="405" y="20" width="205" height="62" rx="8" fill="#ecfdf5" stroke="#10b981" stroke-width="1.5"/>
+          <text x="507" y="45" text-anchor="middle" font-weight="bold" fill="#065f46">include/config/auto.conf</text>
+          <text x="507" y="65" text-anchor="middle" fill="#475569">CONFIG_VIDEO_IMX415=y</text>
+
+          <rect x="650" y="20" width="215" height="62" rx="8" fill="#ecfdf5" stroke="#10b981"/>
+          <text x="757" y="45" text-anchor="middle" font-weight="bold" fill="#065f46">Kbuild Makefile 展开</text>
+          <text x="757" y="65" text-anchor="middle" fill="#475569">obj-y += imx415.o → built-in.a</text>
+
+          <!-- Bottom Branch: C Preprocessor -->
+          <rect x="405" y="135" width="205" height="62" rx="8" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.5"/>
+          <text x="507" y="160" text-anchor="middle" font-weight="bold" fill="#5b21b6">include/generated/autoconf.h</text>
+          <text x="507" y="180" text-anchor="middle" fill="#475569">#define CONFIG_VIDEO_IMX415 1</text>
+
+          <rect x="650" y="135" width="215" height="62" rx="8" fill="#f5f3ff" stroke="#7c3aed"/>
+          <text x="757" y="160" text-anchor="middle" font-weight="bold" fill="#5b21b6">C 源码条件编译</text>
+          <text x="757" y="180" text-anchor="middle" fill="#475569">#ifdef / IS_ENABLED(CONFIG_...)</text>
+
+          <line x1="169" y1="107" x2="202" y2="107" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="355" y1="95" x2="402" y2="55" stroke="#10b981" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="355" y1="120" x2="402" y2="162" stroke="#7c3aed" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="610" y1="51" x2="647" y2="51" stroke="#10b981" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="610" y1="166" x2="647" y2="166" stroke="#7c3aed" stroke-width="1.5" marker-end="url(#arr)"/>
+        </svg>
+      </div>
+
+      <h2 id="sec-2">2. 实战追踪：<code>CONFIG_VIDEO_IMX415</code> 怎么从配置变成目标文件</h2>
+      <p>以下全部摘自本板 Linux 6.1 SDK 实际文件与基线编译输出目录：</p>
+
+      <h3>步骤 A：板级精简配置（<code>alientek_rv1126b_defconfig</code>）</h3>
+      <p>
+        <code>defconfig</code> 只有 <strong>717 行</strong>，它只保存“与 Kconfig 默认值不同的关键开关”。双摄、ISP 和 DMC 相关的核心开关均在此声明：
+      </p>
+      <div class="code-header">
+        <span>kernel-6.1/arch/arm64/configs/alientek_rv1126b_defconfig</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>343: CONFIG_VIDEO_ROCKCHIP_CIF=y
+345: CONFIG_VIDEO_ROCKCHIP_ISP=y
+346: CONFIG_VIDEO_ROCKCHIP_ISPP=y
+352: CONFIG_VIDEO_IMX415=y
+...
+587: CONFIG_ROCKCHIP_DMC_DEBUG=y
+611: CONFIG_ARM_ROCKCHIP_DMC_DEVFREQ=y
+612: CONFIG_DEVFREQ_EVENT_ROCKCHIP_NOCP=y</code></pre>
+
+      <h3>步骤 B：驱动菜单定义（<code>drivers/media/i2c/Kconfig</code>）</h3>
+      <div class="code-header">
+        <span>kernel-6.1/drivers/media/i2c/Kconfig（L810–822）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>810: config VIDEO_IMX415
+811: 	tristate "Sony IMX415 sensor support"
+812: 	depends on I2C && VIDEO_DEV
+813: 	depends on MEDIA_CAMERA_SUPPORT
+814: 	select MEDIA_CONTROLLER
+815: 	select VIDEO_V4L2_SUBDEV_API
+816: 	help
+817: 	  This is a Video4Linux2 sensor driver for the Sony
+818: 	  IMX415 camera.
+819:
+820: 	  To compile this driver as a module, choose M here: the
+821: 	  module will be called imx415.</code></pre>
+
+      <h3>步骤 C：配置展开与同步派生（<code>.config</code> → <code>auto.conf</code> + <code>autoconf.h</code>）</h3>
+      <p>
+        执行 <code>make O=... ARCH=arm64 CROSS_COMPILE=... alientek_rv1126b_defconfig</code> 后，宿主工具 <code>scripts/kconfig/conf</code> 读取整棵源码树的 Kconfig 并将 717 行展开为 <strong>8002 行</strong>完整 <code>.config</code>；随后在真正编译阶段自动派生出两份机器消费文件：
+      </p>
+      <div class="code-header">
+        <span>output/kernel-baseline/normal/ 下三份配置实测对照</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code># 1. 完整配置文件（8002 行）
+.config:3826:                       CONFIG_VIDEO_IMX415=y
+
+# 2. 供顶层 Makefile（L747: include include/config/auto.conf）读取
+include/config/auto.conf:1700:      CONFIG_VIDEO_IMX415=y
+
+# 3. 供 C 编译器通过 -include 自动注入每个 .c 文件（2186 行）
+include/generated/autoconf.h:1700:  #define CONFIG_VIDEO_IMX415 1</code></pre>
+
+      <h3>步骤 D：子目录 Makefile 决策（<code>drivers/media/i2c/Makefile</code>）</h3>
+      <div class="code-header">
+        <span>kernel-6.1/drivers/media/i2c/Makefile（L106）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>106: obj-$(CONFIG_VIDEO_IMX415) += imx415.o</code></pre>
+      <p>
+        因为 <code>auto.conf</code> 中定义了 <code>CONFIG_VIDEO_IMX415=y</code>，上面这行被 Make 直接展开成 <code>obj-y += imx415.o</code>。Kbuild 便调用交叉编译器把 <code>imx415.c</code> 编成 <code>imx415.o</code>（本机实测 188,504 字节），再归档进同目录的 <code>built-in.a</code>，最终静态链接进 <code>vmlinux</code>。
+      </p>
+
+      <h2 id="sec-3">3. 裁剪内核必懂：<code>depends on</code> 与 <code>select</code> 的本质差异</h2>
+      <p>在 <code>VIDEO_IMX415</code> 的 Kconfig 里同时出现了 <code>depends on</code> 和 <code>select</code>，这两者在第八篇内核裁剪时极其关键：</p>
+      <table>
+        <thead>
+          <tr>
+            <th>关键字</th>
+            <th>含义与方向</th>
+            <th>工程影响与常见坑点</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>depends on A &amp;&amp; B</code></td>
+            <td><strong>正向依赖</strong>：只有 A 和 B 都开启，当前选项才可见/可选。</td>
+            <td>若你把 <code>I2C</code> 或 <code>VIDEO_DEV</code> 关掉，<code>VIDEO_IMX415</code> 会自动隐藏并关闭。</td>
+          </tr>
+          <tr>
+            <td><code>select X</code></td>
+            <td><strong>反向强制开启</strong>：只要选中当前选项，就强制把 X 打开。</td>
+            <td><strong>内核裁剪经典坑</strong>：你在 <code>menuconfig</code> 里发现某个选项（如 <code>MEDIA_CONTROLLER</code>）怎么都关不掉，按 <code>/</code> 搜索后会看到 <code>Selected by [y]: VIDEO_IMX415</code>——必须先关掉所有 <code>select</code> 它的上游驱动才能关闭它。</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2 id="sec-4">4. <code>y</code> / <code>m</code> / <code>n</code> 三态与内建驱动的板端核查</h2>
+      <ul>
+        <li><strong><code>=y</code>（内建 Built-in）</strong>：编进 <code>vmlinux</code> / <code>Image</code>，内核启动时按 <code>initcall</code> 级别自动初始化，<strong>不依赖根文件系统里的 <code>/lib/modules/</code></strong>，但在板端执行 <code>lsmod</code> <strong>完全看不到它</strong>。</li>
+        <li><strong><code>=m</code>（可加载模块 Module）</strong>：独立编译成 <code>imx415.ko</code>，需要用户态或 <code>udev/modprobe</code> 加载；优点是改驱动可以只重编单个 <code>.ko</code> 传板测试，缺点是必须保证内核版本魔数（<code>vermagic</code>）和符号校验与运行内核一致。</li>
+        <li><strong><code>=n</code>（关闭）</strong>：既不编进镜像，也不生成模块（在 <code>.config</code> 中记录为 <code># CONFIG_XXX is not set</code>）。</li>
+      </ul>
+
+      <div class="callout tip">
+        <div class="callout-title">如何核查一个内建（<code>=y</code>）驱动是否真的在当前运行内核里？</div>
+        <div>
+          既然 <code>lsmod</code> 看不到内建驱动，工程上查两个地方：<br/>
+          1. <code>zcat /proc/config.gz | grep CONFIG_VIDEO_IMX415</code>（看运行内核配置）；<br/>
+          2. <code>ls /sys/bus/i2c/drivers/imx415/</code>（看驱动是否已在对应总线上完成注册，并查看绑定的设备符号链接如 <code>3-001a</code>、<code>4-001a</code>）。
+        </div>
+      </div>
+
+      <h2 id="sec-5">5. <code>O=</code> 源码外构建与 <code>scripts/diffconfig</code> 配置对比</h2>
+      <p>
+        在本工作区中，我们始终在构建命令里显式指定 <code>O=../output/kernel-baseline/normal</code>，而不是直接在 <code>kernel-6.1/</code> 源码根目录执行 <code>make</code>：
+      </p>
+      <ul>
+        <li><strong>保持源码树洁净</strong>：所有 <code>.config</code>、<code>.o</code>、<code>vmlinux</code>、<code>Image</code> 都落在 <code>O=</code> 目录，<code>git status</code> 不会混入上万个临时产物；</li>
+        <li><strong>支持多套配置并行对比</strong>：例如同时维护 <code>normal/</code>（原厂基线）、<code>nodisplay-trimmed/</code>（无屏裁剪版）、<code>ebpf-exp/</code>（eBPF 实验版），互不覆盖；</li>
+        <li><strong>精确对比配置差异</strong>：内核自带的 <code>scripts/diffconfig</code> 能把 8000 行 <code>.config</code> 的差异浓缩成可读列表。此前我们正是用它核对出：本地 <code>alientek_rv1126b_defconfig</code> 生成的配置与开发板 <code>/proc/config.gz</code> <strong>零项差异</strong>，而 IPC 配置存在 <strong>2119 项差异</strong>。</li>
+      </ul>
+
+      <h2 id="sec-6">6. 动手验证命令</h2>
+      <div class="code-header">
+        <span>WSL 终端只读核对 Kconfig / Kbuild 生效链</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>K=/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/kernel-6.1
+OUT=/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/output/kernel-baseline/normal
+
+# 1. 查看 IMX415 在 defconfig、Kconfig、Makefile 中的定义
+grep -n "IMX415" "$K/arch/arm64/configs/alientek_rv1126b_defconfig" "$K/drivers/media/i2c/Makefile"
+grep -n -A 11 "config VIDEO_IMX415" "$K/drivers/media/i2c/Kconfig"
+
+# 2. 查看配置展开后的三份产物与行数对比
+wc -l "$K/arch/arm64/configs/alientek_rv1126b_defconfig" "$OUT/.config" "$OUT/include/generated/autoconf.h"
+grep -n "CONFIG_VIDEO_IMX415" "$OUT/.config" "$OUT/include/config/auto.conf" "$OUT/include/generated/autoconf.h"
+
+# 3. 核对 imx415.o 已被编译并归档进 built-in.a
+ls -lh "$OUT/drivers/media/i2c/imx415.o" "$OUT/drivers/media/i2c/built-in.a"</code></pre>
+
+      <h2 id="sec-7">7. 本节复盘</h2>
+
+      <details class="qa">
+        <summary>Q1：为什么不能直接用文本编辑器手动去改 <code>.config</code> 里的某一行，而推荐用 <code>menuconfig</code> 或修改 <code>defconfig</code> 后重跑配置？</summary>
+        <div class="qa-body">
+          手动改 <code>.config</code> 不会自动求解 <code>depends on</code> 与 <code>select</code> 依赖关系，极易漏掉子选项或引入冲突；同时如果忘记同步生成 <code>include/config/auto.conf</code> 与 <code>autoconf.h</code>，构建结果还会不一致。正确做法是改完后通过 <code>olddefconfig</code> / <code>menuconfig</code> 求解，再用 <code>savedefconfig</code> 回写精简配置。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：在内核裁剪时，发现某个选项在 <code>menuconfig</code> 里显示 <code>-*-</code> 无法取消勾选，应该怎么查原因？</summary>
+        <div class="qa-body">
+          显示 <code>-*-</code> 说明它被其他已启用的配置项通过 Kconfig 的 <code>select</code> 关键字强制选中了。在 <code>menuconfig</code> 中按 <code>/</code> 搜索该符号，查看 <code>Selected by [y]</code> 列表，先把所有选它的上游驱动关闭，才能取消它。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q3：在板子上运行 <code>lsmod</code> 结果为空，但双路 IMX415 却能正常识别，这矛盾吗？怎么拿出证据？</summary>
+        <div class="qa-body">
+          不矛盾。<code>lsmod</code> 只列出以 <code>=m</code> 编译并动态加载的 <code>.ko</code> 模块；本板 <code>CONFIG_VIDEO_IMX415=y</code> 是内建驱动，已静态链接进 <code>vmlinux</code>。可以通过 <code>zcat /proc/config.gz | grep IMX415</code> 和 <code>ls -l /sys/bus/i2c/drivers/imx415/</code> 拿出直接证据。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q4：<code>auto.conf</code> 和 <code>autoconf.h</code> 都来自 <code>.config</code>，为什么内核要同时生成两份？</summary>
+        <div class="qa-body">
+          两者的消费对象语法不同：<code>auto.conf</code> 使用 Makefile 变量赋值语法（<code>CONFIG_X=y</code>），供 Kbuild 决定编不编译某个 <code>.c</code> 文件；<code>autoconf.h</code> 使用 C 宏语法（<code>#define CONFIG_X 1</code>），供 C 编译器在文件内部裁剪结构体字段或条件代码分支。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="01-01-交叉编译与ELF边界.html">← 上一节：1.1 交叉编译与 ELF 边界</a>
+        <a class="disabled" href="#">下一节：1.3 启动链路与 DTB 匹配（待撰写） →</a>
+      </div>
+
+      <div class="footer">
+        <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
+        <span>章节：1.2 · 更新日期：2026-12-10</span>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>
