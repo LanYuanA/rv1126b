@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>RV1126B 双摄 IMX415 嵌入式 Linux 驱动深度教程</title>
+  <title>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</title>
   <link rel="stylesheet" href="assets/style.css" />
 </head>
 <body>
@@ -12,16 +12,16 @@
     <aside class="sidebar">
       <div class="brand">
         <div class="brand-title">
-          RV1126B 双摄教程
+          RV1126B 双摄开发指南
           <span class="brand-badge">Linux 6.1</span>
         </div>
-        <p class="brand-sub">双 IMX415 · 源码精讲 · 面试深挖（无 MIPI-DSI）</p>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接</p>
       </div>
 
       <div class="nav-group">
         <div class="nav-group-title">总览</div>
         <a class="nav-link active" href="index.html">
-          <span>教程首页与路线图</span>
+          <span>文档首页与总览</span>
           <span class="status-dot done"></span>
         </a>
         <a class="nav-link" href="#hardware-topo">
@@ -29,7 +29,7 @@
           <span class="status-dot done"></span>
         </a>
         <a class="nav-link" href="#roadmap">
-          <span>七大阶段课程大纲</span>
+          <span>七大专题技术目录</span>
           <span class="status-dot done"></span>
         </a>
       </div>
@@ -127,13 +127,13 @@
       </div>
 
       <div class="nav-group">
-        <div class="nav-group-title">第七篇 · 裁剪与面试复盘</div>
+        <div class="nav-group-title">第七篇 · 裁剪与全栈复盘</div>
         <a class="nav-link disabled" href="#part7">
           <span>7.1 无屏内核裁剪与量化对比</span>
           <span class="status-dot todo"></span>
         </a>
         <a class="nav-link disabled" href="#part7">
-          <span>7.2 项目复盘与面试追问手册</span>
+          <span>7.2 全栈架构与故障排查手册</span>
           <span class="status-dot todo"></span>
         </a>
       </div>
@@ -141,46 +141,45 @@
 
     <main class="main">
       <section class="hero">
-        <h1>RV1126B 双摄 IMX415 嵌入式 Linux 驱动深度教程</h1>
+        <h1>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</h1>
         <p>
-          以正点原子式系统化讲解为范本，基于本板 Linux 6.1 SDK 真实源码逐行剖析。目标不是“快点拼出功能”，而是真正掌握通用 Linux 驱动架构、多摄 ISP 与硬件拼接原理、性能观测与排错方法，面试被追问到底也能从容作答。
+          基于 Rockchip RV1126B 与 Linux 6.1 内核，系统拆解双路 4K MIPI-CSI 摄像头全栈技术：从内核构建与设备树机制、V4L2/Media Controller 与 Sensor 驱动、RKISP/RKAIQ 调优、硬件全景拼接（AVS），到 DMC 内存动态调频、ALSA/ASoC 音视频同步与内核裁剪。
         </p>
         <div class="hero-tags">
-          <span class="hero-tag">分支：dual-imx415-tutorial</span>
-          <span class="hero-tag">芯片：Rockchip RV1126B</span>
-          <span class="hero-tag">传感器：双路 Sony IMX415 (4K)</span>
+          <span class="hero-tag">SoC：Rockchip RV1126B</span>
+          <span class="hero-tag">Sensor：双路 Sony IMX415 (4K)</span>
           <span class="hero-tag">内核：Linux 6.1.141</span>
-          <span class="hero-tag">无 MIPI-DSI（RTSP / 离线查看）</span>
+          <span class="hero-tag">视频输出：RTSP / 离线文件（无 MIPI-DSI）</span>
         </div>
       </section>
 
       <div class="stats-grid">
         <div class="stat-card">
-          <div class="stat-label">教程总篇幅</div>
+          <div class="stat-label">文档结构</div>
           <div class="stat-value">7 篇 / 19 节</div>
-          <div class="stat-sub">覆盖底软、多媒体与系统调优</div>
+          <div class="stat-sub">覆盖内核驱动、ISP、拼接与系统调优</div>
         </div>
         <div class="stat-card">
-          <div class="stat-label">当前已完成</div>
+          <div class="stat-label">撰写进度</div>
           <div class="stat-value">0 / 19 节</div>
-          <div class="stat-sub">路线与 HTML 站架设完毕</div>
+          <div class="stat-sub">大纲与硬件拓扑基线已就绪</div>
         </div>
         <div class="stat-card">
-          <div class="stat-label">硬件基线状态</div>
-          <div class="stat-value">双摄待摸底</div>
-          <div class="stat-sub">此前单摄 3-001a 已 4K 出图</div>
+          <div class="stat-label">板端验证基线</div>
+          <div class="stat-value">双摄已识别</div>
+          <div class="stat-sub">i2c3 (3-001a) 与 i2c4 (4-001a) probe 通过</div>
         </div>
         <div class="stat-card">
-          <div class="stat-label">教学推进规则</div>
-          <div class="stat-value">一节一验收</div>
-          <div class="stat-sub">源码读透 + 实测确认再前进</div>
+          <div class="stat-label">源码基线</div>
+          <div class="stat-value">Linux 6.1 SDK</div>
+          <div class="stat-sub">所有代码片段均核对自板级实际源码</div>
         </div>
       </div>
 
       <div class="callout tip">
-        <div class="callout-title">每节课固定讲法（老师带学模式）</div>
+        <div class="callout-title">阅读与实验结构</div>
         <div>
-          每一小节都严格按 <strong>① 硬件背景与问题动机 → ② Linux 子系统通用架构与核心数据结构 → ③ 本板内核/SDK 源码逐行带读 → ④ 设备树属性与生效链 → ⑤ 上板实验与排错记录 → ⑥ 面试高频追问拆解</strong> 展开。每完成一节，都会在本目录 <code>chapters/</code> 下生成独立 HTML 章节并更新首页进度。
+          各章节按统一工程脉络组织：<strong>硬件背景与问题定义 → Linux 子系统架构与核心数据结构 → 内核/SDK 源码逐段剖析 → 设备树配置与生效链 → 板端实测与排错记录 → 核心原理延伸与常见问题</strong>。
         </div>
       </div>
 
@@ -274,7 +273,7 @@
         </svg>
       </div>
 
-      <h2 id="roadmap">二、七大阶段课程大纲</h2>
+      <h2 id="roadmap">二、七大专题技术目录</h2>
 
       <section class="part-card" id="part1">
         <div class="part-header">
@@ -312,7 +311,7 @@
           <h3 class="part-title">第二篇：V4L2 与 Media Controller 框架 + 双路 MIPI-CSI 驱动精讲</h3>
           <span class="badge todo">待开始</span>
         </div>
-        <p class="part-desc">从正点原子式底层框架出发，逐行精读 IMX415 驱动、V4L2/VB2 核心与 Media Controller 异步绑定，吃透双摄并发与同步。</p>
+        <p class="part-desc">从 Linux 驱动模型出发，逐行分析 IMX415 驱动、V4L2/VB2 核心与 Media Controller 异步绑定，掌握双摄并发与帧同步机制。</p>
         <ul class="lesson-list">
           <li class="lesson-item">
             <div class="lesson-left">
@@ -457,10 +456,10 @@
 
       <section class="part-card" id="part7">
         <div class="part-header">
-          <h3 class="part-title">第七篇：Linux Kernel 裁剪、启动优化与面试项目沉淀</h3>
+          <h3 class="part-title">第七篇：Linux Kernel 裁剪、启动优化与全栈工程复盘</h3>
           <span class="badge todo">待开始</span>
         </div>
-        <p class="part-desc">基于无屏双摄业务需求做有数据支撑的内核裁剪，并汇总全栈实测证据与面试深挖话术。</p>
+        <p class="part-desc">面向无屏双摄业务场景做有量化数据支撑的内核裁剪，并汇总全栈架构、关键排错链与性能基线。</p>
         <ul class="lesson-list">
           <li class="lesson-item">
             <div class="lesson-left">
@@ -471,8 +470,8 @@
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">7.2 全栈架构复盘与面试高频追问总手册</span>
-              <span class="lesson-meta">输出：可举证的排错案例、源码调用链速查、简历与面试 STAR 表达</span>
+              <span class="lesson-name">7.2 全栈架构总结与典型故障排查手册</span>
+              <span class="lesson-meta">输出：端到端调用链速查、双摄/拼接/带宽/同步排错案例汇总</span>
             </div>
             <span class="badge todo">未开始</span>
           </li>
@@ -480,8 +479,8 @@
       </section>
 
       <div class="footer">
-        <span>RV1126B 双摄 IMX415 深度学习教程 · 本地 HTML 零依赖版</span>
-        <span>最近更新：2026-12-10（分支 dual-imx415-tutorial 初始化）</span>
+        <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
+        <span>更新日期：2026-12-10</span>
       </div>
     </main>
   </div>
