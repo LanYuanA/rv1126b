@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>X.Y 章节标题 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+    .chapter-nav a.disabled { color: #94a3b8; pointer-events: none; background: var(--surface-alt); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第X篇 · 专题名称</div>
+        <!-- 放置本篇各节链接，当前节加 class="nav-link active" -->
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. 背景与通用架构</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 核心数据结构与 API</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 标准代码骨架</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 回归项目源码与实机实测</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第X篇：专题名称 / <strong>X.Y 章节标题</strong>
+      </div>
+
+      <section class="hero">
+        <h1>X.Y 章节标题</h1>
+        <p>一句话明确本节覆盖的通用 Linux 内核/驱动机制与 RV1126B 项目落地验证。</p>
+        <div class="hero-tags">
+          <span class="hero-tag">核心标签 1</span>
+          <span class="hero-tag">核心标签 2</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 背景与通用架构</h2>
+      <p>...</p>
+
+      <h2 id="sec-2">2. 核心数据结构与 API</h2>
+      <p>...</p>
+
+      <h2 id="sec-3">3. 标准代码骨架</h2>
+      <div class="code-header">
+        <span>示例代码标题</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* 带完整中文注释的标准示例代码 */</code></pre>
+
+      <h2 id="sec-4">4. 回归项目源码与实机实测</h2>
+      <p>...</p>
+
+      <h2 id="sec-5">5. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：直击原理或排错本质的问题？</summary>
+        <div class="qa-body">清晰、有源码或实测支撑的解析。</div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="#">← 上一节</a>
+        <a class="disabled" href="#">下一节 →</a>
+      </div>
+
+      <div class="footer">
+        <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
+        <span>章节：X.Y · 更新日期：YYYY-MM-DD</span>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>
