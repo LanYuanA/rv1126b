@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>2.2 Linux 设备模型与设备树解析机制 · RV1126B 双摄开发指南</title>
+  <title>2.2 Linux 设备模型、Platform 总线与设备树解析机制 · RV1126B 双摄开发指南</title>
   <link rel="stylesheet" href="../assets/style.css" />
   <style>
     .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
@@ -42,79 +42,235 @@
 
       <div class="nav-group">
         <div class="nav-group-title">本节目录</div>
-        <a class="nav-link" href="#sec-1"><span>1. Bus / Device / Driver 分离</span></a>
-        <a class="nav-link" href="#sec-2"><span>2. DTS / DTSI 继承与编译</span></a>
-        <a class="nav-link" href="#sec-3"><span>3. OF 匹配与 probe 生命周期</span></a>
-        <a class="nav-link" href="#sec-4"><span>4. EPROBE_DEFER 延迟探测</span></a>
-        <a class="nav-link" href="#sec-5"><span>5. 本板 sysfs 实测证据</span></a>
-        <a class="nav-link" href="#sec-6"><span>6. 本节复盘</span></a>
+        <a class="nav-link" href="#sec-1"><span>1. 驱动演进与 Bus/Device/Driver</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. probe 到底是谁在什么时候调的</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. Platform 虚拟总线与完整框架</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 设备树语法与 OF 解析 API</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. EPROBE_DEFER 与 devm 托管</span></a>
+        <a class="nav-link" href="#sec-6"><span>6. 回归项目：RV1126B 树形层次</span></a>
+        <a class="nav-link" href="#sec-7"><span>7. 本节复盘</span></a>
       </div>
     </aside>
 
     <main class="main">
       <div class="breadcrumb">
-        <a href="../index.html">首页</a> / 第二篇：Linux 字符设备、内核核心机制与设备模型 / <strong>2.2 Linux 设备模型与设备树解析机制</strong>
+        <a href="../index.html">首页</a> / 第二篇：Linux 字符设备、内核核心机制与设备模型 / <strong>2.2 Linux 设备模型、Platform 总线与设备树解析机制</strong>
       </div>
 
       <section class="hero">
-        <h1>2.2 Linux 设备模型与设备树解析机制</h1>
+        <h1>2.2 Linux 设备模型、Platform 总线与设备树解析机制</h1>
         <p>
-          拆解 Linux 驱动核心如何用 <code>bus / device / driver</code> 实现硬件描述与驱动逻辑解耦，以及设备树节点 <code>imx415_0@1a</code> 如何经 <code>compatible</code> 匹配、触发 <code>probe()</code> 并处理跨子系统的延迟依赖（<code>EPROBE_DEFER</code>）。
+          2.1 节解决了“应用怎么找到驱动”，本节解决“驱动怎么自动发现并绑定硬件”。系统讲清 <code>bus / device / driver</code> 三元模型、<code>probe()</code> 的完整内核触发链、<code>platform_driver</code> 标准代码骨架、设备树核心语法与 <code>of_*</code> 解析 API，以及 <code>EPROBE_DEFER</code> 延迟探测与 <code>devm_*</code> 资源托管，最后回到本板 RV1126B 的 <code>platform → i2c → imx415</code> 实测层次。
         </p>
         <div class="hero-tags">
           <span class="hero-tag">bus / device / driver</span>
-          <span class="hero-tag">of_driver_match_device</span>
-          <span class="hero-tag">modalias: of:Nimx415_0...</span>
-          <span class="hero-tag">EPROBE_DEFER</span>
+          <span class="hero-tag">really_probe 调用链</span>
+          <span class="hero-tag">platform_driver 标准框架</span>
+          <span class="hero-tag">DTS 语法 · OF API · EPROBE_DEFER</span>
         </div>
       </section>
 
-      <h2 id="sec-1">1. 核心思想：Bus / Device / Driver 三方解耦</h2>
+      <h2 id="sec-1">1. 为什么要有 Linux 设备模型与 <code>bus / device / driver</code>？</h2>
       <p>
-        早期嵌入式驱动把寄存器地址、中断号和 GPIO 编号硬编码在 C 文件里，换一块板子就得改驱动源码。Linux 设备模型将硬件与驱动拆成三条独立线：
+        在 2.1 节的演示代码 <code>my_char_demo.c</code> 里，所有硬件参数如果写死在 C 文件中，就会出现一个严重问题：如果一块开发板接了 2 颗 IMX415，另一块板接了 4 颗 IMX415 且引脚和 I2C 总线不同，难道要复制 4 份驱动源码？
+      </p>
+      <p>
+        Linux 驱动模型（以 <code>kobject</code> 与 <code>sysfs</code> 为基石）通过<strong>“分离与分层”</strong>彻底解决了这个问题：
       </p>
       <ul>
-        <li><strong><code>device</code>（硬件描述）</strong>：描述板子上有什么硬件、挂在哪条总线、地址/引脚/时钟是多少——现代 ARM64 平台由设备树（DTB）在启动时自动实例化。</li>
-        <li><strong><code>driver</code>（控制逻辑）</strong>：描述怎么读写该型号芯片的寄存器、怎么响应中断与 V4L2 请求——一份 <code>imx415.c</code> 驱动可以同时驱动任意多颗 IMX415。</li>
-        <li><strong><code>bus</code>（红娘总线，如 <code>platform_bus_type</code>、<code>i2c_bus_type</code>）</strong>：维护设备链表与驱动链表。无论是先注册设备还是先注册驱动，总线都会遍历另一侧调用 <code>bus-&gt;match(dev, drv)</code>；匹配成功即调用 <code>probe()</code> 完成绑定。</li>
+        <li><strong><code>struct device</code>（硬件信息层）</strong>：只描述板卡上实际存在的物理器件（基地址、中断号、I2C 地址、时钟、GPIO）；在 ARM64 Linux 中，它不再手写 C 结构体，而是开机时由内核解析设备树（DTB）自动生成。</li>
+        <li><strong><code>struct device_driver</code>（驱动算法层）</strong>：只写通用的硬件控制逻辑（怎么读写寄存器、怎么注册字符设备或 V4L2 子设备），不包含任何板级硬编码引脚。</li>
+        <li><strong><code>struct bus_type</code>（总线媒婆层）</strong>：维护两条链表——<code>klist_devices</code> 和 <code>klist_drivers</code>。无论是物理总线（I2C、SPI、USB、PCIe）还是虚拟总线（<code>platform</code>），核心职责都是提供 <code>match(dev, drv)</code> 函数，把匹配的 <code>device</code> 和 <code>driver</code> 撮合在一起。</li>
       </ul>
 
-      <h2 id="sec-2">2. 设备树 DTS / DTSI 分层继承结构</h2>
-      <p>本板设备树采用典型的三层覆盖继承，避免重复抄写 SoC 外设基址：</p>
+      <h2 id="sec-2">2. 核心问题：<code>probe()</code> 到底是谁在什么时候调用的？</h2>
+      <p>
+        很多初学者知道“匹配成功会调 <code>probe()</code>”，但讲不清背后完整的内核调用链。实际上存在<strong>两条对称触发路径</strong>，保证“先注册设备还是先注册驱动，最终都能绑定”：
+      </p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 880 215" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 12px;">
+          <defs>
+            <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
+            </marker>
+          </defs>
+          <!-- Path A: device registered -->
+          <rect x="14" y="20" width="215" height="58" rx="8" fill="#eff6ff" stroke="#3b82f6"/>
+          <text x="121" y="44" text-anchor="middle" font-weight="bold" fill="#1e3a8a">路径 A：设备注册（解析 DTB）</text>
+          <text x="121" y="64" text-anchor="middle" fill="#475569">device_add() → bus_probe_device()</text>
+
+          <!-- Path B: driver registered -->
+          <rect x="14" y="130" width="215" height="58" rx="8" fill="#ecfdf5" stroke="#10b981"/>
+          <text x="121" y="154" text-anchor="middle" font-weight="bold" fill="#065f46">路径 B：驱动注册（init / insmod）</text>
+          <text x="121" y="174" text-anchor="middle" fill="#475569">driver_register() → driver_attach()</text>
+
+          <!-- Match -->
+          <rect x="275" y="72" width="195" height="64" rx="8" fill="#f8fafc" stroke="#64748b" stroke-width="1.5"/>
+          <text x="372" y="98" text-anchor="middle" font-weight="bold" fill="#0f172a">bus-&gt;match(dev, drv)</text>
+          <text x="372" y="118" text-anchor="middle" fill="#475569">比对 compatible / id_table / name</text>
+
+          <!-- really_probe -->
+          <rect x="515" y="72" width="170" height="64" rx="8" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.5"/>
+          <text x="600" y="98" text-anchor="middle" font-weight="bold" fill="#5b21b6">really_probe()</text>
+          <text x="600" y="118" text-anchor="middle" fill="#475569">pinctrl_bind_pins() + 绑 dev-&gt;driver</text>
+
+          <!-- drv->probe -->
+          <rect x="725" y="72" width="142" height="64" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.5"/>
+          <text x="796" y="98" text-anchor="middle" font-weight="bold" fill="#92400e">drv-&gt;probe(dev)</text>
+          <text x="796" y="118" text-anchor="middle" fill="#475569">申请资源 · 注册子系统</text>
+
+          <line x1="229" y1="49" x2="272" y2="90" stroke="#3b82f6" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="229" y1="159" x2="272" y2="118" stroke="#10b981" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="470" y1="104" x2="512" y2="104" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="685" y1="104" x2="722" y2="104" stroke="#7c3aed" stroke-width="1.5" marker-end="url(#arr)"/>
+        </svg>
+      </div>
+
+      <p>
+        请特别留意 <code>really_probe()</code>（位于 <code>drivers/base/dd.c</code>）在真正调用你的 <code>drv-&gt;probe()</code> 之前帮我们悄悄做了两件大事：
+      </p>
       <ol>
-        <li><strong>SoC 公共层</strong>（<code>rv1126b.dtsi</code>）：定义 CPU、GIC、CRU、<code>i2c3/4</code>、<code>csi2_dphy0/3</code>、<code>rkcif</code>、<code>rkisp</code>、<code>rkavsp</code> 等所有片上控制器，默认 <code>status = "disabled"</code>；</li>
-        <li><strong>开发板公共层</strong>（<code>rv1126b-alientek.dtsi</code>）：通过引用标签（如 <code>&amp;i2c3</code>、<code>&amp;rkisp_vir0</code>）开启板载外设并挂载双路 <code>imx415_0@1a</code> 与 <code>imx415_1@1a</code>；</li>
-        <li><strong>具体形态层</strong>（<code>rv1126b-alientek-nodisplay.dts</code>）：只需 <code>#include "rv1126b-alientek.dtsi"</code> 并追加 <code>&amp;dsi { status = "disabled"; };</code> 即可覆盖出无屏形态。</li>
+        <li>自动调用 <code>pinctrl_bind_pins(dev)</code>，把设备树里写的 <code>pinctrl-0</code>（default 引脚复用状态）提前配好；如果此时引脚已被其他设备占用，<code>really_probe()</code> 会直接失败返回，连 <code>drv-&gt;probe()</code> 都不会进（这就是 1.4 节里 <code>imx586</code> 报 <code>pin gpio4-9 already requested by 3-001a</code> 的精确发生位置！）；</li>
+        <li>若 <code>drv-&gt;probe()</code> 返回 0，在 <code>/sys/bus/&lt;bus&gt;/drivers/&lt;drv&gt;/</code> 下建立指向该设备的符号链接；若返回非零错误码，则自动触发 <code>devres_release_all(dev)</code> 释放本次 probe 中所有 <code>devm_*</code> 申请的资源。</li>
       </ol>
 
-      <h2 id="sec-3">3. OF 匹配源码与 <code>probe</code> 生命周期</h2>
-      <p>查看 Linux 6.1 <code>platform</code> 与 <code>i2c</code> 总线的核心匹配入口：</p>
+      <h2 id="sec-3">3. Platform 虚拟总线与标准 <code>platform_driver</code> 框架</h2>
+      <p>
+        USB 和 PCIe 总线支持硬件自动枚举（插上去就能读出 VID/PID），但 SoC 内部直接挂在内存总线上的外设（如 GPIO 控制器、I2C 控制器、UART、RKCIF、RKISP、RKAVSP）没有硬件发现协议。Linux 专门发明了一根虚拟总线——<strong><code>platform_bus_type</code></strong> 来统一托管它们。
+      </p>
+      <p>
+        匹配优先级（见 <code>drivers/base/platform.c</code> L1331 <code>platform_match()</code>）：<strong>① 设备树 <code>of_driver_match_device()</code>（最高优先）</strong> → ② ACPI 匹配 → ③ <code>id_table</code> → ④ 名字字符串 <code>dev-&gt;name == drv-&gt;name</code>。
+      </p>
 
       <div class="code-header">
-        <span>kernel-6.1/drivers/base/platform.c（L1331–1342）</span>
+        <span>标准 Platform 驱动完整代码骨架（含 MMIO 映射、IRQ 与设备树属性解析）</span>
         <button class="copy-btn">复制</button>
       </div>
-      <pre><code>1331: static int platform_match(struct device *dev, struct device_driver *drv)
-1332: {
-...
-1341: 	if (of_driver_match_device(dev, drv))
-1342: 		return 1;</code></pre>
+      <pre><code>#include &lt;linux/module.h&gt;
+#include &lt;linux/platform_device.h&gt;
+#include &lt;linux/of.h&gt;
+#include &lt;linux/io.h&gt;
+#include &lt;linux/interrupt.h&gt;
 
-      <p>
-        对于挂在 I2C 总线上的 IMX415，<code>i2c_device_match()</code>（<code>drivers/i2c/i2c-core-base.c</code> L139）同样优先调用 <code>of_driver_match_device(dev, drv)</code>，将设备树节点的 <code>compatible = "sony,imx415"</code> 与驱动中 <code>imx415_of_match[]</code> 逐一比对。匹配成功后执行 <code>probe()</code>；若 <code>probe()</code> 中途失败，驱动必须按逆序释放已申请资源（或使用 <code>devm_*</code> 托管资源由驱动核心自动回收）。
-      </p>
+struct demo_hw {
+	void __iomem *regs;   /* ioremap 后的内核虚拟基址 */
+	int irq;              /* 映射后的 Linux 虚拟中断号 */
+	u32 clock_freq;
+};
 
-      <h2 id="sec-4">4. 依赖还没就绪怎么办？——<code>EPROBE_DEFER</code> 延迟探测</h2>
-      <p>
-        内核启动时驱动初始化顺序并不总是严格按硬件依赖排列：比如 <code>imx415</code> 准备 <code>probe</code> 时，它依赖的 <code>gpio4</code> 控制器或 <code>clk_mipi0_out2io</code> 时钟提供者可能还没初始化完。此时资源获取 API（如 <code>devm_clk_get</code>、<code>devm_gpiod_get</code>）会返回错误码 <code>-EPROBE_DEFER</code>（-517）。
-      </p>
-      <p>
-        驱动只要把 <code>-EPROBE_DEFER</code> 原样向上返回，Linux 驱动核心就会把该设备放进 <code>deferred_probe_pending_list</code> 队列；每当系统中任意其他驱动 <code>probe</code> 成功时，内核重新唤醒队列重试探测，直到依赖满足。
-      </p>
+static int demo_probe(struct platform_device *pdev)
+{
+	struct device *dev = &amp;pdev-&gt;dev;
+	struct demo_hw *hw;
+	int ret;
 
-      <h2 id="sec-5">5. 本板 sysfs 实测证据</h2>
+	/* 1. 申请设备私有结构体（devm 托管：remove 或 probe 失败自动释放） */
+	hw = devm_kzalloc(dev, sizeof(*hw), GFP_KERNEL);
+	if (!hw)
+		return -ENOMEM;
+
+	/* 2. 读取设备树 reg 属性并完成 ioremap 映射（直接拿到可 readl/writel 的指针） */
+	hw-&gt;regs = devm_platform_ioremap_resource(pdev, 0);
+	if (IS_ERR(hw-&gt;regs))
+		return PTR_ERR(hw-&gt;regs);
+
+	/* 3. 读取设备树 interrupts 属性并转换为 Linux IRQ 号 */
+	hw-&gt;irq = platform_get_irq(pdev, 0);
+	if (hw-&gt;irq &lt; 0)
+		return hw-&gt;irq;
+
+	/* 4. 读取设备树自定义属性 */
+	ret = of_property_read_u32(dev-&gt;of_node, "clock-frequency", &amp;hw-&gt;clock_freq);
+	if (ret)
+		hw-&gt;clock_freq = 100000; /* 缺省值 */
+
+	/* 5. 将私有结构体挂载到 pdev，供 remove/suspend 时取回 */
+	platform_set_drvdata(pdev, hw);
+
+	/* 此处继续注册字符设备 / V4L2 / I2C adapter 等上层子系统 ... */
+	dev_info(dev, "demo_hw probed, irq=%d, freq=%u\n", hw-&gt;irq, hw-&gt;clock_freq);
+	return 0;
+}
+
+static int demo_remove(struct platform_device *pdev)
+{
+	/* 注销上层子系统、停止硬件 DMA；devm_* 申请的内存/映射会自动回收 */
+	return 0;
+}
+
+/* 设备树匹配表：必须与 DTS 节点中的 compatible 字符串精确一致 */
+static const struct of_device_id demo_of_match[] = {
+	{ .compatible = "vendor,demo-hw" },
+	{ /* sentinel */ }
+};
+MODULE_DEVICE_TABLE(of, demo_of_match);
+
+static struct platform_driver demo_driver = {
+	.probe  = demo_probe,
+	.remove = demo_remove,
+	.driver = {
+		.name           = "demo-hw",
+		.of_match_table = demo_of_match,
+	},
+};
+
+/* 宏展开等价于 module_init(platform_driver_register) + module_exit(platform_driver_unregister) */
+module_platform_driver(demo_driver);
+MODULE_LICENSE("GPL");</code></pre>
+
+      <h2 id="sec-4">4. 设备树（DTS / DTSI / DTB）核心语法与常用 OF API</h2>
+      <p>设备树本质是一棵描述板级硬件拓扑的树形数据结构，由宿主工具 <code>dtc</code> 编译为二进制 <code>.dtb</code>，在开机时由 U-Boot 传入内核。</p>
+
+      <table>
+        <thead>
+          <tr><th>核心属性 / 语法</th><th>含义与编码规则</th><th>驱动常用解析 API</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>compatible = "sony,imx415";</code></td>
+            <td><strong>“厂商,型号”</strong>字符串列表（按从具体到通用排序），总线匹配的第一依据。</td>
+            <td>驱动填充 <code>of_device_id</code>，由内核核心自动匹配</td>
+          </tr>
+          <tr>
+            <td><code>reg = &lt;0x0 0x21120000 0x0 0x1000&gt;;</code></td>
+            <td>描述寄存器地址与长度（或 I2C 从机地址如 <code>&lt;0x1a&gt;</code>），每项占几个 32-bit cell 由父节点的 <code>#address-cells</code> 与 <code>#size-cells</code> 决定。</td>
+            <td><code>devm_platform_ioremap_resource(pdev, idx)</code> / <code>of_address_to_resource()</code></td>
+          </tr>
+          <tr>
+            <td><code>status = "okay" / "disabled";</code></td>
+            <td>控制该硬件节点是否启用；为 <code>"disabled"</code> 时内核不会为其生成 <code>device</code>，也不会触发 <code>probe</code>。</td>
+            <td>内核枚举阶段自动过滤</td>
+          </tr>
+          <tr>
+            <td><code>&amp;label { ... };</code> 与 <code>phandle</code></td>
+            <td>节点引用机制：前者用于板级 <code>.dts</code> 覆盖 SoC <code>.dtsi</code> 的同名节点；后者在属性中引用其他提供者节点（如 <code>&lt;&amp;cru CLK_MIPI0_OUT2IO&gt;</code>）。</td>
+            <td><code>of_parse_phandle()</code> / 各子系统封装 API</td>
+          </tr>
+          <tr>
+            <td>自定义整型/字符串属性</td>
+            <td>如 <code>rockchip,camera-module-index = &lt;0&gt;;</code>、<code>rockchip,camera-module-facing = "back";</code></td>
+            <td><code>of_property_read_u32()</code> / <code>of_property_read_string()</code> / <code>of_property_read_bool()</code></td>
+          </tr>
+          <tr>
+            <td><code>port / endpoint / remote-endpoint</code></td>
+            <td>OF Graph 标准图描述，用于把 Sensor、D-PHY、CSI-2、CIF、ISP 串成视频数据流拓扑（第三篇详讲）。</td>
+            <td><code>fwnode_graph_get_next_endpoint()</code> / <code>v4l2_async</code></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2 id="sec-5">5. <code>EPROBE_DEFER</code> 延迟探测与 <code>devm_*</code> 资源托管</h2>
+      <ul>
+        <li><strong><code>-EPROBE_DEFER</code>（-517）</strong>：Linux 启动时驱动初始化顺序并不严格按硬件拓扑排列。如果 <code>imx415</code> 准备 probe 时，它依赖的 <code>gpio4</code> 或 <code>cru</code> 时钟还没初始化完成，<code>devm_clk_get()</code> / <code>devm_gpiod_get()</code> 会返回 <code>-EPROBE_DEFER</code>。驱动只需原样返回该错误码，内核就会把设备放入延迟队列，待其他驱动 probe 完成后自动重试。</li>
+        <li><strong><code>devm_*</code>（Managed Device Resources）</strong>：几乎所有现代驱动都用 <code>devm_kzalloc</code>、<code>devm_ioremap_resource</code>、<code>devm_clk_get</code>、<code>devm_gpiod_get</code> 替代裸 API。它们把资源挂在 <code>dev-&gt;devres_head</code> 链表上，无论 <code>probe()</code> 在第几步失败退出，还是设备被 <code>remove/unbind</code>，内核都会按<strong>申请的逆序自动释放</strong>，大幅减少内存与资源泄漏。</li>
+      </ul>
+
+      <h2 id="sec-6">6. 回归项目：RV1126B 设备树三层继承与 sysfs 实测</h2>
+      <p>本板设备树严格按三层组织：<code>rv1126b.dtsi</code>（SoC 片上控制器，默认 disabled）→ <code>rv1126b-alientek.dtsi</code>（开启 <code>&amp;i2c3/&amp;i2c4</code> 并挂双路 <code>imx415</code>、<code>&amp;rkcif</code>、<code>&amp;rkisp</code>、<code>&amp;rkavsp</code>）→ <code>rv1126b-alientek-nodisplay.dts</code>（仅覆盖 <code>&amp;dsi { status = "disabled"; };</code>）。</p>
+      <p>在板端执行 sysfs 查询，可以亲眼看到 <strong>platform 总线 → I2C 总线 → 从设备</strong> 的完整父子拓扑：</p>
       <div class="code-header">
-        <span>板端实测：/sys/bus/i2c/devices/ 下的真实拓扑与 modalias</span>
+        <span>板端实测：/sys/bus/i2c/devices/ 拓扑与 modalias</span>
         <button class="copy-btn">复制</button>
       </div>
       <pre><code># ls -l /sys/bus/i2c/devices/3-001a /sys/bus/i2c/devices/4-001a
@@ -124,21 +280,35 @@
 # cat /sys/bus/i2c/devices/3-001a/modalias
 of:Nimx415_0T(null)Csony,imx415</code></pre>
       <p>
-        从符号链接可以一眼看出完整的父子总线层次：<code>platform</code> 总线上的控制器 <code>21120000.i2c</code> 注册出 <code>i2c-3</code> 适配器，其下枚举出从设备 <code>3-001a</code>，而 <code>modalias</code> 中的 <code>Csony,imx415</code> 正是设备树传入的 <code>compatible</code> 字符串。
+        可以看到：物理基址为 <code>0x21120000</code> 的 I2C3 控制器本身是一个 <code>platform_device</code>；它的驱动 <code>i2c-rk3x.c</code> 通过 <code>platform_driver</code> 完成 probe 后，解析其子节点 <code>imx415_0@1a</code> 并在 I2C 总线上注册出 <code>3-001a</code>，最终触发 <code>imx415.c</code> 的 probe。
       </p>
 
-      <h2 id="sec-6">6. 本节复盘</h2>
+      <h2 id="sec-7">7. 本节复盘</h2>
       <details class="qa">
-        <summary>Q1：在 <code>/sys/bus/i2c/devices/</code> 下看到了 <code>4-001a</code> 目录，但该目录下没有 <code>driver</code> 符号链接，应该如何区分“驱动没编进内核”和“probe 执行失败”？</summary>
+        <summary>Q1：为什么片上外设（如 <code>21120000.i2c</code>、<code>rkisp</code>）需要 <code>platform</code> 虚拟总线，而 <code>imx415</code> 挂在 <code>i2c</code> 总线上？</summary>
         <div class="qa-body">
-          先查 <code>/sys/bus/i2c/drivers/imx415/</code> 是否存在：若不存在，说明驱动未编译或模块未加载；若存在但 <code>4-001a</code> 下无 <code>driver</code> 链接，则说明 <code>match</code> 没对上（核对 <code>modalias</code> 与驱动 <code>of_match_table</code>）或 <code>probe()</code> 返回了非零错误码（查 <code>dmesg | grep 4-001a</code> 看具体报错）。
+          片上外设直接挂载在 SoC 内部内存总线上，缺乏像 USB/PCIe 那样的硬件枚举机制，内核用虚拟的 <code>platform</code> 总线统一管理它们的设备树解析与 <code>match/probe</code>；而 <code>imx415</code> 在物理上通过 I2C 线挂在 <code>i2c-3</code> 控制器下方，属于 I2C 总线从设备，因此由 <code>i2c_bus_type</code> 负责匹配与生命周期管理。
         </div>
       </details>
 
       <details class="qa">
-        <summary>Q2：应用层循环 <code>open("/dev/video23")</code> 一百次，内核会执行一百次 <code>imx415_probe()</code> 吗？</summary>
+        <summary>Q2：在 <code>/sys/bus/i2c/devices/</code> 下能看到 <code>4-001a</code>，但它下面没有 <code>driver</code> 软链接，怎么按步骤排查？</summary>
         <div class="qa-body">
-          不会。<code>probe()</code> 只在设备与驱动在总线上完成绑定时执行一次（通常在开机枚举或模块加载时）；应用反复 <code>open()</code> 调用的是字符设备的 <code>fops-&gt;open</code>，与总线 <code>probe()</code> 处于完全不同的生命周期层级。
+          ① 检查 <code>/sys/bus/i2c/drivers/imx415/</code> 是否存在（确认驱动已编入或已 <code>insmod</code>）；② 对比 <code>cat /sys/bus/i2c/devices/4-001a/modalias</code> 与驱动的 <code>of_match_table</code> 看 <code>compatible</code> 是否拼写一致；③ 查 <code>dmesg | grep 4-001a</code> 看是否进入 <code>really_probe</code> 后在 pinctrl 或 <code>probe()</code> 中返回了错误码（或卡在 <code>/sys/kernel/debug/devices_deferred</code> 延迟探测队列中）。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q3：全用 <code>devm_*</code> 托管资源之后，驱动的 <code>remove()</code> 函数是不是就可以什么都不写了？</summary>
+        <div class="qa-body">
+          不是！<code>devm_*</code> 只负责回收内存、映射、时钟/GPIO 句柄等内核对象，<strong>不会替你停止正在运行的硬件 DMA 或注销未托管的上层子系统接口</strong>。如果在释放内存前不先关停硬件流（<code>stream off</code>）和禁用中断，正在向 DDR 写数据的硬件或延迟到达的中断就会踩踏已释放的内存导致系统崩溃。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q4：应用层反复 <code>open("/dev/video23")</code> 一百次，会触发一百次 <code>probe()</code> 吗？</summary>
+        <div class="qa-body">
+          不会。<code>probe()</code> 属于总线设备模型层，只在设备与驱动首次完成绑定时执行一次；<code>open()</code> 属于 VFS 文件会话层，调用的是 <code>file_operations-&gt;open</code>，二者完全属于不同层级。
         </div>
       </details>
 
@@ -149,7 +319,7 @@ of:Nimx415_0T(null)Csony,imx415</code></pre>
 
       <div class="footer">
         <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
-        <span>章节：2.2 · 更新日期：2026-12-11</span>
+        <span>章节：2.2 · 深度重写版 · 更新日期：2026-12-11</span>
       </div>
     </main>
   </div>
