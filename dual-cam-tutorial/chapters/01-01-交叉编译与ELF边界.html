@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>1.1 宿主与目标机环境、交叉编译工具链与 ELF 产物边界 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+    .chapter-nav a.disabled { color: #94a3b8; pointer-events: none; background: var(--surface-alt); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html">
+          <span>文档首页与总览</span>
+          <span class="status-dot done"></span>
+        </a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第一篇 · 构建与启动链路</div>
+        <a class="nav-link active" href="01-01-交叉编译与ELF边界.html">
+          <span>1.1 交叉编译与 ELF 边界</span>
+          <span class="status-dot wip"></span>
+        </a>
+        <a class="nav-link disabled" href="#"><span>1.2 Kconfig 与 Kbuild 机制</span><span class="status-dot todo"></span></a>
+        <a class="nav-link disabled" href="#"><span>1.3 启动链路与 DTB 匹配</span><span class="status-dot todo"></span></a>
+        <a class="nav-link disabled" href="#"><span>1.4 双路 IMX415 上电基线</span><span class="status-dot todo"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. 为什么需要两套编译器</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 宿主与目标机环境对照</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 内核 Makefile 源码剖析</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 四类产物的 ELF 边界</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 宿主依赖缺失排错实录</span></a>
+        <a class="nav-link" href="#sec-6"><span>6. 动手验证命令</span></a>
+        <a class="nav-link" href="#sec-7"><span>7. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第一篇：开发环境、内核构建与启动链路 / <strong>1.1 宿主与目标机环境、交叉编译工具链与 ELF 产物边界</strong>
+      </div>
+
+      <section class="hero">
+        <h1>1.1 宿主与目标机环境、交叉编译工具链与 ELF 产物边界</h1>
+        <p>
+          厘清一次 Linux 内核构建中“运行在 x86_64 宿主上的辅助工具”与“运行在 ARM64 目标板上的内核镜像”的严格边界，掌握顶层 Makefile 变量分工、ELF 格式判定方法以及宿主构建报错的定位思路。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">宿主：WSL2 Ubuntu x86_64</span>
+          <span class="hero-tag">目标：RV1126B AArch64</span>
+          <span class="hero-tag">源码：kernel-6.1/Makefile</span>
+          <span class="hero-tag">产物：conf / vmlinux / Image / dtb</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 问题定义：为什么编一个 ARM64 内核需要两套编译器？</h2>
+      <p>
+        嵌入式 Linux 开发中，代码编写和编译通常在算力较强的 <strong>宿主机（Host，如 x86_64 WSL2 / Linux PC）</strong> 上完成，而最终产物运行在 <strong>目标机（Target，如 ARM64 架构的 RV1126B 开发板）</strong> 上。由于两者的 CPU 指令集（ISA）、寄存器宽度、ABI 和标准库完全不同，x86_64 原生编译器 <code>gcc</code> 编译出的机器码无法在 ARM64 处理器上执行，因此需要<strong>交叉编译器（Cross Compiler）</strong>——它自身是 x86_64 程序（在宿主机运行），但输出的机器码是 AArch64 指令（给目标机运行）。
+      </p>
+      <p>
+        然而，编译 Linux 内核并不是简单的“把所有 <code>.c</code> 文件喂给交叉编译器”。内核构建系统在真正编译驱动代码之前，必须先在宿主机上现场编译并运行一批<strong>宿主辅助程序（Host Programs）</strong>：
+      </p>
+      <ul>
+        <li><code>scripts/kconfig/conf</code> / <code>mconf</code>：解析 <code>Kconfig</code> 和 <code>defconfig</code>，生成 <code>.config</code> 与 <code>include/generated/autoconf.h</code>；</li>
+        <li><code>scripts/dtc/dtc</code>：设备树编译器，把文本格式的 <code>.dts/.dtsi</code> 编译成二进制 <code>.dtb</code>；</li>
+        <li><code>scripts/mod/modpost</code>：检查内核模块符号导出与版本依赖；</li>
+        <li><code>scripts/extract-cert</code> / <code>sign-file</code>：处理内核证书与模块签名（因此会依赖宿主机的 OpenSSL 头文件和库）。</li>
+      </ul>
+      <p>
+        这些辅助程序需要在编译期间<strong>立刻在 WSL 宿主机上执行</strong>，所以它们必须由宿主机原生编译器（<code>HOSTCC</code>）编译成 <strong>x86_64 ELF</strong>；而真正的内核与驱动源码则由交叉编译器（<code>CC = $(CROSS_COMPILE)gcc</code>）编译成 <strong>AArch64</strong> 目标代码。
+      </p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 860 220" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 12.5px;">
+          <defs>
+            <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
+            </marker>
+          </defs>
+
+          <!-- Host Lane -->
+          <rect x="16" y="18" width="828" height="84" rx="10" fill="#eff6ff" stroke="#93c5fd" stroke-dasharray="4 3"/>
+          <text x="30" y="38" font-weight="bold" fill="#1e3a8a">宿主侧（Host · WSL x86_64）：使用 HOSTCC / HOSTCFLAGS / HOSTLDFLAGS</text>
+
+          <rect x="30" y="50" width="170" height="40" rx="6" fill="#ffffff" stroke="#3b82f6"/>
+          <text x="115" y="74" text-anchor="middle" fill="#0f172a">gcc 13.3.0 + flex/bison/m4</text>
+
+          <rect x="245" y="50" width="230" height="40" rx="6" fill="#ffffff" stroke="#3b82f6"/>
+          <text x="360" y="74" text-anchor="middle" fill="#0f172a">conf / dtc / modpost (x86_64 ELF)</text>
+
+          <rect x="520" y="50" width="305" height="40" rx="6" fill="#ffffff" stroke="#3b82f6"/>
+          <text x="672" y="74" text-anchor="middle" fill="#0f172a">生成 .config / autoconf.h / *.dtb（编译期运行）</text>
+
+          <line x1="200" y1="70" x2="242" y2="70" stroke="#3b82f6" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="475" y1="70" x2="517" y2="70" stroke="#3b82f6" stroke-width="1.5" marker-end="url(#arr)"/>
+
+          <!-- Target Lane -->
+          <rect x="16" y="120" width="828" height="84" rx="10" fill="#ecfdf5" stroke="#6ee7b7" stroke-dasharray="4 3"/>
+          <text x="30" y="140" font-weight="bold" fill="#065f46">目标侧（Target · RV1126B ARM64）：使用 ARCH=arm64 + CROSS_COMPILE</text>
+
+          <rect x="30" y="152" width="195" height="40" rx="6" fill="#ffffff" stroke="#10b981"/>
+          <text x="127" y="176" text-anchor="middle" fill="#0f172a">aarch64-none-linux-gnu-gcc</text>
+
+          <rect x="270" y="152" width="215" height="40" rx="6" fill="#ffffff" stroke="#10b981"/>
+          <text x="377" y="176" text-anchor="middle" fill="#0f172a">vmlinux (AArch64 ELF) + *.ko</text>
+
+          <rect x="530" y="152" width="295" height="40" rx="6" fill="#ffffff" stroke="#10b981"/>
+          <text x="677" y="176" text-anchor="middle" fill="#0f172a">objcopy → arch/arm64/boot/Image（板端运行）</text>
+
+          <line x1="225" y1="172" x2="267" y2="172" stroke="#10b981" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="485" y1="172" x2="527" y2="172" stroke="#10b981" stroke-width="1.5" marker-end="url(#arr)"/>
+        </svg>
+      </div>
+
+      <h2 id="sec-2">2. 本机宿主与目标机环境实测对照</h2>
+      <p>以下数据均采集自当前工作区 WSL 与 RV1126B 开发板实测结果：</p>
+      <table>
+        <thead>
+          <tr>
+            <th>维度</th>
+            <th>宿主机（Host）</th>
+            <th>目标机（Target）</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>硬件与架构</td>
+            <td>PC / WSL2 Ubuntu（<code>x86_64</code>）</td>
+            <td>Alientek RV1126B Board（<code>aarch64</code>）</td>
+          </tr>
+          <tr>
+            <td>编译器</td>
+            <td><code>gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0</code></td>
+            <td><code>aarch64-none-linux-gnu-gcc 10.3.1 20210621</code>（SDK 预置）</td>
+          </tr>
+          <tr>
+            <td>工具链路径</td>
+            <td>系统默认 <code>/usr/bin/gcc</code></td>
+            <td><code>atk_dlrv1126b_linux6.1_sdk/prebuilts/gcc/linux-x86/aarch64/gcc-arm-10.3-2021.07-x86_64-aarch64-none-linux-gnu/bin/</code></td>
+          </tr>
+          <tr>
+            <td>内核变量入口</td>
+            <td><code>HOSTCC</code> / <code>HOSTCFLAGS</code> / <code>HOSTLDFLAGS</code></td>
+            <td><code>ARCH=arm64</code> / <code>CROSS_COMPILE</code> / <code>CC</code> / <code>LD</code> / <code>OBJCOPY</code></td>
+          </tr>
+          <tr>
+            <td>典型产物</td>
+            <td><code>scripts/kconfig/conf</code>、<code>scripts/dtc/dtc</code></td>
+            <td><code>vmlinux</code>、<code>arch/arm64/boot/Image</code>、<code>*.ko</code>、<code>*.dtb</code></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="callout warn">
+        <div class="callout-title">常见误区：为什么执行 <code>alientek_rv1126b_defconfig</code> 时也必须传 <code>CROSS_COMPILE</code>？</div>
+        <div>
+          很多人以为 <code>make defconfig</code> 只生成配置文件、不编译内核代码，所以不传 <code>CROSS_COMPILE</code>。这是错的！现代 Linux Kconfig 中包含大量 <code>$(cc-option,...)</code>、<code>$(cc-ifversion,...)</code> 编译器能力探测宏（例如检测编译器是否支持某种栈保护或指令集选项）。如果不传 <code>CROSS_COMPILE</code>，Kconfig 会默认调用宿主机的 <code>x86_64 gcc 13.3.0</code> 去探测特性，导致生成的 <code>.config</code> 与真正用 <code>aarch64 gcc 10.3.1</code> 编译时的配置出现偏差。
+        </div>
+      </div>
+
+      <h2 id="sec-3">3. 内核 Makefile 源码逐行剖析</h2>
+      <p>
+        打开本板 SDK 顶层内核构建脚本 <code>kernel-6.1/Makefile</code>，可以看到内核构建系统是如何把“宿主工具链”与“目标工具链”完全隔离在两套变量体系里的：
+      </p>
+
+      <div class="code-header">
+        <span>atk_dlrv1126b_linux6.1_sdk/kernel-6.1/Makefile（L403, L455–509）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>403: ARCH		?= $(SUBARCH)
+...
+455: HOSTCC	= gcc
+456: HOSTCXX	= g++
+...
+482: KBUILD_HOSTCFLAGS   := $(KBUILD_USERHOSTCFLAGS) $(HOST_LFS_CFLAGS) $(HOSTCFLAGS)
+486: KBUILD_HOSTLDFLAGS  := $(HOST_LFS_LDFLAGS) $(HOSTLDFLAGS)
+...
+501: CC		= $(CROSS_COMPILE)gcc
+502: LD		= $(CROSS_COMPILE)ld
+503: AR		= $(CROSS_COMPILE)ar
+504: NM		= $(CROSS_COMPILE)nm
+505: OBJCOPY	= $(CROSS_COMPILE)objcopy
+506: OBJDUMP	= $(CROSS_COMPILE)objdump
+507: READELF	= $(CROSS_COMPILE)readelf
+508: STRIP	= $(CROSS_COMPILE)strip</code></pre>
+
+      <ul>
+        <li><strong>L403</strong>：若命令行不显式指定 <code>ARCH=arm64</code>，<code>ARCH</code> 会退回宿主机架构 <code>$(SUBARCH)</code>（即 <code>x86_64</code>），构建系统就会去读 <code>arch/x86/</code> 而不是 <code>arch/arm64/</code>。</li>
+        <li><strong>L455–486</strong>：<code>HOSTCC</code> 默认固定为宿主机 <code>gcc</code>；命令行传入的 <code>HOSTCFLAGS</code> 和 <code>HOSTLDFLAGS</code> 只会追加到 <code>KBUILD_HOSTCFLAGS</code> / <code>KBUILD_HOSTLDFLAGS</code>，<strong>完全不会污染目标 ARM64 内核的编译参数</strong>。</li>
+        <li><strong>L501–508</strong>：所有目标构建工具全部拼接 <code>$(CROSS_COMPILE)</code> 前缀。当传入 <code>CROSS_COMPILE=.../aarch64-none-linux-gnu-</code> 时，<code>CC</code>、<code>LD</code>、<code>OBJCOPY</code> 全部自动切换为 ARM64 交叉工具链。</li>
+      </ul>
+
+      <p>再看 <code>vmlinux</code> 是如何一步变成可启动内核映像 <code>Image</code> 的：</p>
+
+      <div class="code-header">
+        <span>atk_dlrv1126b_linux6.1_sdk/kernel-6.1/arch/arm64/boot/Makefile（L17–22）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>17: OBJCOPYFLAGS_Image :=-O binary -R .note -R .note.gnu.build-id -R .comment -S
+18:
+19: targets := Image Image.bz2 Image.gz Image.lz4 Image.lzma Image.lzo Image.zst
+20:
+21: $(obj)/Image: vmlinux FORCE
+22: 	$(call if_changed,objcopy)</code></pre>
+
+      <ul>
+        <li><strong><code>-O binary</code></strong>：丢弃 ELF 文件头与节头表，直接按内存布局展开为纯二进制镜像；</li>
+        <li><strong><code>-R .note -R .note.gnu.build-id -R .comment</code></strong>：移除不需要加载到板端内存的注释与 BuildID 节；</li>
+        <li><strong><code>-S</code></strong>：剥离全部符号表与重定位信息（strip），让最终 <code>Image</code> 体积大幅缩小，便于 Bootloader 搬运到 DDR 执行。</li>
+      </ul>
+
+      <h2 id="sec-4">4. 四类核心产物的 ELF 与格式边界</h2>
+      <p>
+        对本机基线构建目录 <code>output/kernel-baseline/normal/</code> 下的四类产物执行 <code>file</code> 与 <code>readelf -h</code>，实测结果如下：
+      </p>
+
+      <div class="code-header">
+        <span>实测输出：file 与 readelf -h 对照</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>scripts/kconfig/conf:
+  ELF 64-bit LSB pie executable, x86-64, dynamically linked,
+  interpreter /lib64/ld-linux-x86-64.so.2, not stripped
+  Machine: Advanced Micro Devices X86-64
+
+vmlinux:
+  ELF 64-bit LSB pie executable, ARM aarch64, statically linked,
+  with debug_info, not stripped
+  Machine: AArch64
+  Entry point address: 0xffffffc008000000
+
+arch/arm64/boot/Image:
+  Linux kernel ARM64 boot executable Image, little-endian, 4K pages
+
+arch/arm64/boot/dts/rockchip/rv1126b-alientek-mipi720x1280.dtb:
+  Device Tree Blob version 17, size=186698, boot CPU=0</code></pre>
+
+      <table>
+        <thead>
+          <tr>
+            <th>产物</th>
+            <th>格式与架构</th>
+            <th>运行位置</th>
+            <th>核心职责与常见误区</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>scripts/kconfig/conf</code></td>
+            <td>x86-64 动态链接 ELF</td>
+            <td>宿主机（WSL）</td>
+            <td>配置解析器；若它报缺库或语法错，问题在宿主机环境，换交叉编译器无用。</td>
+          </tr>
+          <tr>
+            <td><code>vmlinux</code></td>
+            <td>AArch64 静态链接 ELF（含 <code>debug_info</code>）</td>
+            <td>不直接烧录</td>
+            <td>内核完整 ELF，入口为内核虚拟地址 <code>0xffffffc008000000</code>；用于 <code>addr2line</code>、<code>objdump</code>、Oops 栈回溯反查源码行号。</td>
+          </tr>
+          <tr>
+            <td><code>arch/arm64/boot/Image</code></td>
+            <td>ARM64 裸二进制 Boot Image（约 39 MiB）</td>
+            <td>目标板 DDR</td>
+            <td>由 <code>vmlinux</code> 经 <code>objcopy</code> 剥离生成；仍需与 DTB/资源打包成 <code>boot.img</code>（FIT 等格式）才能写入 boot 分区，不能直接 <code>dd</code> 覆盖。</td>
+          </tr>
+          <tr>
+            <td><code>*.dtb</code></td>
+            <td>Device Tree Blob v17（扁平设备树）</td>
+            <td>由 Bootloader 传入内核</td>
+            <td>硬件拓扑描述文件；与架构指令集无关，只描述板级外设地址、引脚、时钟与连接关系。</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2 id="sec-5">5. 工程排错实录：宿主依赖缺失与 <code>HOSTCFLAGS</code></h2>
+      <p>在当前 WSL 环境下首次编译 RV1126B 基线内核时，依次遇到三类典型报错：</p>
+      <ol>
+        <li><strong>缺少 <code>flex</code> / <code>bison</code></strong>：Kconfig 与 DTC 在编译前需要词法/语法分析生成器把 <code>.l</code> / <code>.y</code> 文件转成 C 源码；</li>
+        <li><strong>补齐 <code>bison</code> 后报缺 <code>m4</code></strong>：<code>bison</code> 内部通过子进程调用宏处理器 <code>m4</code>，因此不仅要把可执行文件加入 <code>PATH</code>，还需显式指定 <code>M4</code> 与 <code>BISON_PKGDATADIR</code>；</li>
+        <li><strong>缺少 OpenSSL 架构相关头文件</strong>：编译宿主工具（如 <code>scripts/extract-cert</code>）时，Ubuntu 将 <code>openssl/opensslconf.h</code> 放在 <code>/usr/include/x86_64-linux-gnu/</code> 下，仅加 <code>-I.../usr/include</code> 不够，还必须补充 <code>-I.../usr/include/x86_64-linux-gnu</code>。</li>
+      </ol>
+
+      <div class="callout">
+        <div class="callout-title">非侵入式解决策略（无须改宿主机系统包）</div>
+        <div>
+          通过 <code>apt-get download</code> 下载对应 Ubuntu <code>.deb</code> 包并用 <code>dpkg-deb -x</code> 解压到 <code>output/kernel-baseline/host/</code>，再借助 <code>PATH</code>、<code>HOSTCFLAGS</code> 和 <code>HOSTLDFLAGS</code> 注入给宿主编译阶段。因为只修改了 <code>HOST*</code> 变量，所以<strong>不会改变目标 ARM64 内核镜像的任何机器码或头文件依赖</strong>。
+        </div>
+      </div>
+
+      <h2 id="sec-6">6. 动手验证命令</h2>
+      <p>在 WSL 终端执行以下命令，亲自核对宿主机工具、交叉编译器以及已编译产物的 ELF 头信息：</p>
+
+      <div class="code-header">
+        <span>WSL 终端只读核对命令</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code># 1. 核对宿主编译器与交叉编译器版本
+uname -m
+gcc --version | head -n 1
+/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/prebuilts/gcc/linux-x86/aarch64/gcc-arm-10.3-2021.07-x86_64-aarch64-none-linux-gnu/bin/aarch64-none-linux-gnu-gcc --version | head -n 1
+
+# 2. 对比宿主工具 conf、目标 ELF vmlinux、裸镜像 Image 与设备树 dtb 的文件类型
+OUT=/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/output/kernel-baseline/normal
+file "$OUT/scripts/kconfig/conf" "$OUT/vmlinux" "$OUT/arch/arm64/boot/Image" "$OUT/arch/arm64/boot/dts/rockchip/rv1126b-alientek-mipi720x1280.dtb"
+
+# 3. 读取 ELF 头，确认 Machine 与 Entry point 差异
+readelf -h "$OUT/scripts/kconfig/conf" | grep -E "Class:|Machine:"
+readelf -h "$OUT/vmlinux" | grep -E "Class:|Machine:|Entry"</code></pre>
+
+      <h2 id="sec-7">7. 本节复盘</h2>
+
+      <details class="qa">
+        <summary>Q1：内核编译日志里出现 <code>HOSTCC scripts/extract-cert</code> 报错，更换更高版本的 <code>CROSS_COMPILE</code> 交叉工具链能解决吗？</summary>
+        <div class="qa-body">
+          不能。前缀 <code>HOSTCC</code> 明确表示该文件由宿主机原生编译器（<code>gcc</code>）编译并将在宿主机运行，与 <code>CROSS_COMPILE</code> 无关。应排查宿主机编译器版本、<code>HOSTCFLAGS</code>/<code>HOSTLDFLAGS</code> 头文件与库路径（如 OpenSSL 开发包）。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：执行 <code>make ARCH=arm64 alientek_rv1126b_defconfig</code> 时漏传 <code>CROSS_COMPILE</code>，会带来什么隐患？</summary>
+        <div class="qa-body">
+          Kconfig 中的 <code>$(cc-option,...)</code> 等宏会默认调用宿主机 <code>x86_64 gcc</code> 做特性探测，导致生成的 <code>.config</code> 反映的是宿主编译器能力而非目标交叉编译器能力，可能引起后续编译选项不兼容或配置与目标板运行配置产生差异。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q3：既然板子上最终运行的是 <code>Image</code>，为什么构建过程要先生成体积大得多的 <code>vmlinux</code>？</summary>
+        <div class="qa-body">
+          <code>vmlinux</code> 是链接器 <code>ld</code> 生成的完整 AArch64 ELF 文件，保留了全部符号表与 DWARF 调试信息；<code>Image</code> 是对其执行 <code>objcopy -O binary -S</code> 剥离后的纯二进制映像。当板端发生内核 Oops/Panic 时，需要依靠 <code>vmlinux</code> 配合 <code>addr2line</code> / <code>objdump</code> 将崩溃地址还原为具体的 C 源码文件名与行号。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q4：编译生成了 <code>Image</code> 和 <code>*.dtb</code> 且退出码为 0，是否意味着直接烧录就能正常启动并点亮摄像头？</summary>
+        <div class="qa-body">
+          不能。第一，<code>Image</code> 和 <code>*.dtb</code> 还需要按 Rockchip 启动链要求打包为目标分区镜像（如 FIT <code>boot.img</code>）；第二，编译通过只证明语法和链接正确，不能证明所选 DTB 与实际硬件板型/模组匹配，也不能替代板端启动与外设实测。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="../index.html">← 返回目录首页</a>
+        <a class="disabled" href="#">下一节：1.2 Kconfig、Kbuild 与内核配置机制（待撰写） →</a>
+      </div>
+
+      <div class="footer">
+        <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
+        <span>章节：1.1 · 更新日期：2026-12-10</span>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>
