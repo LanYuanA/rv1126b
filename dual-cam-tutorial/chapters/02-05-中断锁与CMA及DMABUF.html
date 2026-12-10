@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>2.5 内核并发、中断与内存基础：中断、锁、CMA、IOMMU 与 DMA-BUF · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+    .chapter-nav a.disabled { color: #94a3b8; pointer-events: none; background: var(--surface-alt); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第二篇 · 字符驱动与内核基础</div>
+        <a class="nav-link" href="02-01-VFS与字符设备驱动.html"><span>2.1 VFS 与字符设备驱动</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-02-设备模型与设备树解析.html"><span>2.2 设备模型与设备树解析</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-03-pinctrl与GPIO时钟电源.html"><span>2.3 pinctrl / GPIO / 时钟 / 电源</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-04-I2C核心与控制器全链路.html"><span>2.4 I2C 核心与控制器全链路</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="02-05-中断锁与CMA及DMABUF.html"><span>2.5 中断、锁、CMA 与 DMA-BUF</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. 中断上下文与等待队列</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 锁机制选型：spinlock vs mutex</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 内核内存分层与本板实测</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. IOMMU 与 DMA-BUF 零拷贝</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 本板 DMA-BUF 实测洞察</span></a>
+        <a class="nav-link" href="#sec-6"><span>6. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第二篇：Linux 字符设备、内核核心机制与设备模型 / <strong>2.5 内核并发、中断与内存基础：中断、锁、CMA、IOMMU 与 DMA-BUF</strong>
+      </div>
+
+      <section class="hero">
+        <h1>2.5 内核并发、中断与内存基础：中断、锁、CMA、IOMMU 与 DMA-BUF</h1>
+        <p>
+          双路 4K 视频每秒产生超过 740 MB 原始像素流，必须在硬中断回调、多核锁竞争、DMA 物理内存与跨硬件零拷贝之间取得平衡。本节结合 RV1126B 实机 <code>/proc/meminfo</code> 与 <code>dma_buf/bufinfo</code> 讲清多媒体驱动最核心的并发与内存模型。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">hardirq / wait_queue</span>
+          <span class="hero-tag">spinlock_irqsave vs mutex</span>
+          <span class="hero-tag">MemTotal: 970 MiB · CMA: 48 MiB</span>
+          <span class="hero-tag">IOMMU &amp; DMA-BUF 零拷贝</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 中断上下文、下半部与等待队列</h2>
+      <p>
+        当 RKCIF 或 RKISP 完成一帧图像写入 DDR 后，硬件拉高 GICv2 中断线（如实测中的 IRQ 102 <code>rkcifhw</code>、IRQ 111 <code>rkisp_hw</code>）。内核进入<strong>中断上下文（Interrupt Context / 原子上下文）</strong>：
+      </p>
+      <ul>
+        <li><strong>铁律</strong>：硬中断不属于任何进程，<strong>绝对不能睡眠</strong>（不能调 <code>mutex_lock</code>、<code>msleep</code>、<code>kmalloc(..., GFP_KERNEL)</code> 或 <code>i2c_transfer</code>），且执行必须极快；</li>
+        <li><strong>顶半部（Top Half）</strong>：清硬件中断状态位、把完成的 VB2 buffer 标记为 <code>VB2_BUF_STATE_DONE</code>、调用 <code>wake_up()</code> 唤醒在 <code>poll/DQBUF</code> 上睡眠的用户线程；</li>
+        <li><strong>底半部（Bottom Half）</strong>：耗时操作（如复杂状态机、I2C 配置）延后到 <code>workqueue</code>（进程上下文，可睡眠）或线程化中断（<code>request_threaded_irq</code>）中执行。</li>
+      </ul>
+
+      <h2 id="sec-2">2. 锁机制选型：<code>spinlock</code> vs <code>mutex</code></h2>
+      <table>
+        <thead>
+          <tr><th>锁类型</th><th>争用行为</th><th>适用上下文</th><th>相机驱动典型场景</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>spinlock_irqsave</code></td>
+            <td>原地忙等并关本核本地中断</td>
+            <td>硬中断与进程共享数据</td>
+            <td>保护 VB2 <code>queued_list</code> / <code>done_list</code> 帧队列（既在 <code>QBUF</code> 进程上下文修改，也在帧完成 <code>IRQ</code> 里摘取）。</td>
+          </tr>
+          <tr>
+            <td><code>mutex</code></td>
+            <td>拿不到锁则主动让出 CPU 睡眠</td>
+            <td>仅限进程上下文</td>
+            <td>保护 <code>imx415</code> 驱动的 <code>s_stream</code> / <code>s_ctrl</code> 寄存器读写（因为 I2C 传输本身会睡眠）。</td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="callout warn">
+        <div class="callout-title">高频死锁场景：普通 <code>spin_lock</code> 与同核中断</div>
+        <div>
+          如果进程上下文只用 <code>spin_lock()</code>（未关本核中断）持锁操作帧队列，此时恰好同一个 CPU 核来了帧完成中断，ISR 也去抢同一把锁，CPU 就会原地永久死锁！因此<strong>进程与硬中断共享的自旋锁必须使用 <code>spin_lock_irqsave()</code></strong>。
+        </div>
+      </div>
+
+      <h2 id="sec-3">3. 内核内存分层与本板实测基线</h2>
+      <p>Linux 内核内存分配按粒度与连续性需求分为三层：</p>
+      <ul>
+        <li><strong>伙伴系统（Buddy Allocator）</strong>：按 <code>2^order</code> 个 4 KB 物理页分配；</li>
+        <li><strong>SLUB（<code>kmalloc/kzalloc</code>）</strong>：基于页切分小对象（如 <code>struct imx415</code>、<code>struct v4l2_fh</code>），减少内部碎片；</li>
+        <li><strong>CMA（Contiguous Memory Allocator）</strong>：预留大块可迁移物理连续内存区，空闲时可借给普通页缓存使用，设备需要大块连续 DMA 缓冲时再迁出回收。</li>
+      </ul>
+
+      <div class="code-header">
+        <span>板端实测：grep -E 'MemTotal|MemFree|MemAvailable|Slab|Cma' /proc/meminfo</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>MemTotal:         992844 kB   /* 总可用内存约 970 MiB */
+MemFree:          592076 kB
+MemAvailable:     758628 kB
+Slab:              58464 kB   /* 内核 SLUB 占用约 57 MiB */
+CmaTotal:          49152 kB   /* 连续内存池 48 MiB */
+CmaFree:           48976 kB   /* 当前空闲 47.8 MiB */</code></pre>
+
+      <h2 id="sec-4">4. IOMMU 与 DMA-BUF 零拷贝核心原理</h2>
+      <p>
+        单帧 4K NV12 就高达 <strong>12.44 MB</strong>，双摄 30 fps 还要经过 <code>RKCIF → RKISP → RKAVSP → VENC</code>。如果每级都靠 CPU <code>memcpy</code>，系统会瞬间卡死。RV1126B 靠两项核心机制实现全程零拷贝：
+      </p>
+      <ul>
+        <li><strong>IOMMU（如 <code>&amp;rkcif_mmu</code>、<code>&amp;rkisp_mmu</code>、<code>&amp;rkavsp_mmu</code>）</strong>：为硬件外设提供地址翻译（IOVA → 离散物理页）。有了 IOMMU，硬件看到的是一段连续的虚拟设备地址（IOVA），底层物理内存却可以由离散的 4 KB 页通过 <code>scatter-gather</code> 表拼成，大大缓解物理内存碎片压力。</li>
+        <li><strong>DMA-BUF（Exporter / Importer 模型）</strong>：上游模块（如 RKISP，作为 Exporter）将一帧显存导出为一个标准 Linux 文件描述符 <code>dmabuf_fd</code>；下游模块（如 AVS 或 VENC，作为 Importer）导入该 fd 并映射到自己的 IOMMU 域，<strong>全程只传递一个整数 fd 和物理页引用，不拷贝一个像素字节</strong>。</li>
+      </ul>
+
+      <h2 id="sec-5">5. 本板 DMA-BUF 实测洞察</h2>
+      <div class="code-header">
+        <span>板端实测：cat /sys/kernel/debug/dma_buf/bufinfo</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>Dma-buf Objects:
+size        flags     mode      count  exp_name     ino       name
+03686400    00000000  00080005  00005  rockchipdrm  00000024  659-weston
+03686400    00000000  00080005  00005  rockchipdrm  00000023  659-weston
+Total 2 objects, 7372800 bytes</code></pre>
+      <div class="callout tip">
+        <div class="callout-title">实测发现：为第八篇无屏裁剪提前拿到证据</div>
+        <div>
+          即使此时没有任何摄像头推流，板端 <code>weston</code> 桌面与 <code>rockchipdrm</code> 仍常驻占用了 2 块 3.68 MB（合计 <strong>7.37 MB</strong>）的显存 DMA-BUF。在第八篇切换到无屏配置并裁剪 DRM/MIPI-DSI 后，这部分常驻内存将被直接释放。
+        </div>
+      </div>
+
+      <h2 id="sec-6">6. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：为什么不能把各个进程的 RSS 直接相加来估算双摄系统占用了多少帧缓冲内存？</summary>
+        <div class="qa-body">
+          通过 <code>DMA-BUF</code> 在多个进程或硬件模块间共享的同一组 4K 帧缓冲，如果被多个进程 <code>mmap</code> 映射，可能会被重复计入各自的地址空间统计，或者根本不计入进程匿名 RSS。准确评估视频缓冲占用必须结合 <code>/sys/kernel/debug/dma_buf/bufinfo</code> 与 CMA 统计口径（第七篇 FrameScope 将专门实现这一点）。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：设备树里已经开启了 <code>&amp;rkisp_mmu</code> 和 <code>&amp;rkavsp_mmu</code>，为什么系统仍然保留了 48 MiB 的 CMA 内存池？</summary>
+        <div class="qa-body">
+          并非所有外设或驱动路径都走 IOMMU（例如部分音频 DMA、特定固件缓冲或某些连续内存分配器仍要求物理连续页），且当大块物理连续分配发生时 CMA 能避免伙伴系统高阶分配失败。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="02-04-I2C核心与控制器全链路.html">← 上一节：2.4 I2C 核心框架与控制器驱动全链路</a>
+        <a class="disabled" href="#">下一篇：3.1 IMX415 驱动逐行剖析（待撰写） →</a>
+      </div>
+
+      <div class="footer">
+        <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
+        <span>章节：2.5 · 更新日期：2026-12-11（含 meminfo 与 dma_buf 实测）</span>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>

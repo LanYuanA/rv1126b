@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>2.4 I2C 核心框架与控制器驱动全链路 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第二篇 · 字符驱动与内核基础</div>
+        <a class="nav-link" href="02-01-VFS与字符设备驱动.html"><span>2.1 VFS 与字符设备驱动</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-02-设备模型与设备树解析.html"><span>2.2 设备模型与设备树解析</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-03-pinctrl与GPIO时钟电源.html"><span>2.3 pinctrl / GPIO / 时钟 / 电源</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="02-04-I2C核心与控制器全链路.html"><span>2.4 I2C 核心与控制器全链路</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-05-中断锁与CMA及DMABUF.html"><span>2.5 中断、锁、CMA 与 DMA-BUF</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. Linux I2C 三层架构</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 逐行剖析 imx415_read_reg</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. Rockchip 控制器与中断唤醒</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 本板 /proc/interrupts 实证</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. I2C 读 ID 失败分层排错法</span></a>
+        <a class="nav-link" href="#sec-6"><span>6. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第二篇：Linux 字符设备、内核核心机制与设备模型 / <strong>2.4 I2C 核心框架与控制器驱动全链路</strong>
+      </div>
+
+      <section class="hero">
+        <h1>2.4 I2C 核心框架与控制器驱动全链路</h1>
+        <p>
+          追踪 IMX415 驱动发出一笔 <code>imx415_read_reg()</code> 读芯片 ID 请求后，如何构造成两条 <code>struct i2c_msg</code>、穿过 <code>i2c_transfer()</code>、进入 Rockchip I2C 控制器 <code>rk3x_i2c_xfer()</code> 睡眠等待、再由硬件中断 <code>rk3x_i2c_irq()</code> 唤醒返回的完整路径。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">adapter / client / driver</span>
+          <span class="hero-tag">源码：imx415.c L1408 · i2c-rk3x.c</span>
+          <span class="hero-tag">实测 IRQ 98 (i2c3) / IRQ 99 (i2c4)</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. Linux I2C 子系统三层对象</h2>
+      <ul>
+        <li><strong><code>struct i2c_adapter</code>（总线控制器）</strong>：代表 SoC 内部的 I2C 控制器硬件（如 <code>21120000.i2c</code> 对应 <code>i2c-3</code>，<code>21130000.i2c</code> 对应 <code>i2c-4</code>），内部挂载 <code>i2c_algorithm-&gt;master_xfer</code> 负责真正操作寄存器发出 START/STOP/ACK 波形。</li>
+        <li><strong><code>struct i2c_client</code>（从设备实例）</strong>：代表挂在某条总线上某个 7-bit 地址的具体器件（<code>3-001a</code> 与 <code>4-001a</code> 各对应一个独立 <code>i2c_client</code>）。</li>
+        <li><strong><code>struct i2c_driver</code>（从设备驱动）</strong>：代表一类芯片的控制逻辑（如 <code>imx415.c</code>），不关心底层是 Rockchip 还是高通的 I2C 控制器，只调用标准 API <code>i2c_transfer()</code>。</li>
+      </ul>
+
+      <h2 id="sec-2">2. 源码逐行剖析：<code>imx415_read_reg()</code> 为什么构造两条消息？</h2>
+      <p>
+        IMX415 的寄存器地址是 <strong>16-bit 大端（Big-Endian）</strong>（如 Chip ID 寄存器地址为 <code>0x311a</code>）。按照 I2C 复合读协议，主机必须先写 2 字节寄存器地址，再发一次 Repeated-START 切换为读方向取回数据：
+      </p>
+
+      <div class="code-header">
+        <span>kernel-6.1/drivers/media/i2c/imx415.c（L1408–1437）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>1408: static int imx415_read_reg(struct i2c_client *client, u16 reg, unsigned int len,
+1409: 			   u32 *val)
+1410: {
+1411: 	struct i2c_msg msgs[2];
+1412: 	u8 *data_be_p;
+1413: 	__be32 data_be = 0;
+1414: 	__be16 reg_addr_be = cpu_to_be16(reg);
+1415: 	int ret;
+1416:
+1417: 	if (len &gt; 4 || !len)
+1418: 		return -EINVAL;
+1419:
+1420: 	data_be_p = (u8 *)&amp;data_be;
+1421: 	/* Write register address */
+1422: 	msgs[0].addr = client-&gt;addr;           /* 0x1a */
+1423: 	msgs[0].flags = 0;                     /* 0 表示写方向 */
+1424: 	msgs[0].len = 2;                       /* 16-bit 寄存器地址 */
+1425: 	msgs[0].buf = (u8 *)&amp;reg_addr_be;
+1426:
+1427: 	/* Read data from register */
+1428: 	msgs[1].addr = client-&gt;addr;           /* 0x1a */
+1429: 	msgs[1].flags = I2C_M_RD;              /* 读方向 */
+1430: 	msgs[1].len = len;                     /* 读 1~4 字节 */
+1431: 	msgs[1].buf = &amp;data_be_p[4 - len];     /* 右对齐放入 32 位大端缓冲 */
+1432:
+1433: 	ret = i2c_transfer(client-&gt;adapter, msgs, ARRAY_SIZE(msgs));
+1434: 	if (ret != ARRAY_SIZE(msgs))
+1435: 		return -EIO;
+1436:
+1437: 	*val = be32_to_cpu(data_be);           /* 转换回 ARM64 小端整型 */
+1438: 	return 0;
+1439: }</code></pre>
+
+      <div class="callout tip">
+        <div class="callout-title">细节亮点：L1431 <code>&amp;data_be_p[4 - len]</code> 的巧思</div>
+        <div>
+          ARM64 是小端 CPU，而 <code>data_be</code> 初始化为 0。如果只读 1 字节（<code>len=1</code>），驱动把读到的字节 <code>0xe0</code> 放到 <code>data_be_p[3]</code>（最低位字节），这样整个 4 字节大端缓冲区就是 <code>00 00 00 e0</code>，最后统一调用一次 <code>be32_to_cpu(data_be)</code> 就能兼容 1/2/3/4 字节读取，无需写分支拼接。
+        </div>
+      </div>
+
+      <h2 id="sec-3">3. 进入 Rockchip 控制器：睡眠等待与中断唤醒</h2>
+      <p>
+        <code>i2c_transfer()</code> 获取总线互斥锁后，回调 Rockchip 控制器驱动 <code>drivers/i2c/busses/i2c-rk3x.c</code> 中的 <code>rk3x_i2c_xfer()</code>（L1646）→ <code>rk3x_i2c_xfer_common()</code>（L1532）：
+      </p>
+      <ol>
+        <li>写控制器寄存器，触发硬件在 SCL/SDA 引脚上发出 START + 地址字节；</li>
+        <li>在 L1585 调用 <code>wait_event_timeout(i2c-&gt;wait, !i2c-&gt;busy, msecs_to_jiffies(WAIT_TIMEOUT))</code>，当前进程主动让出 CPU 进入睡眠；</li>
+        <li>I2C 硬件完成收发或收到 NACK 时拉高 GIC 中断线，CPU 执行 <code>rk3x_i2c_irq()</code>（L918），读取 FIFO 数据、清除 <code>i2c-&gt;busy</code> 并调用 <code>wake_up(&amp;i2c-&gt;wait)</code> 唤醒进程。</li>
+      </ol>
+
+      <h2 id="sec-4">4. 本板 <code>/proc/interrupts</code> 实测验证</h2>
+      <div class="code-header">
+        <span>板端实测：grep -i -E 'i2c|rkisp|cif' /proc/interrupts</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code> 98:   12    0    0  384   GICv2  83 Level  21120000.i2c   /* i2c3 (CAM0: 3-001a) */
+ 99:  378    0    0    0   GICv2  84 Level  21130000.i2c   /* i2c4 (CAM1: 4-001a) */
+102:    0    0    0  249   GICv2 185 Level  rkcifhw
+111:  226    0    0    0   GICv2 190 Level  rkisp_hw</code></pre>
+      <p>
+        每次 <code>rkaiq_3A_server</code> 调整曝光和增益时，都会经 I2C 写 sensor 寄存器，驱动 IRQ 98 和 IRQ 99 的中断计数持续递增（注意最左列 <code>98/99</code> 是 Linux 虚拟 IRQ 号，中间 <code>83/84</code> 才是 GICv2 硬件 SPI 中断号）。
+      </p>
+
+      <h2 id="sec-5">5. I2C 读 ID 失败的四层排错法</h2>
+      <table>
+        <thead>
+          <tr><th>层级</th><th>现象 / 返回值</th><th>排查重点</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>1. Adapter 层</td><td><code>/sys/bus/i2c/devices/i2c-3</code> 不存在</td><td>查 DTS <code>&amp;i2c3 { status = "okay"; }</code> 与 I2C pinctrl 复用。</td></tr>
+          <tr><td>2. 传输超时</td><td><code>-ETIMEDOUT</code>（-110）</td><td>SCL/SDA 被拉死、缺上拉电阻或总线引脚复用错。</td></tr>
+          <tr><td>3. 从机无应答</td><td><code>-ENXIO</code>（-6 / NACK）</td><td>查地址 <code>0x1a</code>、排线反插、供电 <code>power_gpio</code>、37.125 MHz <code>xvclk</code> 与复位时序。</td></tr>
+          <tr><td>4. 内容不符</td><td>返回 <code>0</code> 但读出 <code>0x00</code> 或非 <code>0xe0</code></td><td>确认模组型号与驱动是否匹配（如本板 <code>imx335</code> 探到 <code>imx415</code> 时返回 <code>000000</code>）。</td></tr>
+        </tbody>
+      </table>
+
+      <h2 id="sec-6">6. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：为什么不能在硬中断处理函数（<code>hardirq</code>）里直接调用 <code>i2c_transfer()</code> 去读写 IMX415 寄存器？</summary>
+        <div class="qa-body">
+          因为 <code>i2c_transfer()</code> 内部会获取互斥锁（<code>mutex</code>）并调用 <code>wait_event_timeout()</code> 睡眠等待硬件中断完成；硬中断上下文严禁睡眠，否则会触发内核 <code>BUG: scheduling while atomic</code> 崩溃。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：<code>i2c_transfer()</code> 返回成功且读到了芯片 ID <code>0xe0</code>，能说明 MIPI-CSI 图像链路也一定没问题吗？</summary>
+        <div class="qa-body">
+          不能。I2C 只是低速控制通道（100kHz–400kHz），读到 ID 只证明电源、主时钟、复位和 I2C 通路正常；图像数据走高速差分 MIPI-CSI 通道，还需要继续核对 D-PHY lane 配置、CSI-2 接收、CIF/ISP 拓扑和 3A 参数。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="02-03-pinctrl与GPIO时钟电源.html">← 上一节：2.3 pinctrl / GPIO / 时钟 / 电源</a>
+        <a href="02-05-中断锁与CMA及DMABUF.html">下一节：2.5 内核并发、中断与内存基础 →</a>
+      </div>
+
+      <div class="footer">
+        <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
+        <span>章节：2.4 · 更新日期：2026-12-11（含源码与中断实测）</span>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>

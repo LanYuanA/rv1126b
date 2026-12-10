@@ -44,11 +44,11 @@
 
       <div class="nav-group">
         <div class="nav-group-title">第二篇 · 字符驱动与内核基础</div>
-        <a class="nav-link disabled" href="#part2"><span>2.1 VFS 与字符设备驱动</span><span class="status-dot todo"></span></a>
-        <a class="nav-link disabled" href="#part2"><span>2.2 设备模型与设备树解析</span><span class="status-dot todo"></span></a>
-        <a class="nav-link disabled" href="#part2"><span>2.3 pinctrl / GPIO / 时钟 / 电源</span><span class="status-dot todo"></span></a>
-        <a class="nav-link disabled" href="#part2"><span>2.4 I2C 核心与控制器全链路</span><span class="status-dot todo"></span></a>
-        <a class="nav-link disabled" href="#part2"><span>2.5 中断、锁、CMA 与 DMA-BUF</span><span class="status-dot todo"></span></a>
+        <a class="nav-link" href="chapters/02-01-VFS与字符设备驱动.html"><span>2.1 VFS 与字符设备驱动</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/02-02-设备模型与设备树解析.html"><span>2.2 设备模型与设备树解析</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/02-03-pinctrl与GPIO时钟电源.html"><span>2.3 pinctrl / GPIO / 时钟 / 电源</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/02-04-I2C核心与控制器全链路.html"><span>2.4 I2C 核心与控制器全链路</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/02-05-中断锁与CMA及DMABUF.html"><span>2.5 中断、锁、CMA 与 DMA-BUF</span><span class="status-dot done"></span></a>
       </div>
 
       <div class="nav-group">
@@ -127,8 +127,8 @@
         </div>
         <div class="stat-card">
           <div class="stat-label">撰写进度</div>
-          <div class="stat-value">4 / 38 节</div>
-          <div class="stat-sub">第一篇（1.1–1.4）全部完成并实机验证</div>
+          <div class="stat-value">9 / 38 节</div>
+          <div class="stat-sub">第一、二篇（1.1–2.5）全部完成并实机验证</div>
         </div>
         <div class="stat-card">
           <div class="stat-label">板端验证基线</div>
@@ -282,44 +282,44 @@
       <section class="part-card" id="part2">
         <div class="part-header">
           <h3 class="part-title">第二篇：Linux 字符设备、内核核心机制与设备模型</h3>
-          <span class="badge todo">待开始</span>
+          <span class="badge done">已完成</span>
         </div>
-        <p class="part-desc">系统梳理通用 Linux 驱动与内核底层机制，为后续剖析 V4L2、RKISP、DMC 与 ASoC 源码打牢根基。</p>
+        <p class="part-desc">系统梳理通用 Linux 驱动与内核底层机制，结合本板实测证据与 Linux 6.1 源码打牢底软根基。</p>
         <ul class="lesson-list">
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">2.1 从用户态 open/ioctl/poll/mmap 到 VFS 与字符设备驱动</span>
-              <span class="lesson-meta">要点：ARM64 SVC 系统调用、dentry/inode/file、cdev 与 file_operations、private_data 生命周期</span>
+              <a class="lesson-name" href="chapters/02-01-VFS与字符设备驱动.html" style="text-decoration:none;color:var(--accent);">2.1 从用户态 open/ioctl/poll/mmap 到 VFS 与字符设备驱动 →</a>
+              <span class="lesson-meta">要点：ARM64 SVC 系统调用、dentry/inode/file、cdev 与 v4l2_fops、/dev/video23 实证</span>
             </div>
-            <span class="badge todo">未开始</span>
+            <span class="badge done">已完成</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">2.2 Linux 设备模型与设备树解析机制</span>
-              <span class="lesson-meta">要点：bus/device/driver 与 sysfs、platform 总线、DTS/DTSI/DTB 编译与 OF match/probe/EPROBE_DEFER</span>
+              <a class="lesson-name" href="chapters/02-02-设备模型与设备树解析.html" style="text-decoration:none;color:var(--accent);">2.2 Linux 设备模型与设备树解析机制 →</a>
+              <span class="lesson-meta">要点：bus/device/driver 与 sysfs、platform/i2c 匹配、DTS 继承与 EPROBE_DEFER</span>
             </div>
-            <span class="badge todo">未开始</span>
+            <span class="badge done">已完成</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">2.3 板级公共子系统：pinctrl、GPIO、Common Clock 与 Regulator</span>
-              <span class="lesson-meta">对照：以 IMX415 引脚复用、复位/供电 GPIO、CLK_MIPI0/1_OUT2IO 为实例追踪提供者与消费者</span>
+              <a class="lesson-name" href="chapters/02-03-pinctrl与GPIO时钟电源.html" style="text-decoration:none;color:var(--accent);">2.3 板级公共子系统：pinctrl、GPIO、Common Clock 与 Regulator →</a>
+              <span class="lesson-meta">实测：37.125 MHz xvclk、gpio-128~131、gpio4-8/9 pinmux 与 dummy regulator</span>
             </div>
-            <span class="badge todo">未开始</span>
+            <span class="badge done">已完成</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">2.4 I2C 核心框架与控制器驱动全链路</span>
-              <span class="lesson-meta">源码入口：i2c-core、Rockchip I2C 控制器 IRQ、imx415_read_reg 双消息构造与分层排错</span>
+              <a class="lesson-name" href="chapters/02-04-I2C核心与控制器全链路.html" style="text-decoration:none;color:var(--accent);">2.4 I2C 核心框架与控制器驱动全链路 →</a>
+              <span class="lesson-meta">源码与实测：imx415_read_reg 双消息、rk3x_i2c_xfer 睡眠唤醒与 IRQ 98/99</span>
             </div>
-            <span class="badge todo">未开始</span>
+            <span class="badge done">已完成</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">2.5 内核并发、中断与内存基础：中断/锁/CMA/IOMMU/DMA-BUF</span>
-              <span class="lesson-meta">要点：hardirq/wait_queue、spinlock vs mutex、伙伴/SLUB/CMA、IOMMU IOVA 与 DMA-BUF 零拷贝</span>
+              <a class="lesson-name" href="chapters/02-05-中断锁与CMA及DMABUF.html" style="text-decoration:none;color:var(--accent);">2.5 内核并发、中断与内存基础：中断/锁/CMA/IOMMU/DMA-BUF →</a>
+              <span class="lesson-meta">实测：spinlock_irqsave vs mutex、CMA 48 MiB、IOMMU 与 dma_buf/bufinfo</span>
             </div>
-            <span class="badge todo">未开始</span>
+            <span class="badge done">已完成</span>
           </li>
         </ul>
       </section>

@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>2.1 从用户态 open/ioctl/poll/mmap 到 VFS 与字符设备驱动 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第二篇 · 字符驱动与内核基础</div>
+        <a class="nav-link active" href="02-01-VFS与字符设备驱动.html"><span>2.1 VFS 与字符设备驱动</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-02-设备模型与设备树解析.html"><span>2.2 设备模型与设备树解析</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-03-pinctrl与GPIO时钟电源.html"><span>2.3 pinctrl / GPIO / 时钟 / 电源</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-04-I2C核心与控制器全链路.html"><span>2.4 I2C 核心与控制器全链路</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-05-中断锁与CMA及DMABUF.html"><span>2.5 中断、锁、CMA 与 DMA-BUF</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. ARM64 系统调用入口</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. VFS 三大对象与设备号</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. cdev 与 file_operations</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 本板 /dev/video23 实证</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. ioctl / poll / mmap 契约</span></a>
+        <a class="nav-link" href="#sec-6"><span>6. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第二篇：Linux 字符设备、内核核心机制与设备模型 / <strong>2.1 从用户态 open/ioctl/poll/mmap 到 VFS 与字符设备驱动</strong>
+      </div>
+
+      <section class="hero">
+        <h1>2.1 从用户态 open/ioctl/poll/mmap 到 VFS 与字符设备驱动</h1>
+        <p>
+          Linux “一切皆文件”不是口号，而是一套由系统调用、VFS、主次设备号与 <code>file_operations</code> 回调表构成的精确分发机制。本节以板端 <code>/dev/video23</code>（81, 24）为例，打通从应用 <code>open()</code> 到内核 <code>v4l2_fops</code> 的完整路径。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">ARM64 SVC 同步异常</span>
+          <span class="hero-tag">VFS：dentry / inode / file</span>
+          <span class="hero-tag">主设备号 81 (video4linux)</span>
+          <span class="hero-tag">源码：fs/char_dev.c · v4l2-dev.c</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 用户态调用如何进入内核：ARM64 <code>SVC</code> 同步异常</h2>
+      <p>
+        当应用程序调用 <code>open("/dev/video23", O_RDWR)</code> 时，glibc 会将系统调用号放入寄存器 <code>x8</code>，参数放入 <code>x0–x5</code>，随后执行一条 <code>SVC #0</code> 指令。CPU 从非特权级 <strong>EL0</strong> 触发同步异常陷入特权级 <strong>EL1</strong>，保存用户态上下文后由内核异常向量表派发到 <code>__arm64_sys_openat()</code>。
+      </p>
+      <div class="callout">
+        <div class="callout-title">关键认知：陷入内核 ≠ 进程切换</div>
+        <div>
+          系统调用依然运行在<strong>当前调用进程的上下文（Process Context）</strong>中，只是 CPU 特权级从 EL0 升为 EL1、栈切到该线程的内核栈。在内核态可以睡眠（如等待帧就绪或互斥锁），直到驱动主动阻塞或时间片耗尽，调度器才会切换进程。
+        </div>
+      </div>
+
+      <h2 id="sec-2">2. VFS 三大核心对象与主次设备号</h2>
+      <p>VFS（虚拟文件系统）用三类核心对象把“文件路径”翻译为“驱动回调”：</p>
+      <table>
+        <thead>
+          <tr>
+            <th>内核对象</th>
+            <th>生命周期</th>
+            <th>核心作用</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>struct dentry</code></td>
+            <td>路径缓存期</td>
+            <td>维护目录层级与文件名字符串（如 <code>"video23"</code>）到 <code>inode</code> 的映射。</td>
+          </tr>
+          <tr>
+            <td><code>struct inode</code></td>
+            <td>文件存在期（唯一）</td>
+            <td>描述文件元信息；对于字符设备节点，<code>i_rdev</code> 保存 32 位设备号 <code>MKDEV(major, minor)</code>，<code>i_cdev</code> 指向内核注册的 <code>struct cdev</code>。</td>
+          </tr>
+          <tr>
+            <td><code>struct file</code></td>
+            <td>单次 <code>open</code> 到最后一次 <code>close</code></td>
+            <td>表示一次“打开会话”，挂载于进程 <code>fdtable</code>；其中 <code>f_op</code> 指向驱动的 <code>file_operations</code>，<code>private_data</code> 保存本次打开的私有上下文（如 V4L2 的 <code>v4l2_fh</code>）。</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 880 180" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 12px;">
+          <defs>
+            <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
+            </marker>
+          </defs>
+          <rect x="12" y="45" width="135" height="70" rx="8" fill="#eff6ff" stroke="#3b82f6"/>
+          <text x="79" y="72" text-anchor="middle" font-weight="bold" fill="#1e3a8a">用户进程 (EL0)</text>
+          <text x="79" y="92" text-anchor="middle" fill="#475569">fd = open("/dev/video23")</text>
+
+          <rect x="180" y="45" width="145" height="70" rx="8" fill="#f8fafc" stroke="#64748b"/>
+          <text x="252" y="72" text-anchor="middle" font-weight="bold" fill="#0f172a">VFS 路径查找</text>
+          <text x="252" y="92" text-anchor="middle" fill="#475569">inode.i_rdev = (81, 24)</text>
+
+          <rect x="358" y="45" width="160" height="70" rx="8" fill="#ecfdf5" stroke="#10b981"/>
+          <text x="438" y="72" text-anchor="middle" font-weight="bold" fill="#065f46">chrdev_open()</text>
+          <text x="438" y="92" text-anchor="middle" fill="#475569">按设备号查 cdev_map</text>
+
+          <rect x="551" y="45" width="145" height="70" rx="8" fill="#f5f3ff" stroke="#7c3aed"/>
+          <text x="623" y="72" text-anchor="middle" font-weight="bold" fill="#5b21b6">file-&gt;f_op 替换</text>
+          <text x="623" y="92" text-anchor="middle" fill="#475569">指向 v4l2_fops</text>
+
+          <rect x="729" y="45" width="138" height="70" rx="8" fill="#fffbeb" stroke="#d97706"/>
+          <text x="798" y="72" text-anchor="middle" font-weight="bold" fill="#92400e">v4l2_open()</text>
+          <text x="798" y="92" text-anchor="middle" fill="#475569">按 minor 找 video_device</text>
+
+          <line x1="147" y1="80" x2="177" y2="80" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="325" y1="80" x2="355" y2="80" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="518" y1="80" x2="548" y2="80" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="696" y1="80" x2="726" y2="80" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
+        </svg>
+      </div>
+
+      <h2 id="sec-3">3. <code>cdev</code> 注册与 <code>file_operations</code> 源码实证</h2>
+      <p>
+        在 Linux 字符设备模型中，驱动通过 <code>cdev_init()</code> 绑定一张静态只读的函数指针表 <code>struct file_operations</code>，再通过 <code>cdev_add()</code> 将 <code>(major, minor)</code> 登记到内核全局的 <code>cdev_map</code>。我们直接看本板 V4L2 核心代码如何注册字符设备：
+      </p>
+
+      <div class="code-header">
+        <span>kernel-6.1/drivers/media/v4l2-core/v4l2-dev.c（L473, L1023）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>473: static const struct file_operations v4l2_fops = {
+474: 	.owner = THIS_MODULE,
+475: 	.read = v4l2_read,
+476: 	.write = v4l2_write,
+477: 	.open = v4l2_open,
+478: 	.get_unmapped_area = v4l2_get_unmapped_area,
+479: 	.mmap = v4l2_mmap,
+480: 	.unlocked_ioctl = v4l2_ioctl,
+...
+484: 	.release = v4l2_release,
+485: 	.poll = v4l2_poll,
+486: };
+...
+1023: 	ret = cdev_add(vdev-&gt;cdev, MKDEV(VIDEO_MAJOR, vdev-&gt;minor), 1);</code></pre>
+
+      <h2 id="sec-4">4. 本板 <code>/dev/video23</code> 与 <code>/dev/video31</code> 实测验证</h2>
+      <div class="code-header">
+        <span>板端实测：查看主次设备号与 /proc/devices 映射</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code># ls -l /dev/video23 /dev/video31
+crw-rw---- 1 root video 81, 24 Jan  1 20:00 /dev/video23
+crw-rw---- 1 root video 81, 32 Jan  1 20:00 /dev/video31
+
+# grep -E 'video4linux|i2c' /proc/devices
+ 81 video4linux
+ 89 i2c</code></pre>
+      <ul>
+        <li>首字母 <code>c</code> 表示字符设备（Character Device）；</li>
+        <li>主设备号 <code>81</code> 对应 <code>VIDEO_MAJOR</code>（<code>video4linux</code>），所有 V4L2 节点共用同一张 <code>v4l2_fops</code> 操作表；</li>
+        <li>次设备号 <code>24</code> 与 <code>32</code> 分别索引内核数组 <code>video_devices[]</code> 中对应的 <code>rkisp0</code> 与 <code>rkisp1</code> <code>video_device</code> 对象——<strong>这就是两颗摄像头共用一份操作表却完全互不干扰的根本机制</strong>。</li>
+      </ul>
+
+      <h2 id="sec-5">5. 相机驱动最核心的三个文件接口：<code>ioctl</code> / <code>poll</code> / <code>mmap</code></h2>
+      <ul>
+        <li><strong><code>unlocked_ioctl</code></strong>：控制通道。相比只传字节流的 <code>read/write</code>，<code>ioctl</code> 通过编码了方向、类型、编号和结构体长度的命令字（如 <code>VIDIOC_S_FMT</code>、<code>VIDIOC_QBUF</code>）在用户态和内核态之间强类型交换控制参数。</li>
+        <li><strong><code>poll</code></strong>：事件多路复用。驱动在 <code>poll</code> 中调用 <code>poll_wait()</code> 将当前线程挂到帧就绪等待队列（不睡眠），若缓冲队列已有完成帧则返回 <code>EPOLLIN | EPOLLRDNORM</code>；否则由 VFS 挂起线程，直到帧完成中断唤醒。</li>
+        <li><strong><code>mmap</code></strong>：零拷贝映射。将内核 DMA 帧缓冲的物理页直接映射到用户态虚拟地址空间（VMA），应用无需 <code>copy_to_user</code> 就能直接读取 12.4 MB 一帧的 4K NV12 图像。</li>
+      </ul>
+
+      <h2 id="sec-6">6. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：如果进程用 <code>dup()</code> 复制了一个 fd，或者 <code>fork()</code> 了子进程，随后关闭了其中一个 fd，驱动的 <code>release()</code> 会立刻被调用吗？</summary>
+        <div class="qa-body">
+          不会。<code>dup()</code> 和 <code>fork()</code> 只是让新的 fd 表项指向同一个内核 <code>struct file</code> 对象，并递增其引用计数 <code>f_count</code>。只有当引用计数归零（最后一个指向该 <code>struct file</code> 的 fd 被关闭）时，VFS 才会调用驱动的 <code>release()</code>。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：为什么多个摄像头节点（<code>/dev/video23</code>、<code>/dev/video31</code>）共用同一份 <code>static const struct file_operations v4l2_fops</code>，运行状态却不会串台？</summary>
+        <div class="qa-body">
+          <code>file_operations</code> 只是只读的方法表（类似虚函数表），不保存状态；每个设备实例拥有独立的次设备号和设备结构体（<code>video_device</code>），每次 <code>open()</code> 又会分配独立的 <code>struct file</code>，并通过 <code>file-&gt;private_data</code> 绑定各自的打开会话上下文（<code>v4l2_fh</code>）。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="01-04-双路IMX415上电基线.html">← 上一篇：1.4 双路 IMX415 上电基线</a>
+        <a href="02-02-设备模型与设备树解析.html">下一节：2.2 Linux 设备模型与设备树解析机制 →</a>
+      </div>
+
+      <div class="footer">
+        <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
+        <span>章节：2.1 · 更新日期：2026-12-11</span>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>

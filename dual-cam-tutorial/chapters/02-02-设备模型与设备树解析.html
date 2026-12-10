@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>2.2 Linux 设备模型与设备树解析机制 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第二篇 · 字符驱动与内核基础</div>
+        <a class="nav-link" href="02-01-VFS与字符设备驱动.html"><span>2.1 VFS 与字符设备驱动</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="02-02-设备模型与设备树解析.html"><span>2.2 设备模型与设备树解析</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-03-pinctrl与GPIO时钟电源.html"><span>2.3 pinctrl / GPIO / 时钟 / 电源</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-04-I2C核心与控制器全链路.html"><span>2.4 I2C 核心与控制器全链路</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-05-中断锁与CMA及DMABUF.html"><span>2.5 中断、锁、CMA 与 DMA-BUF</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. Bus / Device / Driver 分离</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. DTS / DTSI 继承与编译</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. OF 匹配与 probe 生命周期</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. EPROBE_DEFER 延迟探测</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 本板 sysfs 实测证据</span></a>
+        <a class="nav-link" href="#sec-6"><span>6. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第二篇：Linux 字符设备、内核核心机制与设备模型 / <strong>2.2 Linux 设备模型与设备树解析机制</strong>
+      </div>
+
+      <section class="hero">
+        <h1>2.2 Linux 设备模型与设备树解析机制</h1>
+        <p>
+          拆解 Linux 驱动核心如何用 <code>bus / device / driver</code> 实现硬件描述与驱动逻辑解耦，以及设备树节点 <code>imx415_0@1a</code> 如何经 <code>compatible</code> 匹配、触发 <code>probe()</code> 并处理跨子系统的延迟依赖（<code>EPROBE_DEFER</code>）。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">bus / device / driver</span>
+          <span class="hero-tag">of_driver_match_device</span>
+          <span class="hero-tag">modalias: of:Nimx415_0...</span>
+          <span class="hero-tag">EPROBE_DEFER</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 核心思想：Bus / Device / Driver 三方解耦</h2>
+      <p>
+        早期嵌入式驱动把寄存器地址、中断号和 GPIO 编号硬编码在 C 文件里，换一块板子就得改驱动源码。Linux 设备模型将硬件与驱动拆成三条独立线：
+      </p>
+      <ul>
+        <li><strong><code>device</code>（硬件描述）</strong>：描述板子上有什么硬件、挂在哪条总线、地址/引脚/时钟是多少——现代 ARM64 平台由设备树（DTB）在启动时自动实例化。</li>
+        <li><strong><code>driver</code>（控制逻辑）</strong>：描述怎么读写该型号芯片的寄存器、怎么响应中断与 V4L2 请求——一份 <code>imx415.c</code> 驱动可以同时驱动任意多颗 IMX415。</li>
+        <li><strong><code>bus</code>（红娘总线，如 <code>platform_bus_type</code>、<code>i2c_bus_type</code>）</strong>：维护设备链表与驱动链表。无论是先注册设备还是先注册驱动，总线都会遍历另一侧调用 <code>bus-&gt;match(dev, drv)</code>；匹配成功即调用 <code>probe()</code> 完成绑定。</li>
+      </ul>
+
+      <h2 id="sec-2">2. 设备树 DTS / DTSI 分层继承结构</h2>
+      <p>本板设备树采用典型的三层覆盖继承，避免重复抄写 SoC 外设基址：</p>
+      <ol>
+        <li><strong>SoC 公共层</strong>（<code>rv1126b.dtsi</code>）：定义 CPU、GIC、CRU、<code>i2c3/4</code>、<code>csi2_dphy0/3</code>、<code>rkcif</code>、<code>rkisp</code>、<code>rkavsp</code> 等所有片上控制器，默认 <code>status = "disabled"</code>；</li>
+        <li><strong>开发板公共层</strong>（<code>rv1126b-alientek.dtsi</code>）：通过引用标签（如 <code>&amp;i2c3</code>、<code>&amp;rkisp_vir0</code>）开启板载外设并挂载双路 <code>imx415_0@1a</code> 与 <code>imx415_1@1a</code>；</li>
+        <li><strong>具体形态层</strong>（<code>rv1126b-alientek-nodisplay.dts</code>）：只需 <code>#include "rv1126b-alientek.dtsi"</code> 并追加 <code>&amp;dsi { status = "disabled"; };</code> 即可覆盖出无屏形态。</li>
+      </ol>
+
+      <h2 id="sec-3">3. OF 匹配源码与 <code>probe</code> 生命周期</h2>
+      <p>查看 Linux 6.1 <code>platform</code> 与 <code>i2c</code> 总线的核心匹配入口：</p>
+
+      <div class="code-header">
+        <span>kernel-6.1/drivers/base/platform.c（L1331–1342）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>1331: static int platform_match(struct device *dev, struct device_driver *drv)
+1332: {
+...
+1341: 	if (of_driver_match_device(dev, drv))
+1342: 		return 1;</code></pre>
+
+      <p>
+        对于挂在 I2C 总线上的 IMX415，<code>i2c_device_match()</code>（<code>drivers/i2c/i2c-core-base.c</code> L139）同样优先调用 <code>of_driver_match_device(dev, drv)</code>，将设备树节点的 <code>compatible = "sony,imx415"</code> 与驱动中 <code>imx415_of_match[]</code> 逐一比对。匹配成功后执行 <code>probe()</code>；若 <code>probe()</code> 中途失败，驱动必须按逆序释放已申请资源（或使用 <code>devm_*</code> 托管资源由驱动核心自动回收）。
+      </p>
+
+      <h2 id="sec-4">4. 依赖还没就绪怎么办？——<code>EPROBE_DEFER</code> 延迟探测</h2>
+      <p>
+        内核启动时驱动初始化顺序并不总是严格按硬件依赖排列：比如 <code>imx415</code> 准备 <code>probe</code> 时，它依赖的 <code>gpio4</code> 控制器或 <code>clk_mipi0_out2io</code> 时钟提供者可能还没初始化完。此时资源获取 API（如 <code>devm_clk_get</code>、<code>devm_gpiod_get</code>）会返回错误码 <code>-EPROBE_DEFER</code>（-517）。
+      </p>
+      <p>
+        驱动只要把 <code>-EPROBE_DEFER</code> 原样向上返回，Linux 驱动核心就会把该设备放进 <code>deferred_probe_pending_list</code> 队列；每当系统中任意其他驱动 <code>probe</code> 成功时，内核重新唤醒队列重试探测，直到依赖满足。
+      </p>
+
+      <h2 id="sec-5">5. 本板 sysfs 实测证据</h2>
+      <div class="code-header">
+        <span>板端实测：/sys/bus/i2c/devices/ 下的真实拓扑与 modalias</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code># ls -l /sys/bus/i2c/devices/3-001a /sys/bus/i2c/devices/4-001a
+/sys/bus/i2c/devices/3-001a -&gt; ../../../devices/platform/21120000.i2c/i2c-3/3-001a
+/sys/bus/i2c/devices/4-001a -&gt; ../../../devices/platform/21130000.i2c/i2c-4/4-001a
+
+# cat /sys/bus/i2c/devices/3-001a/modalias
+of:Nimx415_0T(null)Csony,imx415</code></pre>
+      <p>
+        从符号链接可以一眼看出完整的父子总线层次：<code>platform</code> 总线上的控制器 <code>21120000.i2c</code> 注册出 <code>i2c-3</code> 适配器，其下枚举出从设备 <code>3-001a</code>，而 <code>modalias</code> 中的 <code>Csony,imx415</code> 正是设备树传入的 <code>compatible</code> 字符串。
+      </p>
+
+      <h2 id="sec-6">6. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：在 <code>/sys/bus/i2c/devices/</code> 下看到了 <code>4-001a</code> 目录，但该目录下没有 <code>driver</code> 符号链接，应该如何区分“驱动没编进内核”和“probe 执行失败”？</summary>
+        <div class="qa-body">
+          先查 <code>/sys/bus/i2c/drivers/imx415/</code> 是否存在：若不存在，说明驱动未编译或模块未加载；若存在但 <code>4-001a</code> 下无 <code>driver</code> 链接，则说明 <code>match</code> 没对上（核对 <code>modalias</code> 与驱动 <code>of_match_table</code>）或 <code>probe()</code> 返回了非零错误码（查 <code>dmesg | grep 4-001a</code> 看具体报错）。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：应用层循环 <code>open("/dev/video23")</code> 一百次，内核会执行一百次 <code>imx415_probe()</code> 吗？</summary>
+        <div class="qa-body">
+          不会。<code>probe()</code> 只在设备与驱动在总线上完成绑定时执行一次（通常在开机枚举或模块加载时）；应用反复 <code>open()</code> 调用的是字符设备的 <code>fops-&gt;open</code>，与总线 <code>probe()</code> 处于完全不同的生命周期层级。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="02-01-VFS与字符设备驱动.html">← 上一节：2.1 VFS 与字符设备驱动</a>
+        <a href="02-03-pinctrl与GPIO时钟电源.html">下一节：2.3 pinctrl / GPIO / 时钟 / 电源 →</a>
+      </div>
+
+      <div class="footer">
+        <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
+        <span>章节：2.2 · 更新日期：2026-12-11</span>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>

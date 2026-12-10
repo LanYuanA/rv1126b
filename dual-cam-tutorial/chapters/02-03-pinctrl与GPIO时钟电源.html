@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>2.3 板级公共子系统：pinctrl、GPIO、Common Clock 与 Regulator · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第二篇 · 字符驱动与内核基础</div>
+        <a class="nav-link" href="02-01-VFS与字符设备驱动.html"><span>2.1 VFS 与字符设备驱动</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-02-设备模型与设备树解析.html"><span>2.2 设备模型与设备树解析</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="02-03-pinctrl与GPIO时钟电源.html"><span>2.3 pinctrl / GPIO / 时钟 / 电源</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-04-I2C核心与控制器全链路.html"><span>2.4 I2C 核心与控制器全链路</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-05-中断锁与CMA及DMABUF.html"><span>2.5 中断、锁、CMA 与 DMA-BUF</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. IMX415 设备树四大资源总览</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. pinctrl 引脚复用与互斥实证</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. GPIO 描述符与极性抽象</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. Common Clock 与 37.125 MHz</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. Regulator 与上电复位时序</span></a>
+        <a class="nav-link" href="#sec-6"><span>6. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第二篇：Linux 字符设备、内核核心机制与设备模型 / <strong>2.3 板级公共子系统：pinctrl、GPIO、Common Clock 与 Regulator</strong>
+      </div>
+
+      <section class="hero">
+        <h1>2.3 板级公共子系统：pinctrl、GPIO、Common Clock 与 Regulator</h1>
+        <p>
+          一颗摄像头芯片在 I2C 能吐出第一个 ACK 之前，必须先走通<strong>引脚复用（pinctrl）、电源（Regulator）、主时钟（Clock）和复位（GPIO）</strong>四道门槛。本节以本板双路 IMX415 为活标本，将 DTS 属性、驱动调用与板端 debugfs 实测一一对应。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">pinctrl：gpio4-8 / gpio4-9</span>
+          <span class="hero-tag">GPIO：128/129 (reset), 130/131 (power)</span>
+          <span class="hero-tag">CCF：37.125 MHz (xvclk)</span>
+          <span class="hero-tag">Regulator：dummy 实证</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. IMX415 设备树四大资源总览</h2>
+      <p>对照 <code>rv1126b-alientek.dtsi</code>（L493–505 与 L564–576）以及 <code>drivers/media/i2c/imx415.c</code>（L3158、L3238–3260）：</p>
+      <div class="code-header">
+        <span>rv1126b-alientek.dtsi（imx415_0@1a 与 imx415_1@1a 资源对照）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>imx415_0: imx415_0@1a {                   /* CAM0: i2c3 */
+    clocks = &lt;&amp;cru CLK_MIPI0_OUT2IO&gt;;
+    clock-names = "xvclk";
+    reset-gpios = &lt;&amp;gpio4 RK_PA0 GPIO_ACTIVE_LOW&gt;;
+    power-gpios = &lt;&amp;gpio4 RK_PA2 GPIO_ACTIVE_HIGH&gt;;
+    pinctrl-names = "default";
+    pinctrl-0 = &lt;&amp;cam_clk0_pins&gt;;
+};
+
+imx415_1: imx415_1@1a {                   /* CAM1: i2c4 */
+    clocks = &lt;&amp;cru CLK_MIPI1_OUT2IO&gt;;
+    clock-names = "xvclk";
+    reset-gpios = &lt;&amp;gpio4 RK_PA1 GPIO_ACTIVE_LOW&gt;;
+    power-gpios = &lt;&amp;gpio4 RK_PA3 GPIO_ACTIVE_HIGH&gt;;
+    pinctrl-names = "default";
+    pinctrl-0 = &lt;&amp;cam_clk1_pins&gt;;
+};</code></pre>
+
+      <div class="code-header">
+        <span>drivers/media/i2c/imx415.c（资源申请核心调用）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>3158: devm_regulator_bulk_get(&amp;imx415-&gt;client-&gt;dev, IMX415_NUM_SUPPLIES, imx415-&gt;supplies);
+3238: imx415-&gt;xvclk = devm_clk_get(dev, "xvclk");
+3244: imx415-&gt;reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_ASIS);
+3247: imx415-&gt;power_gpio = devm_gpiod_get(dev, "power", GPIOD_ASIS);
+3253: pinctrl_lookup_state(imx415-&gt;pinctrl, OF_CAMERA_PINCTRL_STATE_DEFAULT);</code></pre>
+
+      <h2 id="sec-2">2. pinctrl 子系统：引脚复用与独占互斥</h2>
+      <p>
+        SoC 管脚数量有限，同一物理引脚往往在 GPIO、I2C、MIPI 时钟输出等多种功能之间复用。<strong>pinctrl 子系统</strong>负责在驱动 <code>probe</code> 前自动应用 <code>pinctrl-names = "default"</code> 对应的复用配置（IOMUX）和电气属性（上下拉、驱动强度）。
+      </p>
+      <div class="code-header">
+        <span>板端实测：grep -E '3-001a|4-001a' /sys/kernel/debug/pinctrl/*/pinmux-pins</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>pin 136 (gpio4-8): 4-001a (GPIO UNCLAIMED) function cam_clk1 group cam-clk1-pins
+pin 137 (gpio4-9): 3-001a (GPIO UNCLAIMED) function cam_clk0 group cam-clk0-pins</code></pre>
+      <p>
+        这也直接解释了 1.4 节看到的日志：<code>imx415</code> 率先占用了 <code>pin 136 (gpio4-8)</code> 和 <code>pin 137 (gpio4-9)</code>，所以后续同总线的 <code>imx586</code> 再来申请同一组 pinctrl 时立刻被核心拒绝（<code>status -22</code>）。
+      </p>
+
+      <h2 id="sec-3">3. GPIO / gpiolib：描述符接口与逻辑极性抽象</h2>
+      <p>
+        现代 Linux 驱动已弃用旧式整数编号（<code>gpio_request</code>），统一使用 <strong>GPIO 描述符（<code>struct gpio_desc *</code>）</strong>：
+      </p>
+      <ul>
+        <li>DTS 写 <code>reset-gpios = &lt;&amp;gpio4 RK_PA0 GPIO_ACTIVE_LOW&gt;</code>，驱动调用 <code>devm_gpiod_get(dev, "reset", GPIOD_ASIS)</code>；</li>
+        <li>驱动代码里只需操作<strong>逻辑值</strong>（<code>gpiod_set_value_cansleep(reset_gpio, 1)</code> 表示“有效/拉入复位”，<code>0</code> 表示“释放复位”），gpiolib 会根据 DTS 里的 <code>ACTIVE_LOW</code> 自动翻转物理电平！换板子反相电路时无需改一行 C 代码。</li>
+      </ul>
+      <div class="code-header">
+        <span>板端实测：grep -i -E 'reset|power' /sys/kernel/debug/gpio</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code> gpio-128 ( |reset ) out hi ACTIVE LOW   /* gpio4 PA0 = 4*32 + 0, CAM0 复位（已释放） */
+ gpio-129 ( |reset ) out hi ACTIVE LOW   /* gpio4 PA1 = 4*32 + 1, CAM1 复位（已释放） */
+ gpio-130 ( |power ) out hi              /* gpio4 PA2 = 4*32 + 2, CAM0 供电使能 */
+ gpio-131 ( |power ) out hi              /* gpio4 PA3 = 4*32 + 3, CAM1 供电使能 */</code></pre>
+
+      <h2 id="sec-4">4. Common Clock Framework（CCF）：37.125 MHz 主时钟实证</h2>
+      <p>
+        IMX415 没有内置晶振，必须由 SoC 的 CRU（Clock &amp; Reset Unit）通过 <code>cam_clk0/1</code> 引脚输出精确的 <strong>37.125 MHz</strong> 外部参考时钟（<code>xvclk</code>）。CCF 将时钟管理拆成 <code>prepare</code>（可睡眠，等待 PLL 锁定）和 <code>enable</code>（原子门控开关），并通过引用计数支持多个消费者共享父时钟。
+      </p>
+      <div class="code-header">
+        <span>板端实测：grep -i -E 'mipi0_out2io|mipi1_out2io' /sys/kernel/debug/clk/clk_summary</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>clk_mipi0_out2io   enable=1  prepare=1  rate=37125000  consumer=3-001a (xvclk)
+clk_mipi1_out2io   enable=1  prepare=1  rate=37125000  consumer=4-001a (xvclk)</code></pre>
+
+      <h2 id="sec-5">5. Regulator 框架与上电复位时序</h2>
+      <p>
+        <code>imx415.c</code> 驱动通用地请求了 <code>avdd</code>、<code>dovdd</code>、<code>dvdd</code> 三路电源；本板硬件采用 <code>power-gpios</code> 统一控制模组电源开关，DTS 中未单独配置 PMIC regulator 节点，因此内核自动回退为 <code>dummy regulator</code>（<code>dmesg</code> 明确打印 <code>using dummy regulator</code>）。
+      </p>
+      <div class="callout warn">
+        <div class="callout-title">摄像头移植经典排错点：上电时序</div>
+        <div>
+          严格遵循：<strong>① 使能电源（power_gpio / regulator） → ② 打开外部主时钟（37.125 MHz xvclk） → ③ 等待时钟稳定后释放复位（reset_gpio 置逻辑 0） → ④ 延时满足手册 T_wait（毫秒级）再发第一笔 I2C 读 ID</strong>。只要少了时钟或复位后延时不足，I2C 就会直接报 <code>-ENXIO</code>（NACK）。
+        </div>
+      </div>
+
+      <h2 id="sec-6">6. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：为什么驱动日志里打印了 <code>supply dvdd not found, using dummy regulator</code>，但两颗 IMX415 依然能正常工作？</summary>
+        <div class="qa-body">
+          因为该板卡的摄像头供电由常供电源或 <code>power-gpios</code>（<code>gpio4 PA2/PA3</code>）直接控制，未经过独立可调的 PMIC regulator 通道；内核 Regulator 子系统在找不到 DTS 属性时提供虚拟的 <code>dummy regulator</code> 让 <code>regulator_bulk_enable()</code> 返回成功，实际供电由 <code>power-gpios</code> 完成。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：如何用一句话证明你板上的两颗 IMX415 此刻确实拿到了 37.125 MHz 时钟且已退出复位？</summary>
+        <div class="qa-body">
+          查两个 debugfs 接口：<code>/sys/kernel/debug/clk/clk_summary</code> 显示 <code>clk_mipi0_out2io</code> 与 <code>clk_mipi1_out2io</code> 均为 <code>enable=1, rate=37125000</code>；<code>/sys/kernel/debug/gpio</code> 显示 <code>gpio-128/129</code>（<code>ACTIVE LOW</code>）均处于 <code>out hi</code>（即高电平、已释放复位）。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="02-02-设备模型与设备树解析.html">← 上一节：2.2 Linux 设备模型与设备树解析机制</a>
+        <a href="02-04-I2C核心与控制器全链路.html">下一节：2.4 I2C 核心框架与控制器驱动全链路 →</a>
+      </div>
+
+      <div class="footer">
+        <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
+        <span>章节：2.3 · 更新日期：2026-12-11（含 debugfs 实测）</span>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>
