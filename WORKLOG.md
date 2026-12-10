@@ -2,6 +2,8 @@
 
 ## 当前状态
 
+- **2026-12-10 路线升级**：硬件升级为 **RV1126B + 双路 IMX415（无 MIPI-DSI 屏）**，新建 [07-双摄IMX415深度学习路线与教程.md](mynote/07-双摄IMX415深度学习路线与教程.md)，并更新 `AGENT.md` 明确“老师式逐行带读源码 + 正点原子式全面教程 + 面试深挖”的教学节奏；待用户确认后从第一篇（1.1/1.2）正式开讲。
+
 - 学习站已发布到独立的[公开仓库](https://github.com/LanYuanA/rv1126b-guide)和 [GitHub Pages](https://lanyuana.github.io/rv1126b-guide/)。
 
 - 两个源码案例已完成。便笺驱动从函数指针追到字符设备回调，I2C 专题从设备树和消息追到控制器中断与本板日志。[函数指针与字符设备](learning-site/01-开发环境/function-pointers.md) · [I2C 寄存器读取](learning-site/04-设备模型与驱动子系统/i2c.md)

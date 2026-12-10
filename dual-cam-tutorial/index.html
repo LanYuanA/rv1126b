@@ -1,0 +1,490 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RV1126B 双摄 IMX415 嵌入式 Linux 驱动深度教程</title>
+  <link rel="stylesheet" href="assets/style.css" />
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄教程
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双 IMX415 · 源码精讲 · 面试深挖（无 MIPI-DSI）</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link active" href="index.html">
+          <span>教程首页与路线图</span>
+          <span class="status-dot done"></span>
+        </a>
+        <a class="nav-link" href="#hardware-topo">
+          <span>双摄硬件与软件总架构</span>
+          <span class="status-dot done"></span>
+        </a>
+        <a class="nav-link" href="#roadmap">
+          <span>七大阶段课程大纲</span>
+          <span class="status-dot done"></span>
+        </a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第一篇 · 构建与双摄摸底</div>
+        <a class="nav-link disabled" href="#part1">
+          <span>1.1 交叉编译与设备树生效链</span>
+          <span class="status-dot todo"></span>
+        </a>
+        <a class="nav-link disabled" href="#part1">
+          <span>1.2 双路 IMX415 上电与拓扑核对</span>
+          <span class="status-dot todo"></span>
+        </a>
+        <a class="nav-link disabled" href="#part1">
+          <span>1.3 双路独立出图与 vblank 初探</span>
+          <span class="status-dot todo"></span>
+        </a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第二篇 · V4L2 / MC / Sensor</div>
+        <a class="nav-link disabled" href="#part2">
+          <span>2.1 I2C 模型与 IMX415 Probe</span>
+          <span class="status-dot todo"></span>
+        </a>
+        <a class="nav-link disabled" href="#part2">
+          <span>2.2 V4L2 核心对象与 VB2 队列</span>
+          <span class="status-dot todo"></span>
+        </a>
+        <a class="nav-link disabled" href="#part2">
+          <span>2.3 Media Controller 异步绑定</span>
+          <span class="status-dot todo"></span>
+        </a>
+        <a class="nav-link disabled" href="#part2">
+          <span>2.4 模式表、帧率与双摄同步</span>
+          <span class="status-dot todo"></span>
+        </a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第三篇 · RKISP 与 Tuning</div>
+        <a class="nav-link disabled" href="#part3">
+          <span>3.1 RKISP 驱动与虚拟通道复用</span>
+          <span class="status-dot todo"></span>
+        </a>
+        <a class="nav-link disabled" href="#part3">
+          <span>3.2 RKAIQ 3A 闭环与 CamGroup</span>
+          <span class="status-dot todo"></span>
+        </a>
+        <a class="nav-link disabled" href="#part3">
+          <span>3.3 ISP35 IQ 调优实战</span>
+          <span class="status-dot todo"></span>
+        </a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第四篇 · 双摄全景拼接 AVS</div>
+        <a class="nav-link disabled" href="#part4">
+          <span>4.1 相机标定与畸变数学原理</span>
+          <span class="status-dot todo"></span>
+        </a>
+        <a class="nav-link disabled" href="#part4">
+          <span>4.2 几何校正、投影与接缝羽化</span>
+          <span class="status-dot todo"></span>
+        </a>
+        <a class="nav-link disabled" href="#part4">
+          <span>4.3 AVS 硬件管线与 RTSP 推流</span>
+          <span class="status-dot todo"></span>
+        </a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第五篇 · DMC 与 DDR 调频</div>
+        <a class="nav-link disabled" href="#part5">
+          <span>5.1 devfreq 框架与 DMC 驱动</span>
+          <span class="status-dot todo"></span>
+        </a>
+        <a class="nav-link disabled" href="#part5">
+          <span>5.2 双摄满载带宽与延迟实测</span>
+          <span class="status-dot todo"></span>
+        </a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第六篇 · 音频与音画同步</div>
+        <a class="nav-link disabled" href="#part6">
+          <span>6.1 ALSA 与 ASoC 三层驱动</span>
+          <span class="status-dot todo"></span>
+        </a>
+        <a class="nav-link disabled" href="#part6">
+          <span>6.2 音频采集编码与 AV Sync</span>
+          <span class="status-dot todo"></span>
+        </a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第七篇 · 裁剪与面试复盘</div>
+        <a class="nav-link disabled" href="#part7">
+          <span>7.1 无屏内核裁剪与量化对比</span>
+          <span class="status-dot todo"></span>
+        </a>
+        <a class="nav-link disabled" href="#part7">
+          <span>7.2 项目复盘与面试追问手册</span>
+          <span class="status-dot todo"></span>
+        </a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <section class="hero">
+        <h1>RV1126B 双摄 IMX415 嵌入式 Linux 驱动深度教程</h1>
+        <p>
+          以正点原子式系统化讲解为范本，基于本板 Linux 6.1 SDK 真实源码逐行剖析。目标不是“快点拼出功能”，而是真正掌握通用 Linux 驱动架构、多摄 ISP 与硬件拼接原理、性能观测与排错方法，面试被追问到底也能从容作答。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">分支：dual-imx415-tutorial</span>
+          <span class="hero-tag">芯片：Rockchip RV1126B</span>
+          <span class="hero-tag">传感器：双路 Sony IMX415 (4K)</span>
+          <span class="hero-tag">内核：Linux 6.1.141</span>
+          <span class="hero-tag">无 MIPI-DSI（RTSP / 离线查看）</span>
+        </div>
+      </section>
+
+      <div class="stats-grid">
+        <div class="stat-card">
+          <div class="stat-label">教程总篇幅</div>
+          <div class="stat-value">7 篇 / 19 节</div>
+          <div class="stat-sub">覆盖底软、多媒体与系统调优</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">当前已完成</div>
+          <div class="stat-value">0 / 19 节</div>
+          <div class="stat-sub">路线与 HTML 站架设完毕</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">硬件基线状态</div>
+          <div class="stat-value">双摄待摸底</div>
+          <div class="stat-sub">此前单摄 3-001a 已 4K 出图</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">教学推进规则</div>
+          <div class="stat-value">一节一验收</div>
+          <div class="stat-sub">源码读透 + 实测确认再前进</div>
+        </div>
+      </div>
+
+      <div class="callout tip">
+        <div class="callout-title">每节课固定讲法（老师带学模式）</div>
+        <div>
+          每一小节都严格按 <strong>① 硬件背景与问题动机 → ② Linux 子系统通用架构与核心数据结构 → ③ 本板内核/SDK 源码逐行带读 → ④ 设备树属性与生效链 → ⑤ 上板实验与排错记录 → ⑥ 面试高频追问拆解</strong> 展开。每完成一节，都会在本目录 <code>chapters/</code> 下生成独立 HTML 章节并更新首页进度。
+        </div>
+      </div>
+
+      <h2 id="hardware-topo">一、本板双摄硬件链路与系统总架构</h2>
+      <p>
+        对照本板设备树 <code>rv1126b-alientek.dtsi</code> 与 <code>rv1126b-alientek-nodisplay.dts</code>，整个双摄全景与音视频系统的硬件与软件数据流如下（已剔除 MIPI-DSI 显示通路）：
+      </p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 900 320" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 12px;">
+          <defs>
+            <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
+            </marker>
+          </defs>
+
+          <!-- Lane 0 -->
+          <rect x="14" y="20" width="115" height="48" rx="8" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.5"/>
+          <text x="71" y="40" text-anchor="middle" font-weight="bold" fill="#1e3a8a">IMX415 #0</text>
+          <text x="71" y="57" text-anchor="middle" fill="#475569">i2c3 · 0x1a</text>
+
+          <rect x="155" y="20" width="115" height="48" rx="8" fill="#f8fafc" stroke="#94a3b8"/>
+          <text x="212" y="40" text-anchor="middle" font-weight="bold" fill="#0f172a">csi2_dphy0</text>
+          <text x="212" y="57" text-anchor="middle" fill="#475569">mipi0_csi2</text>
+
+          <rect x="296" y="20" width="115" height="48" rx="8" fill="#f8fafc" stroke="#94a3b8"/>
+          <text x="353" y="40" text-anchor="middle" font-weight="bold" fill="#0f172a">RKCIF</text>
+          <text x="353" y="57" text-anchor="middle" fill="#475569">mipi_lvds</text>
+
+          <rect x="437" y="20" width="115" height="48" rx="8" fill="#ecfdf5" stroke="#10b981" stroke-width="1.5"/>
+          <text x="494" y="40" text-anchor="middle" font-weight="bold" fill="#065f46">RKISP vir0</text>
+          <text x="494" y="57" text-anchor="middle" fill="#475569">ISP35 + 3A</text>
+
+          <!-- Lane 1 -->
+          <rect x="14" y="100" width="115" height="48" rx="8" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.5"/>
+          <text x="71" y="120" text-anchor="middle" font-weight="bold" fill="#1e3a8a">IMX415 #1</text>
+          <text x="71" y="137" text-anchor="middle" fill="#475569">i2c4 · 0x1a</text>
+
+          <rect x="155" y="100" width="115" height="48" rx="8" fill="#f8fafc" stroke="#94a3b8"/>
+          <text x="212" y="120" text-anchor="middle" font-weight="bold" fill="#0f172a">csi2_dphy3</text>
+          <text x="212" y="137" text-anchor="middle" fill="#475569">mipi2_csi2</text>
+
+          <rect x="296" y="100" width="115" height="48" rx="8" fill="#f8fafc" stroke="#94a3b8"/>
+          <text x="353" y="120" text-anchor="middle" font-weight="bold" fill="#0f172a">RKCIF</text>
+          <text x="353" y="137" text-anchor="middle" fill="#475569">mipi_lvds2</text>
+
+          <rect x="437" y="100" width="115" height="48" rx="8" fill="#ecfdf5" stroke="#10b981" stroke-width="1.5"/>
+          <text x="494" y="120" text-anchor="middle" font-weight="bold" fill="#065f46">RKISP vir1</text>
+          <text x="494" y="137" text-anchor="middle" fill="#475569">ISP35 + 3A</text>
+
+          <!-- AVS + VENC -->
+          <rect x="590" y="48" width="130" height="72" rx="8" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.5"/>
+          <text x="655" y="72" text-anchor="middle" font-weight="bold" fill="#5b21b6">AVS 全景拼接</text>
+          <text x="655" y="90" text-anchor="middle" fill="#475569">rkavsp / rkfec</text>
+          <text x="655" y="106" text-anchor="middle" fill="#475569">标定·校正·羽化</text>
+
+          <rect x="755" y="48" width="130" height="72" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.5"/>
+          <text x="820" y="74" text-anchor="middle" font-weight="bold" fill="#92400e">VENC / 推流</text>
+          <text x="820" y="92" text-anchor="middle" fill="#475569">H.264 / H.265</text>
+          <text x="820" y="108" text-anchor="middle" fill="#475569">RTSP / MP4</text>
+
+          <!-- Arrows Video -->
+          <line x1="129" y1="44" x2="152" y2="44" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow)"/>
+          <line x1="270" y1="44" x2="293" y2="44" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow)"/>
+          <line x1="411" y1="44" x2="434" y2="44" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow)"/>
+          <line x1="129" y1="124" x2="152" y2="124" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow)"/>
+          <line x1="270" y1="124" x2="293" y2="124" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow)"/>
+          <line x1="411" y1="124" x2="434" y2="124" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow)"/>
+          <line x1="552" y1="44" x2="587" y2="70" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow)"/>
+          <line x1="552" y1="124" x2="587" y2="98" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow)"/>
+          <line x1="720" y1="84" x2="752" y2="84" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+          <!-- CamGroup -->
+          <rect x="437" y="176" width="115" height="44" rx="8" fill="#ecfdf5" stroke="#10b981" stroke-dasharray="4 3"/>
+          <text x="494" y="196" text-anchor="middle" font-weight="bold" fill="#065f46">RKAIQ CamGroup</text>
+          <text x="494" y="212" text-anchor="middle" fill="#475569">双摄 3A 联动</text>
+          <line x1="494" y1="176" x2="494" y2="151" stroke="#10b981" stroke-width="1.5" stroke-dasharray="3 2" marker-end="url(#arrow)"/>
+
+          <!-- Audio -->
+          <rect x="590" y="176" width="130" height="44" rx="8" fill="#fef2f2" stroke="#ef4444" stroke-width="1.5"/>
+          <text x="655" y="196" text-anchor="middle" font-weight="bold" fill="#991b1b">ALSA / ASoC</text>
+          <text x="655" y="212" text-anchor="middle" fill="#475569">I2S/PDM → AI/AENC</text>
+          <line x1="720" y1="198" x2="820" y2="198" stroke="#ef4444" stroke-width="1.5"/>
+          <line x1="820" y1="198" x2="820" y2="123" stroke="#ef4444" stroke-width="1.5" marker-end="url(#arrow)"/>
+          <text x="772" y="191" text-anchor="middle" fill="#991b1b" font-size="11">PTS 音画同步</text>
+
+          <!-- Bottom System Layer -->
+          <rect x="14" y="248" width="871" height="54" rx="8" fill="#f1f5f9" stroke="#64748b" stroke-dasharray="5 3"/>
+          <text x="450" y="271" text-anchor="middle" font-weight="bold" fill="#0f172a">底层支撑与观测：Linux Kernel 裁剪 · DMC / DDR 动态调频（devfreq）· DMA-BUF / CMA · ftrace / DDR 带宽观测</text>
+          <text x="450" y="290" text-anchor="middle" fill="#475569">所有视频帧缓冲与音频 DMA 均共享 DDR 带宽，满载工况下由 DMC 协调频点与系统延迟</text>
+        </svg>
+      </div>
+
+      <h2 id="roadmap">二、七大阶段课程大纲</h2>
+
+      <section class="part-card" id="part1">
+        <div class="part-header">
+          <h3 class="part-title">第一篇：内核构建机制与双摄硬件上电摸底</h3>
+          <span class="badge todo">待开始</span>
+        </div>
+        <p class="part-desc">先彻底打通交叉编译与设备树生效链，再上板只读核对双路 IMX415 识别状态、媒体拓扑与双路独立出图。</p>
+        <ul class="lesson-list">
+          <li class="lesson-item">
+            <div class="lesson-left">
+              <span class="lesson-name">1.1 交叉编译、Kconfig/Kbuild 与设备树生效链</span>
+              <span class="lesson-meta">源码入口：alientek_rv1126b_defconfig · rv1126b-alientek-nodisplay.dts · Kbuild</span>
+            </div>
+            <span class="badge todo">未开始</span>
+          </li>
+          <li class="lesson-item">
+            <div class="lesson-left">
+              <span class="lesson-name">1.2 双路 IMX415 上电基线与 Media 拓扑实测</span>
+              <span class="lesson-meta">实测目标：确认 i2c3 (3-001a) 与 i2c4 (4-001a) 双路识别并画出本板真实拓扑</span>
+            </div>
+            <span class="badge todo">未开始</span>
+          </li>
+          <li class="lesson-item">
+            <div class="lesson-left">
+              <span class="lesson-name">1.3 双路独立出图与 vblank &lt; 1000us 警告初探</span>
+              <span class="lesson-meta">源码入口：drivers/media/platform/rockchip/cif/capture.c</span>
+            </div>
+            <span class="badge todo">未开始</span>
+          </li>
+        </ul>
+      </section>
+
+      <section class="part-card" id="part2">
+        <div class="part-header">
+          <h3 class="part-title">第二篇：V4L2 与 Media Controller 框架 + 双路 MIPI-CSI 驱动精讲</h3>
+          <span class="badge todo">待开始</span>
+        </div>
+        <p class="part-desc">从正点原子式底层框架出发，逐行精读 IMX415 驱动、V4L2/VB2 核心与 Media Controller 异步绑定，吃透双摄并发与同步。</p>
+        <ul class="lesson-list">
+          <li class="lesson-item">
+            <div class="lesson-left">
+              <span class="lesson-name">2.1 I2C 驱动模型与 IMX415 Probe 全流程逐行剖析</span>
+              <span class="lesson-meta">源码入口：drivers/media/i2c/imx415.c · 上电时序、clk/gpio/pinctrl、双摄私有状态</span>
+            </div>
+            <span class="badge todo">未开始</span>
+          </li>
+          <li class="lesson-item">
+            <div class="lesson-left">
+              <span class="lesson-name">2.2 V4L2 核心对象与 Videobuf2 (VB2) 内存队列</span>
+              <span class="lesson-meta">源码入口：drivers/media/v4l2-core/ · REQBUFS/QBUF/DQBUF 与 DMA-BUF 零拷贝</span>
+            </div>
+            <span class="badge todo">未开始</span>
+          </li>
+          <li class="lesson-item">
+            <div class="lesson-left">
+              <span class="lesson-name">2.3 Media Controller 与 v4l2_async 异步绑定机制</span>
+              <span class="lesson-meta">源码入口：drivers/media/mc/ · phy-rockchip-csi2-dphy.c · 5 级硬件链路串联原理</span>
+            </div>
+            <span class="badge todo">未开始</span>
+          </li>
+          <li class="lesson-item">
+            <div class="lesson-left">
+              <span class="lesson-name">2.4 Sensor 模式表、曝光/VBLANK 约束与双摄同步原理</span>
+              <span class="lesson-meta">源码入口：imx415.c 模式表 · 彻底定位 vblank 警告 · 软件时间戳对齐 vs 硬件 FSIN</span>
+            </div>
+            <span class="badge todo">未开始</span>
+          </li>
+        </ul>
+      </section>
+
+      <section class="part-card" id="part3">
+        <div class="part-header">
+          <h3 class="part-title">第三篇：RKISP 驱动架构、双摄 3A 联动与 ISP Tuning</h3>
+          <span class="badge todo">待开始</span>
+        </div>
+        <p class="part-desc">打通内核 RKISP 虚拟设备与用户态 RKAIQ 3A 闭环，掌握双摄 CamGroup 一致性联动与 ISP35 画质调优。</p>
+        <ul class="lesson-list">
+          <li class="lesson-item">
+            <div class="lesson-left">
+              <span class="lesson-name">3.1 RKISP 驱动分层与双摄时分复用（rkisp_vir0 / vir1）</span>
+              <span class="lesson-meta">源码入口：drivers/media/platform/rockchip/isp/ · mainpath/selfpath/params/stats</span>
+            </div>
+            <span class="badge todo">未开始</span>
+          </li>
+          <li class="lesson-item">
+            <div class="lesson-left">
+              <span class="lesson-name">3.2 RKAIQ 3A 闭环与双摄 CamGroup 一致性联动</span>
+              <span class="lesson-meta">源码入口：external/camera_engine_rkaiq/ · 解决双摄左右目明暗与色温差异</span>
+            </div>
+            <span class="badge todo">未开始</span>
+          </li>
+          <li class="lesson-item">
+            <div class="lesson-left">
+              <span class="lesson-name">3.3 ISP35 流水线与 IQ JSON 实战调优（含 HDR / AI ISP 选修）</span>
+              <span class="lesson-meta">源码入口：iqfiles/isp35/common/imx415_*.json · BLC/LSC/AWB/AE/CCM/3DNR/Sharpen</span>
+            </div>
+            <span class="badge todo">未开始</span>
+          </li>
+        </ul>
+      </section>
+
+      <section class="part-card" id="part4">
+        <div class="part-header">
+          <h3 class="part-title">第四篇：双摄实时全景拼接（AVS 全流程 + 无屏推流）</h3>
+          <span class="badge todo">待开始</span>
+        </div>
+        <p class="part-desc">完整实现“离线标定 + 几何校正 + 投影合成 + 接缝羽化”的硬件加速全景，并用 RTSP 推流到 PC 实时预览。</p>
+        <ul class="lesson-list">
+          <li class="lesson-item">
+            <div class="lesson-left">
+              <span class="lesson-name">4.1 相机内参/外参数学基础与离线标定实战</span>
+              <span class="lesson-meta">源码入口：external/avs/avs_calib/ · 畸变模型与标定文件生成</span>
+            </div>
+            <span class="badge todo">未开始</span>
+          </li>
+          <li class="lesson-item">
+            <div class="lesson-left">
+              <span class="lesson-name">4.2 几何校正 Mesh LUT、柱面投影与接缝羽化（Blending）</span>
+              <span class="lesson-meta">源码入口：external/avs/avs_mesh/ · middle_lut/ · 重影与接缝排错方法</span>
+            </div>
+            <span class="badge todo">未开始</span>
+          </li>
+          <li class="lesson-item">
+            <div class="lesson-left">
+              <span class="lesson-name">4.3 AVS 硬件管线（&amp;rkavsp / &amp;rkfec）与 VENC RTSP 推流</span>
+              <span class="lesson-meta">源码入口：external/samples/simple_test/simple_vi_bind_avs_bind_venc.c</span>
+            </div>
+            <span class="badge todo">未开始</span>
+          </li>
+        </ul>
+      </section>
+
+      <section class="part-card" id="part5">
+        <div class="part-header">
+          <h3 class="part-title">第五篇：DMC 驱动、DDR 动态调频与双摄带宽观测</h3>
+          <span class="badge todo">待开始</span>
+        </div>
+        <p class="part-desc">深入 Linux devfreq 与 Rockchip DMC 驱动源码，并在双摄全景满载下实测 DDR 带宽与系统延迟瓶颈。</p>
+        <ul class="lesson-list">
+          <li class="lesson-item">
+            <div class="lesson-left">
+              <span class="lesson-name">5.1 Linux devfreq 框架与 Rockchip DMC 动态调频驱动</span>
+              <span class="lesson-meta">源码入口：drivers/devfreq/ · rockchip_dmc.c · OPP 频点与消隐期切频机制</span>
+            </div>
+            <span class="badge todo">未开始</span>
+          </li>
+          <li class="lesson-item">
+            <div class="lesson-left">
+              <span class="lesson-name">5.2 双摄满载 DDR 带宽、DMA-BUF 与 ftrace 延迟观测</span>
+              <span class="lesson-meta">工具入口：rktool/Linux_DDR_Bandwidth_Tool · /sys/class/devfreq/ · ftrace</span>
+            </div>
+            <span class="badge todo">未开始</span>
+          </li>
+        </ul>
+      </section>
+
+      <section class="part-card" id="part6">
+        <div class="part-header">
+          <h3 class="part-title">第六篇：音频驱动（ALSA / ASoC）与音视频同步</h3>
+          <span class="badge todo">待开始</span>
+        </div>
+        <p class="part-desc">掌握 Linux ASoC 三层音频驱动架构，实现麦克风采集编码与双摄全景流的 PTS 音画同步。</p>
+        <ul class="lesson-list">
+          <li class="lesson-item">
+            <div class="lesson-left">
+              <span class="lesson-name">6.1 ALSA 与 ASoC 三层驱动架构（Machine / Platform / Codec）</span>
+              <span class="lesson-meta">源码入口：sound/soc/ · rv1126b-alientek.dtsi（acodec / es8390 / pdm）</span>
+            </div>
+            <span class="badge todo">未开始</span>
+          </li>
+          <li class="lesson-item">
+            <div class="lesson-left">
+              <span class="lesson-name">6.2 音频采集编码与音视频同步（AV Sync）实战</span>
+              <span class="lesson-meta">源码入口：simple_ai_bind_aenc.c · 单调时钟 PTS 对齐与拍手延迟实测</span>
+            </div>
+            <span class="badge todo">未开始</span>
+          </li>
+        </ul>
+      </section>
+
+      <section class="part-card" id="part7">
+        <div class="part-header">
+          <h3 class="part-title">第七篇：Linux Kernel 裁剪、启动优化与面试项目沉淀</h3>
+          <span class="badge todo">待开始</span>
+        </div>
+        <p class="part-desc">基于无屏双摄业务需求做有数据支撑的内核裁剪，并汇总全栈实测证据与面试深挖话术。</p>
+        <ul class="lesson-list">
+          <li class="lesson-item">
+            <div class="lesson-left">
+              <span class="lesson-name">7.1 无屏双摄场景的内核裁剪与量化对照实验</span>
+              <span class="lesson-meta">对照指标：镜像体积、空闲内存、启动时间、满载帧率稳定性</span>
+            </div>
+            <span class="badge todo">未开始</span>
+          </li>
+          <li class="lesson-item">
+            <div class="lesson-left">
+              <span class="lesson-name">7.2 全栈架构复盘与面试高频追问总手册</span>
+              <span class="lesson-meta">输出：可举证的排错案例、源码调用链速查、简历与面试 STAR 表达</span>
+            </div>
+            <span class="badge todo">未开始</span>
+          </li>
+        </ul>
+      </section>
+
+      <div class="footer">
+        <span>RV1126B 双摄 IMX415 深度学习教程 · 本地 HTML 零依赖版</span>
+        <span>最近更新：2026-12-10（分支 dual-imx415-tutorial 初始化）</span>
+      </div>
+    </main>
+  </div>
+  <script src="assets/app.js"></script>
+</body>
+</html>
