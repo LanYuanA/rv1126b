@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>1.4 本板双路 IMX415 上电基线与双摄并发实测 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+    .chapter-nav a.disabled { color: #94a3b8; pointer-events: none; background: var(--surface-alt); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html">
+          <span>文档首页与总览</span>
+          <span class="status-dot done"></span>
+        </a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第一篇 · 构建与启动链路</div>
+        <a class="nav-link" href="01-01-交叉编译与ELF边界.html"><span>1.1 交叉编译与 ELF 边界</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="01-02-Kconfig与Kbuild机制.html"><span>1.2 Kconfig 与 Kbuild 机制</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="01-03-启动链路与DTB匹配.html"><span>1.3 启动链路与 DTB 匹配</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="01-04-双路IMX415上电基线.html"><span>1.4 双路 IMX415 上电基线</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. 双路 I2C Probe 实测日志</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 多 Sensor 自动探测痕迹解析</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 实机双路 Media 拓扑映射</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 双路 4K NV12 并发采帧实测</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 实测暴露的两大遗留现象</span></a>
+        <a class="nav-link" href="#sec-6"><span>6. 无屏 nodisplay DTS 剖析</span></a>
+        <a class="nav-link" href="#sec-7"><span>7. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第一篇：开发环境、内核构建与启动链路 / <strong>1.4 本板双路 IMX415 上电基线与双摄并发实测</strong>
+      </div>
+
+      <section class="hero">
+        <h1>1.4 本板双路 IMX415 上电基线与双摄并发实测</h1>
+        <p>
+          基于 2026-12-10 对 RV1126B 实机的全链路只读排查与双路 4K NV12 并发采帧验证，建立双路 IMX415（<code>3-001a</code> 与 <code>4-001a</code>）的硬件识别、Media 拓扑、视频节点与帧率基线，并记录待后续章节深挖的 <code>vblank</code> 警告与双路相位差现象。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">CAM0：3-001a → /dev/video23</span>
+          <span class="hero-tag">CAM1：4-001a → /dev/video31</span>
+          <span class="hero-tag">双路并发：3840×2160 NV12 @ 30fps</span>
+          <span class="hero-tag">3A 服务：rkaiq_3A_server (PID 572)</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 双路 IMX415 上电与 I2C Probe 实测日志</h2>
+      <p>
+        通过 <code>adb.exe -P 5038</code> 连接开发板并过滤 <code>dmesg</code> 传感器日志，两颗接入的 Sony IMX415 均已完成芯片 ID 校验（<code>0x0000e0</code>）并绑定到各自独立的 MIPI D-PHY：
+      </p>
+
+      <div class="code-header">
+        <span>板端实测：dmesg | grep -i -E 'imx415|3-001a|4-001a'（关键摘录）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>[    2.919359] imx415 3-001a: driver version: 00.01.08
+[    2.919389] imx415 3-001a: detect imx415 lane 4
+[    2.988705] imx415 3-001a: Detected imx415 id 0000e0
+[    2.988797] rockchip-csi2-dphy csi2-dphy0: dphy0 matches m00_b_imx415 3-001a:bus type 5
+
+[    2.989354] imx415 4-001a: driver version: 00.01.08
+[    2.989415] imx415 4-001a: detect imx415 lane 4
+[    3.061161] imx415 4-001a: Detected imx415 id 0000e0
+[    3.061225] rockchip-csi2-dphy csi2-dphy3: dphy3 matches m01_b_imx415 4-001a:bus type 5
+
+[    5.306642] imx415 4-001a: set exposure(shr0) 2047 = cur_vts(2250) - val(203)
+[    5.614703] imx415 3-001a: set exposure(shr0) 2047 = cur_vts(2250) - val(203)</code></pre>
+
+      <p>
+        同时在 sysfs 中可以看到，同一个内建驱动 <code>imx415</code> 下已经挂起了两个独立的 I2C 设备实例：
+      </p>
+
+      <div class="code-header">
+        <span>板端实测：ls -la /sys/bus/i2c/drivers/imx415/</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>lrwxrwxrwx 1 root root 0 3-001a -&gt; ../../../../devices/platform/21120000.i2c/i2c-3/3-001a
+lrwxrwxrwx 1 root root 0 4-001a -&gt; ../../../../devices/platform/21130000.i2c/i2c-4/4-001a</code></pre>
+
+      <ul>
+        <li><strong>同地址不冲突原理</strong>：两颗 IMX415 的 7-bit I2C 从机地址虽然都是 <code>0x1a</code>，但分别挂载在 <code>i2c-3</code>（基址 <code>0x21120000</code>）与 <code>i2c-4</code>（基址 <code>0x21130000</code>）两条独立的物理 I2C 总线上，且拥有独立的时钟（<code>CLK_MIPI0/1_OUT2IO</code>）和复位/供电 GPIO（<code>gpio4 PA0/PA2</code> 与 <code>PA1/PA3</code>）。</li>
+        <li><strong>3A 服务已接管双路</strong>：启动后第 5 秒，<code>rkaiq_3A_server</code>（实测 PID 572）已自动枚举两颗 sensor 并下发初始曝光 <code>shr0=2047</code>。</li>
+      </ul>
+
+      <h2 id="sec-2">2. 日志彩蛋：为什么同时出现了 <code>imx335</code> 与 <code>imx586</code> 报错？</h2>
+      <p>实机 <code>dmesg</code> 里夹杂着两组容易让新手误以为“驱动坏了”的日志：</p>
+      <div class="code-header">
+        <span>板端实测：同总线多 Sensor 自动探测日志</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>[    2.917361] imx335 3-001a-1: Unexpected sensor id(000000), ret(0)
+[    2.918984] imx335 4-001a-1: Unexpected sensor id(000000), ret(0)
+...
+[    3.061717] rockchip-pinctrl pinctrl: pin gpio4-9 already requested by 3-001a; cannot claim for 3-001a-2
+[    3.061746] imx586 3-001a-2: Error applying setting, reverse things back
+[    3.061819] rockchip-pinctrl pinctrl: pin gpio4-8 already requested by 4-001a; cannot claim for 4-001a-2
+[    3.061844] imx586 4-001a-2: Error applying setting, reverse things back</code></pre>
+
+      <p>对照 <code>rv1126b-alientek.dtsi</code>（L489–627），这是板级设备树在每条 I2C 总线上同时挂载 <code>imx415</code>、<code>imx335</code>、<code>imx586</code> 实现“插哪种模组自动认哪种”的正常现象：</p>
+      <ol>
+        <li><code>imx335</code> 先 probe，读到的寄存器 ID 为 <code>000000</code>（与 IMX335 不符），于是 probe 失败并释放时钟引脚；</li>
+        <li>接着 <code>imx415</code> probe，读出正确的 <code>0000e0</code>，匹配成功并长期占用了 <code>gpio4-9</code>（<code>cam_clk0</code>）和 <code>gpio4-8</code>（<code>cam_clk1</code>）；</li>
+        <li>最后 <code>imx586</code> 尝试 probe 时，Linux <strong>pinctrl 子系统</strong>发现这两个引脚已被 <code>3-001a</code> / <code>4-001a</code> 独占，直接返回 <code>-22 (-EINVAL)</code> 拒绝绑定。</li>
+      </ol>
+
+      <h2 id="sec-3">3. 实机双路 Media 拓扑与设备节点映射</h2>
+      <p>
+        通过对 <code>/dev/media0</code> ~ <code>/dev/media6</code> 逐一执行 <code>media-ctl -p</code>，确认开发板上两条完全对称的视频采集管线均处于 <code>[ENABLED]</code> 状态：
+      </p>
+
+      <table>
+        <thead>
+          <tr>
+            <th>层级</th>
+            <th>链路 0（CAM0）</th>
+            <th>链路 1（CAM1）</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Sensor (I2C)</td>
+            <td><code>m00_b_imx415 3-001a</code>（4-lane, 3864×2192 RAW10）</td>
+            <td><code>m01_b_imx415 4-001a</code>（4-lane, 3864×2192 RAW10）</td>
+          </tr>
+          <tr>
+            <td>D-PHY + CSI-2 + RKCIF</td>
+            <td><code>/dev/media1</code>（<code>csi2-dphy0 → mipi0-csi2 → rkcif-mipi-lvds</code>）</td>
+            <td><code>/dev/media2</code>（<code>csi2-dphy3 → mipi2-csi2 → rkcif-mipi-lvds2</code>）</td>
+          </tr>
+          <tr>
+            <td>RKISP（ISP35 虚拟通道）</td>
+            <td><code>/dev/media3</code>（<code>rkisp0</code>）→ <code>rkisp_mainpath</code>：<strong><code>/dev/video23</code></strong></td>
+            <td><code>/dev/media4</code>（<code>rkisp1</code>）→ <code>rkisp_mainpath</code>：<strong><code>/dev/video31</code></strong></td>
+          </tr>
+          <tr>
+            <td>RKVPSS（后处理缩放）</td>
+            <td><code>/dev/media5</code>（<code>rkvpss0</code>，<code>scale0..5</code>）</td>
+            <td><code>/dev/media6</code>（<code>rkvpss1</code>，<code>scale0..5</code>）</td>
+          </tr>
+          <tr>
+            <td>当前主输出格式</td>
+            <td><code>3840×2160 NV12</code> (Multiplanar, stride 3840, 12,441,600 B)</td>
+            <td><code>3840×2160 NV12</code> (Multiplanar, stride 3840, 12,441,600 B)</td>
+          </tr>
+        </tbody>
+      </table>
+      <p>此外还存在 <code>/dev/media0</code>（<code>rkaiisp0</code>），供后续 4.5 节 AI ISP 实验核查使用。</p>
+
+      <h2 id="sec-4">4. 实机双路 4K NV12 独立与并发采帧验证</h2>
+      <p>
+        先通过 <code>ls -l /proc/*/fd | grep -E '/dev/video23|/dev/video31'</code> 确认两个主输出节点均无人占用（<code>rkaiq_3A_server</code> 只打开 stats/params/subdev，不占 mainpath），再保留 3A 服务运行，执行<strong>单路分别采帧</strong>与<strong>双路同时并发采帧</strong>验证：
+      </p>
+
+      <div class="code-header">
+        <span>板端可复现命令：双路并发 4K NV12 采帧</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code># 确认节点映射
+media-ctl -d /dev/media3 -e rkisp_mainpath   # -> /dev/video23
+media-ctl -d /dev/media4 -e rkisp_mainpath   # -> /dev/video31
+
+# 双路并发采集（各自跳过前 20 帧待 3A 稳定，再验证 5 帧时间戳）
+mkdir -p /tmp/rv1126b-dual-check
+(timeout -s INT -k 3 15 v4l2-ctl -d /dev/video23 --stream-mmap=3 --stream-skip=20 --stream-count=5 --stream-poll --verbose &gt; /tmp/rv1126b-dual-check/sim0.log 2&gt;&amp;1) &amp;
+P0=$!
+(timeout -s INT -k 3 15 v4l2-ctl -d /dev/video31 --stream-mmap=3 --stream-skip=20 --stream-count=5 --stream-poll --verbose &gt; /tmp/rv1126b-dual-check/sim1.log 2&gt;&amp;1) &amp;
+P1=$!
+wait $P0; echo "CAM0 exit=$?"
+wait $P1; echo "CAM1 exit=$?"</code></pre>
+
+      <div class="code-header">
+        <span>实机并发输出摘要（RET0=0, RET1=0，双路均稳定 30.00 fps）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>=== CAM0 (/dev/video23) ===
+cap dqbuf: 0 seq: 21 bytesused: 12441600 ts: 7873.706823 delta: 33.325 ms fps: 30.00 (ts-monotonic, ts-src-eof)
+cap dqbuf: 1 seq: 22 bytesused: 12441600 ts: 7873.740165 delta: 33.342 ms fps: 30.00 (ts-monotonic, ts-src-eof)
+cap dqbuf: 2 seq: 23 bytesused: 12441600 ts: 7873.773495 delta: 33.330 ms fps: 30.00 (ts-monotonic, ts-src-eof)
+cap dqbuf: 0 seq: 24 bytesused: 12441600 ts: 7873.806829 delta: 33.334 ms fps: 30.00 (ts-monotonic, ts-src-eof)
+
+=== CAM1 (/dev/video31) ===
+cap dqbuf: 0 seq: 26 bytesused: 12441600 ts: 7873.942793 delta: 33.330 ms fps: 30.00 (ts-monotonic, ts-src-eof)
+cap dqbuf: 1 seq: 27 bytesused: 12441600 ts: 7873.976126 delta: 33.333 ms fps: 30.00 (ts-monotonic, ts-src-eof)
+cap dqbuf: 2 seq: 28 bytesused: 12441600 ts: 7874.009459 delta: 33.333 ms fps: 30.00 (ts-monotonic, ts-src-eof)
+cap dqbuf: 0 seq: 29 bytesused: 12441600 ts: 7874.042791 delta: 33.332 ms fps: 30.00 (ts-monotonic, ts-src-eof)</code></pre>
+
+      <p>
+        单帧大小 <code>12,441,600</code> 字节精确等于 <code>3840 × 2160 × 1.5</code>（NV12 每像素平均 1.5 字节），测试结束后 <code>rkaiq_3A_server</code> 保持存活，两路链路正常 <code>stream off</code>。
+      </p>
+
+      <h2 id="sec-5">5. 实测暴露的两大遗留现象（后续章节重点深挖）</h2>
+      <div class="callout warn">
+        <div class="callout-title">现象一：双路 <code>vblank &lt; 1000us</code> 警告（将在 3.5 节源码定位）</div>
+        <div>
+          双路开流时，<code>dmesg</code> 均打印：<br/>
+          <code>imx415 3-001a / 4-001a: set vblank 0x3a vts 2250</code><br/>
+          <code>rkcif-mipi-lvds / rkcif-mipi-lvds2: Warning: vblank need &gt;= 1000us if isp work in online, cur 859 us</code><br/>
+          短时采帧虽能 30 fps 出图，但垂直消隐时间（859 us）低于在线模式下 ISP 的 1000 us 安全阈值，在后续高负载全景拼接时可能引发帧尾冲突。
+        </div>
+      </div>
+
+      <div class="callout">
+        <div class="callout-title">现象二：两路帧时间戳存在异步相位差（将在 3.5 / 5.5 节解决）</div>
+        <div>
+          并发日志显示，两路都以 33.33 ms 周期出帧，但由于各自独立自由运行（Free-run），两路 <code>ts-src-eof</code> 并不对齐。在静态场景下影响不大，但在运动物体穿过双摄全景接缝时会导致重影与撕裂，这也是第五篇必须讨论软件对齐与硬件 FSIN 同步的原因。
+        </div>
+      </div>
+
+      <h2 id="sec-6">6. 无屏配置入口：<code>rv1126b-alientek-nodisplay.dts</code></h2>
+      <p>SDK 已提供无 MIPI-DSI 屏的板级设备树入口，其实现非常简洁：</p>
+      <div class="code-header">
+        <span>kernel-6.1/arch/arm64/boot/dts/rockchip/rv1126b-alientek-nodisplay.dts</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/dts-v1/;
+#include "rv1126b-alientek.dtsi"
+
+/ {
+
+};
+
+&amp;dsi {
+	status = "disabled";
+};</code></pre>
+      <p>它完整继承了 <code>rv1126b-alientek.dtsi</code> 中的双路 IMX415、RKISP、RKAVSP、DMC 和音频配置，仅关闭 MIPI-DSI 显示节点，为后续无屏 RTSP 推流与第八篇 DRM/DSI 内核裁剪提供了干净的硬件起点。</p>
+
+      <h2 id="sec-7">7. 本节复盘</h2>
+
+      <details class="qa">
+        <summary>Q1：两颗 IMX415 的 I2C 地址都是 <code>0x1a</code>，硬件和软件上靠什么区分它们？</summary>
+        <div class="qa-body">
+          硬件上分别接入不同的 I2C 控制器总线（<code>i2c3</code> 与 <code>i2c4</code>）、独立的 MCLK 时钟和独立的复位/供电 GPIO；软件上内核以 <code>总线号-地址</code> 命名（<code>3-001a</code> 与 <code>4-001a</code>），<code>imx415_probe()</code> 会被调用两次，每次通过 <code>devm_kzalloc()</code> 分配独立的私有状态结构体 <code>struct imx415</code>，并通过 DTS 中的 <code>rockchip,camera-module-index</code>（0 与 1）区分模组编号。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：采帧时为什么特意保留 <code>rkaiq_3A_server</code> 运行，而且它不会与 <code>v4l2-ctl</code> 抢占 <code>/dev/video23</code>？</summary>
+        <div class="qa-body">
+          <code>rkaiq_3A_server</code> 打开的是 ISP 统计节点（<code>rkisp-statistics</code>）、参数节点（<code>rkisp-input-params</code>）以及 sensor subdev，用于形成 3A 自动曝光/白平衡闭环；应用采图打开的是主输出节点（<code>rkisp_mainpath</code>，即 <code>/dev/video23</code> 和 <code>/dev/video31</code>），二者各司其职、互不抢占。如果停掉 3A 服务，ISP 缺少有效参数配置，画面可能偏绿、过暗或全黑。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q3：为什么双路并发 4K 采帧日志里 <code>bytesused</code> 恰好是 <code>12441600</code>，而 sensor 日志里写的尺寸却是 <code>3864×2192</code>？</summary>
+        <div class="qa-body">
+          <code>3864×2192</code> 是 IMX415 传感器输出的原始有效阵列尺寸（含边缘冗余像素供 ISP 去马赛克等滤波边界使用）；经 ISP 裁剪后输出标准 4K <code>3840×2160</code> 的 NV12（Y 平面 <code>3840×2160</code> + UV 交错平面 <code>3840×2160/2</code>），总字节数恰好为 <code>3840 × 2160 × 3 / 2 = 12,441,600</code> 字节。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="01-03-启动链路与DTB匹配.html">← 上一节：1.3 启动链路与 DTB 匹配</a>
+        <a class="disabled" href="#">下一篇：2.1 从用户态到 VFS 与字符设备驱动（待撰写） →</a>
+      </div>
+
+      <div class="footer">
+        <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
+        <span>章节：1.4 · 更新日期：2026-12-10（含双路并发实测证据）</span>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>
