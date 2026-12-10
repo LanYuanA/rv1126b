@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3.4 V4L2 核心对象与 Videobuf2（VB2）缓冲队列 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第三篇 · V4L2 / MC / 双摄驱动</div>
+        <a class="nav-link" href="03-01-IMX415驱动与双摄隔离.html"><span>3.1 IMX415 驱动与双摄隔离</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="03-02-MIPI-DPHY与CSI2及RKCIF.html"><span>3.2 D-PHY / CSI-2 / RKCIF</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="03-03-MediaController异步绑定.html"><span>3.3 Media Controller 异步绑定</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="03-04-V4L2与VB2缓冲队列.html"><span>3.4 V4L2 与 VB2 缓冲队列</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="03-05-模式表与vblank及双摄同步.html"><span>3.5 模式表、vblank 与双摄同步</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="03-06-C采帧验证双路4K出图.html"><span>3.6 C 采帧验证双路 4K 出图</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. V4L2 核心对象与 ioctl 派发</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. VB2 缓冲队列与三条链表状态机</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 三种内存模型与 MPLANE 差异</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 驱动侧 vb2_ops 与中断唤醒</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 工程实战卡点与排查记录</span></a>
+        <a class="nav-link" href="#sec-6"><span>6. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第三篇：V4L2、Media Controller 与双路 MIPI-CSI 摄像头驱动 / <strong>3.4 V4L2 核心对象与 Videobuf2（VB2）缓冲队列</strong>
+      </div>
+
+      <section class="hero">
+        <h1>3.4 V4L2 核心对象与 Videobuf2（VB2）缓冲队列</h1>
+        <p>
+          视频采帧的核心在于“零拷贝环形缓冲池”的流转。本节完整拆解 V4L2 顶层对象、<strong>Videobuf2（VB2）</strong> 三条缓冲链表状态机、<code>MMAP / USERPTR / DMABUF</code> 三种内存模型、Single-Plane 与 Multi-Plane（<code>MPLANE</code>）的编程差异，以及硬件帧完成中断唤醒 <code>poll/DQBUF</code> 的完整闭环。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">video_device · v4l2_fh · vb2_queue</span>
+          <span class="hero-tag">REQBUFS → QBUF → STREAMON → DQBUF</span>
+          <span class="hero-tag">MMAP / USERPTR / DMABUF</span>
+          <span class="hero-tag">MPLANE 多平面接口</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. V4L2 核心对象与标准 8 步采帧调用链</h2>
+      <p>V4L2 驱动层由四类对象撑起整个视频节点（如 <code>/dev/video23</code>）：</p>
+      <ul>
+        <li><strong><code>struct v4l2_device</code></strong>：大管家，代表整个顶层媒体实例（挂载下属的多个 <code>video_device</code> 与 <code>v4l2_subdev</code>）；</li>
+        <li><strong><code>struct video_device</code></strong>：对应一个具体的 <code>/dev/videoX</code> 节点，封装了 <code>struct cdev</code>（见 2.1 节）、<code>v4l2_ioctl_ops</code> 和 <code>vb2_queue</code>；</li>
+        <li><strong><code>struct v4l2_fh</code></strong>：单次 <code>open()</code> 的会话上下文（存在 <code>file-&gt;private_data</code>），用于多进程打开同一个视频节点时跟踪谁是队列的真正拥有者（<code>q-&gt;owner</code>）；</li>
+        <li><strong><code>struct vb2_queue</code></strong>：Videobuf2 核心引擎，统一管理视频帧内存分配、缓存状态机、<code>mmap</code> 映射与阻塞等待队列。</li>
+      </ul>
+
+      <p>任何 V4L2 采集客户端都严格按 8 步状态机操作：</p>
+      <p><code>① open() → ② VIDIOC_QUERYCAP → ③ VIDIOC_G_FMT / S_FMT → ④ VIDIOC_REQBUFS → ⑤ VIDIOC_QUERYBUF + mmap() → ⑥ VIDIOC_QBUF → ⑦ VIDIOC_STREAMON → ⑧ 循环 (poll + DQBUF + 处理 + QBUF) → ⑨ STREAMOFF + munmap + close</code></p>
+
+      <h2 id="sec-2">2. Videobuf2（VB2）三条核心链表与环形缓冲流转</h2>
+      <p>为什么申请 3~4 块帧缓冲就能实现 30 fps 源源不断的零拷贝视频流？秘密就在 VB2 维护的三条状态流转路径里：</p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 880 215" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 12px;">
+          <defs>
+            <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
+            </marker>
+          </defs>
+
+          <rect x="14" y="24" width="210" height="68" rx="8" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.5"/>
+          <text x="119" y="50" text-anchor="middle" font-weight="bold" fill="#1e3a8a">1. 用户态持有 (DEQUEUED)</text>
+          <text x="119" y="70" text-anchor="middle" fill="#475569">应用读取像素 / 编码 / 存盘</text>
+
+          <rect x="330" y="24" width="225" height="68" rx="8" fill="#ecfdf5" stroke="#10b981" stroke-width="1.5"/>
+          <text x="442" y="50" text-anchor="middle" font-weight="bold" fill="#065f46">2. queued_list / 硬件 active 队列</text>
+          <text x="442" y="70" text-anchor="middle" fill="#475569">ISP DMA 正在向该缓冲写入新帧</text>
+
+          <rect x="655" y="24" width="210" height="68" rx="8" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.5"/>
+          <text x="760" y="50" text-anchor="middle" font-weight="bold" fill="#5b21b6">3. done_list (DONE)</text>
+          <text x="760" y="70" text-anchor="middle" fill="#475569">帧完成 · 唤醒 poll() 等待队列</text>
+
+          <line x1="224" y1="58" x2="327" y2="58" stroke="#3b82f6" stroke-width="1.8" marker-end="url(#arr)"/>
+          <text x="275" y="48" text-anchor="middle" font-weight="bold" fill="#1d4ed8">VIDIOC_QBUF</text>
+
+          <line x1="555" y1="58" x2="652" y2="58" stroke="#10b981" stroke-width="1.8" marker-end="url(#arr)"/>
+          <text x="603" y="42" text-anchor="middle" font-weight="bold" fill="#047857">ISP 帧完成 IRQ</text>
+          <text x="603" y="76" text-anchor="middle" fill="#475569">vb2_buffer_done()</text>
+
+          <!-- Return arrow -->
+          <path d="M 760 92 L 760 155 L 119 155 L 119 96" fill="none" stroke="#7c3aed" stroke-width="1.8" marker-end="url(#arr)"/>
+          <text x="440" y="146" text-anchor="middle" font-weight="bold" fill="#5b21b6">VIDIOC_DQBUF（取走已完成帧，填充 bytesused / sequence / timestamp）</text>
+          <text x="440" y="185" text-anchor="middle" fill="#475569">注：done_list 与驱动 active 队列均由 spin_lock_irqsave 保护（防止 QBUF 与帧完成中断同核死锁）</text>
+        </svg>
+      </div>
+
+      <h2 id="sec-3">3. 三种 VB2 内存模型与 Multi-Plane（<code>MPLANE</code>）差异</h2>
+      <table>
+        <thead>
+          <tr><th>内存类型</th><th>谁分配内存</th><th>优缺点与适用场景</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>V4L2_MEMORY_MMAP</code></td>
+            <td>内核驱动（经 CMA 或 IOMMU SG）</td>
+            <td><strong>最通用可靠</strong>：应用用 <code>mmap</code> 零拷贝映射到用户态，3.6 节自写 C 程序即采用此模式。</td>
+          </tr>
+          <tr>
+            <td><code>V4L2_MEMORY_USERPTR</code></td>
+            <td>用户态 <code>malloc/posix_memalign</code></td>
+            <td>用户态页往往物理离散且缓存同步复杂，现代嵌入式驱动常不推荐或受限。</td>
+          </tr>
+          <tr>
+            <td><code>V4L2_MEMORY_DMABUF</code></td>
+            <td>外部 Exporter（如 DRM/RGA/AVS/MPP）</td>
+            <td><strong>跨硬件零拷贝利器</strong>：在 <code>QBUF</code> 时直接传入 <code>dmabuf_fd</code>，实现 <code>ISP → AVS → VENC</code> 全程不进 CPU（第五篇核心）。</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="callout warn">
+        <div class="callout-title">RV1126B 实测关键差异：必须使用 <code>MPLANE</code> 多平面接口</div>
+        <div>
+          本板实测 <code>v4l2-ctl -d /dev/video23 -D</code> 显示：<code>Device Caps = Video Capture Multiplanar</code>，<strong>并不支持</strong>老旧的单平面 <code>V4L2_BUF_TYPE_VIDEO_CAPTURE</code>！<br/>
+          虽然 NV12 实测 <code>num_planes = 1</code>（Y 和 UV 连续放在同一个内存平面里），但所有 ioctl 必须传 <code>V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE</code>，且 <code>v4l2_buffer</code> 必须设置 <code>buf.length = num_planes</code> 和 <code>buf.m.planes = planes_array</code>，偏移量与有效字节数全部从 <code>buf.m.planes[0]</code> 读写！
+        </div>
+      </div>
+
+      <h2 id="sec-4">4. 驱动侧 <code>vb2_ops</code> 回调与开流门槛</h2>
+      <p>当应用调上述 <code>ioctl</code> 时，VB2 框架会回调具体平台驱动（如 <code>rkisp</code>）注册的 <code>struct vb2_ops</code>：</p>
+      <ul>
+        <li><strong><code>queue_setup</code></strong>：响应 <code>REQBUFS</code>，告诉 VB2 本格式需要几个平面（1 个）以及每平面多少字节（<code>12,441,600</code> B）；</li>
+        <li><strong><code>buf_prepare</code></strong>：<code>QBUF</code> 前校验缓冲大小是否足够，并在流式 DMA 模式下刷 Cache；</li>
+        <li><strong><code>buf_queue</code></strong>：把就绪的空缓冲挂入驱动私有 <code>active</code> 链表（需加 <code>spin_lock_irqsave</code>）；</li>
+        <li><strong><code>start_streaming</code></strong>：响应 <code>STREAMON</code>（当已入队缓冲数 ≥ <code>min_buffers_needed</code>，通常为 1~2 帧时触发），把缓冲 IOVA 填入 ISP DMA 寄存器，再回调上游 <code>s_stream(1)</code>；</li>
+        <li><strong>硬件帧完成 IRQ</strong>：ISP 写完一帧触发中断，ISR 写入单调时间戳 <code>vb-&gt;vb2_buf.timestamp</code> 和递增帧序号 <code>sequence++</code>，调用 <code>vb2_buffer_done(vb, VB2_BUF_STATE_DONE)</code> 将缓冲移入 <code>done_list</code> 并唤醒用户态 <code>poll()</code>；</li>
+        <li><strong><code>stop_streaming</code></strong>：响应 <code>STREAMOFF</code> 或进程异常崩溃触发的 <code>release()</code>，停硬件 DMA、逐一归还仍在队列里的所有 buffer（<code>VB2_BUF_STATE_ERROR</code>），防止内存永久卡死。</li>
+      </ul>
+
+      <h2 id="sec-5">5. 工程实战卡点、排查思路与解决记录</h2>
+      <div class="callout warn">
+        <div class="callout-title">卡点 1：直接套网上 USB 摄像头 V4L2 代码，在 <code>VIDIOC_G_FMT</code> / <code>REQBUFS</code> 立刻报 <code>Invalid argument (EINVAL)</code></div>
+        <div>
+          <strong>根因</strong>：网上大多数教学代码是给 UVC USB 摄像头写的，用的是单平面 <code>V4L2_BUF_TYPE_VIDEO_CAPTURE</code>；而 Rockchip RKISP / RKCIF 驱动全部采用 <code>V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE</code>。<br/>
+          <strong>排查与解决</strong>：打开设备后第一步一定先查 <code>VIDIOC_QUERYCAP</code> 核对 <code>V4L2_CAP_VIDEO_CAPTURE_MPLANE</code>，所有 <code>v4l2_format</code> 使用 <code>fmt.fmt.pix_mp</code>，所有 <code>v4l2_buffer</code> 绑定 <code>struct v4l2_plane planes[]</code> 数组。
+        </div>
+      </div>
+
+      <div class="callout warn">
+        <div class="callout-title">卡点 2：<code>DQBUF</code> 打印出来的 <code>index</code> 一直在 <code>0 → 1 → 2 → 3 → 0</code> 循环，以为发生了帧回退</div>
+        <div>
+          <strong>澄清</strong>：<code>buf.index</code> 只是环形缓冲池里的<strong>槽位编号</strong>（一共申请了 4 块内存，所以永远在 0~3 之间复用）；真正用来判断是否丢帧的，是驱动在硬件中断里严格单调递增的 <strong><code>buf.sequence</code></strong> 和 <strong><code>buf.timestamp</code></strong>！如果 <code>sequence</code> 从 23 直接跳到 25，才说明中间真丢了一帧。
+        </div>
+      </div>
+
+      <h2 id="sec-6">6. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：为什么要在调用 <code>VIDIOC_STREAMON</code> 之前，先把申请到的 3~4 个缓冲全部 <code>VIDIOC_QBUF</code> 入队？</summary>
+        <div class="qa-body">
+          VB2 驱动通常设置了 <code>min_buffers_needed</code>（例如 2 帧）作为双缓冲乒乓启动门槛：硬件 DMA 写当前帧时必须提前把下一帧的目标 IOVA 填进影子寄存器。如果在 <code>STREAMON</code> 前不提前 <code>QBUF</code>，要么 <code>start_streaming</code> 根本不触发导致 <code>poll</code> 死等，要么第一帧写完瞬间无缓冲可切直接丢帧。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：如果用户态程序在 <code>DQBUF</code> 拿到一帧后，做了一个耗时 200ms 的重度算法且忘记开多线程及时 <code>QBUF</code> 归还，会对底层驱动产生什么影响？</summary>
+        <div class="qa-body">
+          所有 4 块缓冲会迅速全部堆积在 <code>done_list</code> 或用户态手中，驱动 <code>active</code> 链表变空；此时硬件来新帧时只能不断覆盖复用同一块保留缓冲（Dummy buffer）或直接丢弃帧，表现为下游严重掉帧、帧间隔暴涨且 <code>buf.sequence</code> 出现跳号。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q3：NV12 格式明明有 Y 和 UV 两个分量，为什么本板 <code>MPLANE</code> 节点报告的 <code>num_planes</code> 却是 <code>1</code>？</summary>
+        <div class="qa-body">
+          V4L2 区分 <code>V4L2_PIX_FMT_NV12</code>（单内存平面连续存放 Y+UV，<code>num_planes = 1</code>）和 <code>V4L2_PIX_FMT_NV12M</code>（Y 和 UV 各自放在两块独立不连续的内存缓冲中，<code>num_planes = 2</code>）。使用 <code>MPLANE</code> 接口同时兼容两者，本板 <code>rkisp_mainpath</code> 输出的是单内存平面 <code>NV12</code>（Y 占前 <code>3840×2160</code> 字节，紧接着存 <code>3840×1080</code> 字节 UV）。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="03-03-MediaController异步绑定.html">← 上一节：3.3 Media Controller 与 v4l2_async 异步绑定</a>
+        <a href="03-05-模式表与vblank及双摄同步.html">下一节：3.5 模式表、vblank 破案与双摄同步基础 →</a>
+      </div>
+
+      <div class="footer">
+        <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
+        <span>章节：3.4 · 更新日期：2026-12-11</span>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>

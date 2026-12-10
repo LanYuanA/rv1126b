@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3.5 Sensor 模式表、曝光/VBLANK 约束与双摄同步基础 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第三篇 · V4L2 / MC / 双摄驱动</div>
+        <a class="nav-link" href="03-01-IMX415驱动与双摄隔离.html"><span>3.1 IMX415 驱动与双摄隔离</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="03-02-MIPI-DPHY与CSI2及RKCIF.html"><span>3.2 D-PHY / CSI-2 / RKCIF</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="03-03-MediaController异步绑定.html"><span>3.3 Media Controller 异步绑定</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="03-04-V4L2与VB2缓冲队列.html"><span>3.4 V4L2 与 VB2 缓冲队列</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="03-05-模式表与vblank及双摄同步.html"><span>3.5 模式表、vblank 与双摄同步</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="03-06-C采帧验证双路4K出图.html"><span>3.6 C 采帧验证双路 4K 出图</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. 卷帘快门 HTS / VTS 时序模型</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. IMX415 模式表与 SHR0 源码</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 实战破案一：vblank 859us 警告</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 实战破案二：暗光帧率掉到 12.5fps</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 双摄同步基础与四摄扩展思路</span></a>
+        <a class="nav-link" href="#sec-6"><span>6. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第三篇：V4L2、Media Controller 与双路 MIPI-CSI 摄像头驱动 / <strong>3.5 Sensor 模式表、曝光/VBLANK 约束与双摄同步基础</strong>
+      </div>
+
+      <section class="hero">
+        <h1>3.5 Sensor 模式表、曝光/VBLANK 约束与双摄同步基础</h1>
+        <p>
+          彻底打通 CMOS 卷帘快门的 <code>HTS / VTS / VBLANK / SHR0</code> 数学模型，并用真实内核源码与实机日志完整复盘两大硬核实战案例：<strong>① 精确到微秒定位 <code>vblank 859us &lt; 1000us</code> 警告根因；② 现场抓获深夜暗光下双摄从 30 fps 骤降到 12.44 fps 的真实元凶（AE Auto Slow Shutter）</strong>，最后引出双摄帧同步与四摄扩展原理。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">HTS / VTS / VBLANK / SHR0</span>
+          <span class="hero-tag">破案：14815ns × 58 = 859us</span>
+          <span class="hero-tag">实测：暗光 VTS 2250 → 5426</span>
+          <span class="hero-tag">双摄相位差：2.87 ms</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 通用 CMOS 卷帘快门时序模型</h2>
+      <p>CMOS 图像传感器逐行曝光、逐行读出（Rolling Shutter），一帧的完整时间矩形包含有效像素区与消隐区（Blanking）：</p>
+      <ul>
+        <li><strong><code>HTS</code>（Horizontal Total Size，行总像素数）</strong> = <code>Active Width + HBLANK</code>；扫描一行所需时间称为 <strong><code>1H</code>（行时间 <code>tline</code>）</strong>；</li>
+        <li><strong><code>VTS</code>（Vertical Total Size，帧总行数，Sony 手册称 <code>VMAX</code>）</strong> = <code>Active Height + VBLANK</code>；</li>
+        <li><strong>核心帧率公式</strong>：<code>一帧周期 T_frame = VTS × tline</code>，<code>帧率 FPS = 1 / (VTS × tline)</code>；</li>
+        <li><strong>曝光与帧长的硬约束</strong>：单帧积分（曝光）时间不能超过一整帧的周期，因此最大合法曝光行数必然满足 <code>exposure_max = VTS - margin</code>（IMX415 的余量 <code>margin = 8</code> 行）。<strong>想在暗光下进一步拉长曝光时间，就必须先调大 <code>VBLANK</code>（即拉长 <code>VTS</code>），代价是帧率随之下降！</strong></li>
+      </ul>
+
+      <h2 id="sec-2">2. 源码逐行剖析：IMX415 模式表与 <code>SHR0</code> 反向曝光寄存器</h2>
+      <p>查看本板 <code>drivers/media/i2c/imx415.c</code> 中当前活跃的 4-lane 10-bit 线性模式表与控制项回调：</p>
+
+      <div class="code-header">
+        <span>imx415.c（L1090–1108）：3864×2192 @ 30fps Linear 模式表</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>1090: 	{
+1091: 		.bus_fmt = MEDIA_BUS_FMT_SGBRG10_1X10,
+1092: 		.width = 3864,
+1093: 		.height = 2192,
+1094: 		.max_fps = { .numerator = 10000, .denominator = 300000 }, /* 30.00 fps */
+1098: 		.exp_def = 0x08ca - 0x08,      /* 默认最大曝光 = 2250 - 8 = 2242 行 */
+1099: 		.hts_def = 0x044c * IMX415_4LANES * 2,
+1100: 		.vts_def = 0x08ca,             /* 0x08ca = 2250 行 → 默认 vblank = 2250 - 2192 = 58 行 */
+1103: 		.hdr_mode = NO_HDR,
+1104: 		.mipi_freq_idx = 1,            /* 446 MHz (892 Mbps/lane) */
+1105: 		.bpp = 10,
+1107: 		.xvclk = IMX415_XVCLK_FREQ_37M,
+1108: 	},</code></pre>
+
+      <div class="code-header">
+        <span>imx415.c（L2936–2969）：VBLANK 联动曝光上限与 SHR0 转换</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>2937: 	case V4L2_CID_VBLANK:
+2938: 		if (imx415-&gt;cur_mode-&gt;hdr_mode == NO_HDR) {
+2940: 			max = imx415-&gt;cur_mode-&gt;height + ctrl-&gt;val - 8; /* 动态更新最大曝光上限 */
+2941: 			__v4l2_ctrl_modify_range(imx415-&gt;exposure,
+2942: 					 imx415-&gt;exposure-&gt;minimum, max, ...);
+2945: 		}
+2946: 		break;
+...
+2953: 	case V4L2_CID_EXPOSURE:
+2956: 		shr0 = imx415-&gt;cur_vts - ctrl-&gt;val;   /* Sony SHR0 = 等待行数，曝光行数 = VTS - SHR0 */
+2957: 		ret = imx415_write_reg(imx415-&gt;client, IMX415_LF_EXPO_REG_L, ...);</code></pre>
+
+      <p>
+        注意 <strong>L2956</strong>：Sony 传感器不像某些国产 Sensor 直接写“曝光行数”，而是写快门起始位置 <code>SHR0</code>（表示复位清电荷后等待多少行才开始读出），因此 <code>SHR0</code> 越小、曝光时间越长（<code>exposure = VTS - SHR0</code>）。这完全解释了我们 1.4 节看到的日志 <code>set exposure(shr0) 2047 = cur_vts(2250) - val(203)</code>！
+      </p>
+
+      <h2 id="sec-3">3. 工程实战破案一：<code>vblank 859us &lt; 1000us</code> 警告的精确微秒推导</h2>
+      <p>
+        从 1.4 节开始，双路开流时内核每次都打印警告：
+        <code>rkcif-mipi-lvds: Warning: vblank need &gt;= 1000us if isp work in online, cur 859 us</code>。
+        直接打开产生这行日志的源头 <code>drivers/media/platform/rockchip/cif/capture.c</code>（L13677–13693）：
+      </p>
+
+      <div class="code-header">
+        <span>drivers/media/platform/rockchip/cif/capture.c（L13677–13693）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>13677: static void rkcif_check_vblank_value(struct rkcif_device *dev)
+13678: {
+13683: 	tline = rkcif_get_linetime(&amp;dev-&gt;stream[0]);
+13684: 	vblank = rkcif_get_sensor_vblank(dev);
+13685: 	vblank_us = tline * vblank;
+13686: 	vblank_us = div_u64(vblank_us, 1000);
+13687: 	if (vblank_us &lt; 1000)
+13688: 		v4l2_warn(&amp;dev-&gt;v4l2_dev,
+13689: 			  "Warning: vblank need &gt;= 1000us if isp work in online, cur %u us\n",
+13690: 			  vblank_us);
+13693: }</code></pre>
+
+      <p><strong>把本板实测参数代进去，分毫不差</strong>：</p>
+      <ul>
+        <li>默认 30 fps、<code>vts_def = 2250</code> → 每行时间 <code>tline = 1s / (30 × 2250) ≈ 14,815 ns</code>（14.815 us/行）；</li>
+        <li>默认 <code>vblank = vts_def - height = 2250 - 2192 = 58 行</code>（十六进制 <code>0x3a</code>，与 <code>dmesg</code> 中 <code>set vblank 0x3a vts 2250</code> 完全一致）；</li>
+        <li><code>vblank_us = 14815 × 58 / 1000 = 859.27 us → 859 us &lt; 1000 us</code>，精确触发警告！</li>
+      </ul>
+
+      <p><strong>三种工程解决取舍</strong>：</p>
+      <ol>
+        <li><strong>增大默认 <code>vts_def</code>（例如从 2250 改到 2262，<code>vblank = 70 行 → 1037 us</code>）</strong>：改动最小（只改 <code>imx415.c</code> 模式表），代价是满帧率微降至 ~29.84 fps；</li>
+        <li><strong>切换到更高 <code>link_freq</code> 档位（如 594/742.5 MHz）缩短 <code>tline</code></strong>：维持满 30.00 fps 的同时拉大 <code>vblank</code> 行数，代价是高速 MIPI 功耗与 EMI 略增；</li>
+        <li><strong>双摄实际走 Offline 内存回读模式</strong>：物理 ISP 时分复用双摄时并不依赖单帧 Online 消隐窗口，因此该警告仅作提醒，需在第七篇压测中确认无帧尾异常。</li>
+      </ol>
+
+      <h2 id="sec-4">4. 工程实战破案二：同一套程序，为什么白天 30 fps，凌晨实测骤降到 12.44 fps？</h2>
+      <div class="callout warn">
+        <div class="callout-title">真实实机排错记录（2026-12-11 00:54 实测现场）</div>
+        <div>
+          <strong>① 原始现象</strong>：在 3.6 节运行自编 C 采帧程序 <code>dual_v4l2_cap</code> 时，两路 4K NV12 帧间隔从白天的 <code>33.33 ms (30.00 fps)</code> 突然拉长到 <code>70.38 ms → 80.38 ms</code>，平均帧率仅 <strong>12.92 / 13.09 fps</strong>！<br/>
+          <strong>② 候选假设</strong>：
+          <ul>
+            <li>假设 A：双路 4K 同时在单线程 <code>poll</code> 里写盘或 DDR 带宽打满导致严重掉帧；</li>
+            <li>假设 B：凌晨室内无光，<code>rkaiq_3A_server</code> 的自动曝光（AE）为了提亮画面，主动拉大了 Sensor 的 <code>VBLANK / VTS</code>（Auto Slow Shutter 暗光降帧）。</li>
+          </ul>
+          <strong>③ 验证方法与实机证据</strong>：
+          <ul>
+            <li>先看 <code>buf.sequence</code>：打印为 <code>seq=20, 21, 22, 23, 24, 25...</code> <strong>一帧都没跳号</strong>！直接证伪“系统卡顿丢帧”（若卡顿丢帧，<code>sequence</code> 会跳号，且单帧时间间隔会是 33.33 ms 的整数倍如 66.67 ms，而不是 80.38 ms）；</li>
+            <li>再倒推所需 <code>VTS</code>：<code>80.384 ms / 14.815 us ≈ 5426 行</code>；</li>
+            <li>立刻读取板端 <code>v4l2-ctl -d /dev/v4l-subdev5 --get-ctrl=vertical_blanking,exposure,analogue_gain</code> 与 <code>dmesg</code> 核对：
+              <pre><code>[14721.872386] imx415 3-001a: set vblank 0xca2 vts 5426
+[14721.877286] imx415 3-001a: set exposure(shr0) 26 = cur_vts(5426) - val(5400)
+[14722.030048] imx415 4-001a: set vblank 0xca2 vts 5426
+[14722.035260] imx415 4-001a: set exposure(shr0) 26 = cur_vts(5426) - val(5400)
+# 实测 subdev5 / subdev10: exposure=5400, vertical_blanking=3234, analogue_gain=121/123</code></pre>
+            </li>
+          </ul>
+          <strong>④ 结论</strong>：假设 B 100% 证实，误差 0 行！AE 在暗光下先拉高模拟增益（到 121），仍不够亮便把 <code>vts</code> 撑到 <code>5426</code>、<code>exposure</code> 拉到 <code>5400</code> 行（~80 ms 曝光）。如果在安防/全景业务中要求“暗光也必须锁死 30 fps 不降帧”，后续第四篇 ISP Tuning 只需在 IQ JSON 的 AE 配置中关闭 <code>AutoFps</code> / 将最大帧长限制回 2250 即可（代价是暗光亮度降低或噪声增加）。
+        </div>
+      </div>
+
+      <h2 id="sec-5">5. 双摄帧同步基础与四摄扩展思路</h2>
+      <p>
+        从 3.6 节双路并发实测日志还能看到另一个关键现象：当两路 AE 都稳定在 <code>vts = 5426</code>（80.38 ms/帧）后，CAM0 与 CAM1 的相邻帧 EOF 时间戳差值 <code>ts0 - ts1</code> 稳定保持在 <strong><code>2.87 ms</code></strong>（<code>2.875 → 2.832 → 2.869 → 2.878 → 2.875 → 2.871 ms</code>）。
+      </p>
+      <ul>
+        <li><strong>软件时间戳对齐（Free-run 模式）</strong>：两颗 IMX415 各自独立跑自由时钟，应用层按 <code>CLOCK_MONOTONIC</code> 选取 <code>|ts0 - ts1|</code> 最小的两帧配对；最大固有相位误差为半帧（30 fps 下最多 16.67 ms），适合静态或中低速场景；</li>
+        <li><strong>硬件主从同步（XVS / XHS / FSIN）</strong>：将 CAM0 设为 Master 输出帧同步脉冲 <code>XVS</code>，物理连线接到 CAM1（Slave）的 <code>XVS</code> 引脚（或由 SoC 同一 PWM 引脚同时触发两颗 Sensor），可将双摄曝光起点误差压缩到微秒级，彻底消除高速运动物体跨全景接缝时的撕裂（第五篇 5.5 节深入）；</li>
+        <li><strong>从双摄扩展到四摄的硬件思路</strong>：对照 SDK 中 <code>rv1126b-evb-4x-cam.dtsi</code>，RV1126B 可通过将 4-lane D-PHY 拆分为两组 2-lane（<code>csi2_dphy1/2</code> 与 <code>csi2_dphy4/5</code>）接入 4 颗 2-lane 传感器，此时单颗最大吞吐减半，需综合评估 4 路分辨率/帧率、物理 ISP 时分算力与 DDR 带宽预算。</li>
+      </ul>
+
+      <h2 id="sec-6">6. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：如果测试报告说“摄像头帧率从 30 fps 掉到了 12.5 fps”，你如何用 2 个指标在 1 分钟内判断是“系统性能瓶颈丢帧”还是“AE 暗光慢快门降帧”？</summary>
+        <div class="qa-body">
+          ① 看 V4L2 <code>buf.sequence</code> 是否连续（连续不跳号 = Sensor 本身就是 12.5 fps 吐帧，而非软件/DMA 丢帧）；② 查 <code>v4l2-ctl -d /dev/v4l-subdevX --get-ctrl=vertical_blanking,exposure</code> 或 <code>dmesg</code> 看 <code>vts</code> 是否被 3A 从 2250 撑大到了 5426。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：为什么改变 <code>V4L2_CID_VBLANK</code> 时，驱动源码（<code>imx415.c</code> L2941）必须同步调用 <code>__v4l2_ctrl_modify_range()</code> 修改 <code>exposure</code> 的最大值？</summary>
+        <div class="qa-body">
+          因为一帧的最大曝光行数受限于帧总行数 <code>VTS = height + vblank</code>（需留 8 行读出安全余量）。如果 <code>vblank</code> 变大而不放开 <code>exposure</code> 上限，AE 就无法利用更长的帧周期提亮暗光；如果 <code>vblank</code> 变小而不收紧 <code>exposure</code> 上限，<code>shr0 = cur_vts - exposure</code> 可能出现负数溢出导致传感器异常。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q3：既然 <code>vblank 859us</code> 的警告可以通过把 <code>vts_def</code> 加大 10 行消除，为什么原厂默认模式表还是保留了 <code>2250</code>？</summary>
+        <div class="qa-body">
+          因为 <code>2250 × 14.815 us = 33.333 ms</code> 恰好对应精确的 <strong>30.00 fps</strong>（整数倍于 74.25 MHz 广播电视标准时钟）；直接加大 <code>vts_def</code> 而不改时钟会让帧率变成 29.8x fps 这种非标准帧率，在音视频同步或广播级封装中可能引入微小的帧率漂移。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="03-04-V4L2与VB2缓冲队列.html">← 上一节：3.4 V4L2 核心对象与 Videobuf2（VB2）缓冲队列</a>
+        <a href="03-06-C采帧验证双路4K出图.html">下一节：3.6 独立编写 C 采帧程序验证双路 4K NV12 出图 →</a>
+      </div>
+
+      <div class="footer">
+        <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
+        <span>章节：3.5 · 更新日期：2026-12-11（含 vblank 与暗光 AE 实机破案）</span>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>

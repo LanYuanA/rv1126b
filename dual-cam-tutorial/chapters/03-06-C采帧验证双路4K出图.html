@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3.6 独立编写 C 采帧程序验证双路 4K NV12 出图 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+    .chapter-nav a.disabled { color: #94a3b8; pointer-events: none; background: var(--surface-alt); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第三篇 · V4L2 / MC / 双摄驱动</div>
+        <a class="nav-link" href="03-01-IMX415驱动与双摄隔离.html"><span>3.1 IMX415 驱动与双摄隔离</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="03-02-MIPI-DPHY与CSI2及RKCIF.html"><span>3.2 D-PHY / CSI-2 / RKCIF</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="03-03-MediaController异步绑定.html"><span>3.3 Media Controller 异步绑定</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="03-04-V4L2与VB2缓冲队列.html"><span>3.4 V4L2 与 VB2 缓冲队列</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="03-05-模式表与vblank及双摄同步.html"><span>3.5 模式表、vblank 与双摄同步</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="03-06-C采帧验证双路4K出图.html"><span>3.6 C 采帧验证双路 4K 出图</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. 程序设计架构与并发模型</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 核心 C 源码逐段精讲</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 交叉编译与上板运行命令</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 真实板端运行日志剖析</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 工程实战卡点与排查记录</span></a>
+        <a class="nav-link" href="#sec-6"><span>6. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第三篇：V4L2、Media Controller 与双路 MIPI-CSI 摄像头驱动 / <strong>3.6 独立编写 C 采帧程序验证双路 4K NV12 出图</strong>
+      </div>
+
+      <section class="hero">
+        <h1>3.6 独立编写 C 采帧程序验证双路 4K NV12 出图</h1>
+        <p>
+          告别黑盒命令行工具 <code>v4l2-ctl</code>，从零手写一个标准的 Linux V4L2 Multi-Planar C 语言双路并发采帧程序（<code>examples/dual_v4l2_cap.c</code>），使用 SDK 交叉编译工具链编译后推上 RV1126B 实机运行，在单线程 <code>poll()</code> 中同时收帧、保存双路 4K NV12 图像，并实时量化双摄帧间隔与 EOF 相位差。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">源码：examples/dual_v4l2_cap.c</span>
+          <span class="hero-tag">MPLANE + MMAP + 单线程 poll()</span>
+          <span class="hero-tag">实机运行：AArch64 ELF (20 KB)</span>
+          <span class="hero-tag">双路落盘：2 × 12,441,600 B</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 程序设计架构：为什么选单线程 <code>poll()</code> 同时监听双摄？</h2>
+      <p>
+        完整源码保存在本指南仓库的 <code>dual-cam-tutorial/examples/dual_v4l2_cap.c</code>。在架构上我们刻意没有给两路摄像头各自起线程死等阻塞 <code>DQBUF</code>，而是采用 <strong><code>O_NONBLOCK</code> + 单线程 <code>poll(pfds, 2, 3000)</code> 事件循环</strong>：
+      </p>
+      <ul>
+        <li><strong>零线程锁开销</strong>：两路状态 <code>cams[0]</code> 与 <code>cams[1]</code> 在同一个事件循环中更新，读取双摄时间戳差 <code>ts0 - ts1</code> 无需额外互斥锁；</li>
+        <li><strong>带超时安全兜底</strong>：如果某一路排线松动或链路断流，3000 ms 超时自动报错并执行 <code>cam_cleanup()</code>（<code>STREAMOFF → munmap → close</code>），不会把设备节点死锁在内核里；</li>
+        <li><strong>与 <code>rkaiq_3A_server</code> 和平共处</strong>：只做 <code>VIDIOC_G_FMT</code> 读取 3A 已协商好的 3840×2160 NV12 格式，不强行 <code>S_FMT</code> 打断 3A 状态机。</li>
+      </ul>
+
+      <h2 id="sec-2">2. 核心 C 源码逐段精讲（<code>examples/dual_v4l2_cap.c</code>）</h2>
+
+      <h3>关键片段 A：<code>MPLANE</code> 能力检查与 VB2 MMAP 零拷贝映射</h3>
+      <div class="code-header">
+        <span>dual-cam-tutorial/examples/dual_v4l2_cap.c（cam_init 核心段）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* 1. 校验 MPLANE + STREAMING 能力（RKISP mainpath 强制走多平面接口） */
+uint32_t caps = (cap.capabilities &amp; V4L2_CAP_DEVICE_CAPS)
+		? cap.device_caps : cap.capabilities;
+if (!(caps &amp; V4L2_CAP_VIDEO_CAPTURE_MPLANE) || !(caps &amp; V4L2_CAP_STREAMING))
+	return -1;
+
+/* 2. 向 VB2 申请 4 块 MMAP 缓冲 */
+req.count  = BUF_COUNT;
+req.type   = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+req.memory = V4L2_MEMORY_MMAP;
+xioctl(cam-&gt;fd, VIDIOC_REQBUFS, &amp;req);
+
+/* 3. 逐块 QUERYBUF → mmap() → 预入队 QBUF */
+for (uint32_t i = 0; i &lt; cam-&gt;nbufs; i++) {
+	struct v4l2_buffer buf = {0};
+	struct v4l2_plane  planes[MAX_PLANES] = {0};
+	buf.type     = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+	buf.memory   = V4L2_MEMORY_MMAP;
+	buf.index    = i;
+	buf.length   = cam-&gt;num_planes;   /* MPLANE 必须填平面数 */
+	buf.m.planes = planes;            /* MPLANE 必须指向有效数组 */
+
+	xioctl(cam-&gt;fd, VIDIOC_QUERYBUF, &amp;buf);
+	cam-&gt;bufs[i].start[0] = mmap(NULL, buf.m.planes[0].length,
+				     PROT_READ | PROT_WRITE, MAP_SHARED,
+				     cam-&gt;fd, buf.m.planes[0].m.mem_offset);
+	xioctl(cam-&gt;fd, VIDIOC_QBUF, &amp;buf);
+}</code></pre>
+
+      <h3>关键片段 B：单线程 <code>poll()</code> 双路收帧、相位差计算与立刻归还 <code>QBUF</code></h3>
+      <div class="code-header">
+        <span>dual-cam-tutorial/examples/dual_v4l2_cap.c（双路事件循环）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>struct pollfd pfds[2] = {
+	{ .fd = cams[0].fd, .events = POLLIN },
+	{ .fd = cams[1].fd, .events = POLLIN },
+};
+
+while (cams[0].total_frames &lt; target_total || cams[1].total_frames &lt; target_total) {
+	int ready = poll(pfds, 2, 3000);   /* 同时等待双路 ISP 帧完成中断唤醒 */
+	if (ready &lt;= 0) { ... }
+
+	for (int i = 0; i &lt; 2; i++) {
+		if (!(pfds[i].revents &amp; POLLIN))
+			continue;
+
+		struct v4l2_buffer buf = {0};
+		struct v4l2_plane  planes[MAX_PLANES] = {0};
+		buf.type     = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+		buf.memory   = V4L2_MEMORY_MMAP;
+		buf.length   = cams[i].num_planes;
+		buf.m.planes = planes;
+
+		if (xioctl(cams[i].fd, VIDIOC_DQBUF, &amp;buf) &lt; 0) {
+			if (errno == EAGAIN) continue;
+			goto err_out;
+		}
+		/* 记录 CLOCK_MONOTONIC 时间戳、计算 ts0 - ts1 相位差、首帧存盘 */
+		...
+		/* 处理完立刻 QBUF 归还给 VB2，否则队列耗尽掉帧 */
+		xioctl(cams[i].fd, VIDIOC_QBUF, &amp;buf);
+	}
+}</code></pre>
+
+      <h2 id="sec-3">3. 交叉编译与上板实测命令</h2>
+      <div class="code-header">
+        <span>WSL 交叉编译 + ADB 推送 + RV1126B 实机运行</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code># 1. WSL 交叉编译（-O2 -Wall -Wextra 零警告通过）
+CC=/home/lanyuana/work/rv1126b/atk_dlrv1126b_linux6.1_sdk/prebuilts/gcc/linux-x86/aarch64/gcc-arm-10.3-2021.07-x86_64-aarch64-none-linux-gnu/bin/aarch64-none-linux-gnu-gcc
+mkdir -p output/dual-v4l2-cap
+"$CC" -O2 -Wall -Wextra -o output/dual-v4l2-cap/dual_v4l2_cap dual-cam-tutorial/examples/dual_v4l2_cap.c
+file output/dual-v4l2-cap/dual_v4l2_cap
+# -> ELF 64-bit LSB executable, ARM aarch64, dynamically linked, interpreter /lib/ld-linux-aarch64.so.1
+
+# 2. 推上开发板 tmpfs 并执行（热身跳过 20 帧，采样 10 帧，各保存 1 张 4K NV12）
+adb.exe -P 5038 -s 548c3f2b0a2329e6 shell "mkdir -p /tmp/rv1126b-dual-cap" &lt; /dev/null
+adb.exe -P 5038 -s 548c3f2b0a2329e6 push "$(wslpath -w $PWD/output/dual-v4l2-cap/dual_v4l2_cap)" /tmp/rv1126b-dual-cap/ &lt; /dev/null
+adb.exe -P 5038 -s 548c3f2b0a2329e6 shell "chmod +x /tmp/rv1126b-dual-cap/dual_v4l2_cap &amp;&amp; /tmp/rv1126b-dual-cap/dual_v4l2_cap /dev/video23 /dev/video31 20 10 /tmp/rv1126b-dual-cap" &lt; /dev/null</code></pre>
+
+      <h2 id="sec-4">4. 真实板端运行输出与数据解读</h2>
+      <div class="code-header">
+        <span>板端实测完整日志（2026-12-11 00:54 暗光环境实拍）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>[CAM0] /dev/video23 driver=rkisp_v11 card=rkisp_mainpath fmt=3840x2160 fourcc=NV12 planes=1 stride=3840 size=12441600
+[CAM1] /dev/video31 driver=rkisp_v11 card=rkisp_mainpath fmt=3840x2160 fourcc=NV12 planes=1 stride=3840 size=12441600
+[CAM0] idx=0 seq=20 bytes=12441600 ts=14720034.550 ms delta=70.379 ms (ts0-ts1=43.254 ms)
+[CAM0] saved 12441600 bytes -&gt; /tmp/rv1126b-dual-cap/dual_cam0.nv12
+[CAM0] idx=1 seq=21 bytes=12441600 ts=14720104.946 ms delta=70.396 ms (ts0-ts1=53.268 ms)
+[CAM1] idx=0 seq=22 bytes=12441600 ts=14720122.025 ms delta=70.347 ms (ts0-ts1=-17.079 ms)
+[CAM1] saved 12441600 bytes -&gt; /tmp/rv1126b-dual-cap/dual_cam1.nv12
+...
+[CAM0] idx=0 seq=24 bytes=12441600 ts=14720336.094 ms delta=80.390 ms (ts0-ts1=2.875 ms)
+[CAM1] idx=0 seq=26 bytes=12441600 ts=14720413.602 ms delta=80.383 ms (ts0-ts1=-77.508 ms)
+[CAM0] idx=1 seq=25 bytes=12441600 ts=14720416.434 ms delta=80.340 ms (ts0-ts1=2.832 ms)
+[CAM1] idx=1 seq=27 bytes=12441600 ts=14720493.987 ms delta=80.385 ms (ts0-ts1=-77.553 ms)
+[CAM0] idx=2 seq=26 bytes=12441600 ts=14720496.856 ms delta=80.422 ms (ts0-ts1=2.869 ms)
+[CAM1] idx=2 seq=28 bytes=12441600 ts=14720574.371 ms delta=80.384 ms (ts0-ts1=-77.515 ms)
+[CAM0] idx=3 seq=27 bytes=12441600 ts=14720577.249 ms delta=80.393 ms (ts0-ts1=2.878 ms)
+[SUMMARY CAM0] frames=30 avg_delta=77.384 ms avg_fps=12.92
+[SUMMARY CAM1] frames=30 avg_delta=76.385 ms avg_fps=13.09</code></pre>
+
+      <p>从这份实测日志可以同时读出 4 条高价值工程结论：</p>
+      <ol>
+        <li><strong>零拷贝 4K 双路稳定落盘</strong>：两路各精确写出 <code>12,441,600</code> 字节到 <code>/tmp/rv1126b-dual-cap/dual_cam0.nv12</code> 与 <code>dual_cam1.nv12</code>，退出码 0，资源干净释放；</li>
+        <li><strong>环形槽位验证</strong>：<code>idx</code> 严格按 <code>0 → 1 → 2 → 3 → 0</code> 循环，<code>seq</code> 严格递增无跳号；</li>
+        <li><strong>动态捕捉 AE 慢快门收敛过程</strong>：在 <code>seq=20~22</code> 时帧间隔为 70.38 ms，<code>seq=23</code> 起 AE 把 <code>vts</code> 拉至 <code>5426</code> 稳定在 80.38 ms（见 3.5 节破案）；</li>
+        <li><strong>量化双摄相位差</strong>：AE 收敛后，两路相邻帧的时间戳相位差极其稳定，维持在 <strong><code>2.87 ms</code></strong>（抖动小于 0.05 ms）。</li>
+      </ol>
+
+      <h2 id="sec-5">5. 工程实战卡点、排查思路与解决记录</h2>
+      <div class="callout warn">
+        <div class="callout-title">卡点 1：为什么在 <code>xioctl()</code> 里必须包裹 <code>while (r == -1 &amp;&amp; errno == EINTR)</code>？</div>
+        <div>
+          在嵌入式 Linux 应用中，一旦进程收到定时信号、窗口变化信号或调试器信号，正在睡眠的系统调用（如 <code>ioctl</code>、<code>poll</code>）会被内核提前打断并返回 <code>-1</code> 且置 <code>errno = EINTR</code>。这并不是硬件故障，如果不重试而直接退出，程序在压测或后台运行时就会莫名其妙中断。
+        </div>
+      </div>
+
+      <div class="callout warn">
+        <div class="callout-title">卡点 2：<code>MPLANE</code> 模式下 <code>buf.m.planes</code> 忘记初始化导致程序直接段错误或 <code>EFAULT</code></div>
+        <div>
+          <code>struct v4l2_buffer</code> 里的 <code>m.planes</code> 是一个<strong>指针</strong>，不是内联数组！如果只 <code>memset(&amp;buf, 0, sizeof(buf))</code> 而忘了把 <code>buf.m.planes</code> 指向栈上的 <code>struct v4l2_plane planes[MAX_PLANES]</code>，内核执行 <code>copy_from_user</code> 时就会读到空指针直接报 <code>-EFAULT (-14)</code>。
+        </div>
+      </div>
+
+      <div class="callout warn">
+        <div class="callout-title">卡点 3：在 WSL 用 Windows <code>adb.exe push</code> 传编译好的二进制文件时路径报错</div>
+        <div>
+          <code>adb.exe</code> 是 Windows 原生程序，看不懂 WSL 里的 <code>/home/lanyuana/...</code> 路径。必须用 <code>$(wslpath -w /home/...)</code> 转换为 <code>\\wsl.localhost\Ubuntu\...</code>，并且所有 <code>adb.exe shell</code> 调用都应重定向 <code>&lt; /dev/null</code> 防止在脚本中挂起等待标准输入。
+        </div>
+      </div>
+
+      <h2 id="sec-6">6. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：拿到 <code>12,441,600</code> 字节的 <code>dual_cam0.nv12</code> 文件，能完全证明画面没有问题吗？还需验证哪些项才能排除绿图、错 stride 或重复帧？</summary>
+        <div class="qa-body">
+          仅凭字节数只能证明 VB2 缓冲区大小和写入长度符合 <code>3840×2160×1.5</code>，不能排除全黑（全 0x00）、全绿（YUV 全 0 在 RGB 域显绿色）、错 stride（画面斜条纹）或帧缓存未更新（重复帧）。还必须校验 Y/UV 分量统计分布（非全零/非恒定值）、按 stride=3840 转为 RGB/PNG 肉眼确认清晰画面，并比对连续两帧的哈希/差异排除重复帧。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：如果把本程序里的 <code>save_frame()</code> 放到每一帧都同步写 eMMC（而非只存 1 帧到 tmpfs），对 30 fps 双摄采帧会造成什么后果？</summary>
+        <div class="qa-body">
+          单路 4K NV12 30 fps 码率就高达 373 MB/s，双路 746 MB/s 远超 eMMC 顺序写入上限（通常 &lt; 100 MB/s）。同步写盘会把单线程 <code>poll()</code> 循环卡死在磁盘 I/O 上，导致 VB2 缓冲池瞬间耗尽并严重掉帧。实际录像必须先经过硬件 VENC（H.264/H.265 将码率压到 4~20 Mbps）再异步落盘。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="03-05-模式表与vblank及双摄同步.html">← 上一节：3.5 模式表、vblank 破案与双摄同步基础</a>
+        <a class="disabled" href="#">下一篇：4.1 Bayer RAW、NV12 内存布局与噪声模型（待撰写） →</a>
+      </div>
+
+      <div class="footer">
+        <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
+        <span>章节：3.6 · 更新日期：2026-12-11（含自编 C 程序实机运行日志）</span>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>

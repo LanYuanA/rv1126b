@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3.3 Media Controller 框架与 v4l2_async 异步绑定机制 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第三篇 · V4L2 / MC / 双摄驱动</div>
+        <a class="nav-link" href="03-01-IMX415驱动与双摄隔离.html"><span>3.1 IMX415 驱动与双摄隔离</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="03-02-MIPI-DPHY与CSI2及RKCIF.html"><span>3.2 D-PHY / CSI-2 / RKCIF</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="03-03-MediaController异步绑定.html"><span>3.3 Media Controller 异步绑定</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="03-04-V4L2与VB2缓冲队列.html"><span>3.4 V4L2 与 VB2 缓冲队列</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="03-05-模式表与vblank及双摄同步.html"><span>3.5 模式表、vblank 与双摄同步</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="03-06-C采帧验证双路4K出图.html"><span>3.6 C 采帧验证双路 4K 出图</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. Media Controller 四大对象</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 为什么必须用 v4l2_async</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. OF Graph 与异步绑定源码链</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 回归项目：/dev/media0~6 全景</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 工程实战卡点与排查记录</span></a>
+        <a class="nav-link" href="#sec-6"><span>6. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第三篇：V4L2、Media Controller 与双路 MIPI-CSI 摄像头驱动 / <strong>3.3 Media Controller 框架与 v4l2_async 异步绑定机制</strong>
+      </div>
+
+      <section class="hero">
+        <h1>3.3 Media Controller 框架与 v4l2_async 异步绑定机制</h1>
+        <p>
+          现代嵌入式 SoC 的摄像头不再是“USB 摄像头插上就出一个 <code>/dev/video0</code>”，而是由 Sensor、D-PHY、CSI-2、CIF、ISP、VPSS 构成的复杂有向图。本节讲清 Media Controller 图模型与 <code>v4l2_async</code> 异步发现绑定机制，并完整列出本板 7 个 <code>/dev/media*</code> 与 13 个 <code>/dev/v4l-subdev*</code> 的实机映射。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">entity / pad / link</span>
+          <span class="hero-tag">OF Graph (remote-endpoint)</span>
+          <span class="hero-tag">v4l2_async_notifier</span>
+          <span class="hero-tag">实测：/dev/media0~6 · subdev0~12</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 为什么引入 Media Controller？四大核心对象</h2>
+      <p>
+        老式 V4L2 API 假定一个设备就是一个黑盒（给 <code>/dev/video0</code> 发个 <code>S_FMT</code> 就完事）。但在嵌入式 SoC 里，Sensor 输出 RAW10 <code>3864×2192</code>、CIF 裁切为 <code>3840×2160</code>、ISP 拆出主码流/副码流/3A 统计/参数输入、后面还能动态切换是否接 AI ISP 或 VPSS 缩放。单一的 <code>/dev/video*</code> 无法表达“内部怎么连、每一级格式是什么”。
+      </p>
+      <p>Linux 内核引入 <strong>Media Controller（<code>drivers/media/mc/</code>）</strong>，把整个多媒体管线抽象为一张有向图，由四个对象构成：</p>
+      <table>
+        <thead>
+          <tr><th>核心对象</th><th>通俗理解</th><th>本板实例</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>struct media_device</code></td>
+            <td>一张独立拓扑图（对应 <code>/dev/mediaX</code>）</td>
+            <td><code>/dev/media1</code> (rkcif-mipi-lvds)、<code>/dev/media3</code> (rkisp0)、<code>/dev/media4</code> (rkisp1)</td>
+          </tr>
+          <tr>
+            <td><code>struct media_entity</code></td>
+            <td>图上的节点（可以是子设备或视频 DMA 节点）</td>
+            <td><code>m00_b_imx415 3-001a</code>、<code>rockchip-csi2-dphy0</code>、<code>rkisp-isp-subdev</code>、<code>rkisp_mainpath</code></td>
+          </tr>
+          <tr>
+            <td><code>struct media_pad</code></td>
+            <td>节点上的端口，分 <code>MEDIA_PAD_FL_SINK</code>（输入）和 <code>SOURCE</code>（输出）</td>
+            <td><code>imx415</code> 有 1 个 SOURCE pad；<code>rkisp-isp-subdev</code> 有 4 个 pad（RAW 输入、参数输入、图像输出、统计输出）</td>
+          </tr>
+          <tr>
+            <td><code>struct media_link</code></td>
+            <td>连接上游 SOURCE pad 到下游 SINK pad 的有向边</td>
+            <td><code>"m00_b_imx415 3-001a":0 -&gt; "rockchip-csi2-dphy0":0 [ENABLED]</code></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2 id="sec-2">2. 核心难题：5 个独立驱动 probe 顺序随机，怎么自动连成一条链？</h2>
+      <p>
+        Sensor 挂在 <code>i2c</code> 总线上，D-PHY、CSI-2、CIF、ISP 挂在 <code>platform</code> 总线上。开机时可能 CIF 先 probe 完，200 毫秒后 IMX415 才读完 ID 完成 probe；也可能反过来。如果 CIF 在 <code>probe()</code> 时强行去读 Sensor 指针，必然拿到空指针崩溃。
+      </p>
+      <p>Linux V4L2 为此设计了 <strong><code>v4l2_async</code> 异步子设备绑定框架（<code>drivers/media/v4l2-core/v4l2-async.c</code>）</strong>，配合设备树的 <strong>OF Graph（<code>port / endpoint / remote-endpoint</code>）</strong> 实现解耦等待：</p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 880 205" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 12px;">
+          <defs>
+            <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
+            </marker>
+          </defs>
+          <rect x="14" y="20" width="235" height="62" rx="8" fill="#eff6ff" stroke="#3b82f6"/>
+          <text x="131" y="45" text-anchor="middle" font-weight="bold" fill="#1e3a8a">接收端（Bridge / Notifier）</text>
+          <text x="131" y="65" text-anchor="middle" fill="#475569">解析 remote-endpoint → 注册 waiting 列表</text>
+
+          <rect x="14" y="122" width="235" height="62" rx="8" fill="#ecfdf5" stroke="#10b981"/>
+          <text x="131" y="147" text-anchor="middle" font-weight="bold" fill="#065f46">发送端（Subdev，如 IMX415）</text>
+          <text x="131" y="167" text-anchor="middle" fill="#475569">v4l2_async_register_subdev_sensor()</text>
+
+          <rect x="305" y="68" width="245" height="68" rx="8" fill="#f8fafc" stroke="#64748b" stroke-width="1.5"/>
+          <text x="427" y="94" text-anchor="middle" font-weight="bold" fill="#0f172a">v4l2-async 全局双向匹配</text>
+          <text x="427" y="114" text-anchor="middle" fill="#475569">比对 fwnode_handle 是否指向同一节点</text>
+
+          <rect x="605" y="68" width="260" height="68" rx="8" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.5"/>
+          <text x="735" y="94" text-anchor="middle" font-weight="bold" fill="#5b21b6">回调 bound() &amp; complete()</text>
+          <text x="735" y="114" text-anchor="middle" fill="#475569">media_create_pad_link() · 暴露 subdev 节点</text>
+
+          <line x1="249" y1="51" x2="302" y2="90" stroke="#3b82f6" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="249" y1="153" x2="302" y2="114" stroke="#10b981" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="550" y1="102" x2="602" y2="102" stroke="#7c3aed" stroke-width="1.5" marker-end="url(#arr)"/>
+        </svg>
+      </div>
+
+      <h2 id="sec-3">3. 源码逐级追踪：本板 5 级硬件如何级联绑定</h2>
+      <p>在 RV1126B SDK 中，绑定并非只有一层，而是形成了<strong>子通知器（Sub-notifier）级联</strong>：</p>
+      <ol>
+        <li><strong>IMX415</strong>（<code>drivers/media/i2c/imx415.c</code> L3319）：调用 <code>v4l2_async_register_subdev_sensor(sd)</code> 宣布自己上线；</li>
+        <li><strong>CSI2 D-PHY</strong>（<code>drivers/phy/rockchip/phy-rockchip-csi2-dphy.c</code> L1031）：调用 <code>v4l2_async_subdev_nf_register(&amp;dphy-&gt;sd, &amp;dphy-&gt;notifier)</code> 监听 DTS 里 <code>csi_dphy_input0</code> 指向的 <code>imx415_out0</code>；匹配成功时打印我们实机见过的日志：<code>dphy0 matches m00_b_imx415 3-001a:bus type 5</code>；</li>
+        <li><strong>RKCIF</strong>（<code>drivers/media/platform/rockchip/cif/dev.c</code> L2277）：调用 <code>v4l2_async_nf_register(&amp;cif_dev-&gt;v4l2_dev, ntf)</code>，沿着 <code>rkcif ← mipi0_csi2 ← csi2_dphy0 ← imx415</code> 全部匹配完毕后，触发 <code>complete()</code> 创建所有 <code>media_link</code> 并向用户态注册 <code>/dev/v4l-subdev*</code> 节点。</li>
+      </ol>
+
+      <h2 id="sec-4">4. 回归项目：本板 <code>/dev/media0~6</code> 与 13 个 Subdev 实测全表</h2>
+      <div class="code-header">
+        <span>板端实测：全部 13 个 /dev/v4l-subdev* 节点实名映射</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/dev/v4l-subdev0  : rkaiisp-subdev          (AI ISP)
+/dev/v4l-subdev1  : rkisp-vir0-sditf        (CAM0 ISP → VPSS 桥接)
+/dev/v4l-subdev2  : rkisp-vir1-sditf        (CAM1 ISP → VPSS 桥接)
+/dev/v4l-subdev3  : rockchip-mipi-csi2      (CAM0 CSI-2)
+/dev/v4l-subdev4  : rockchip-csi2-dphy0     (CAM0 D-PHY)
+/dev/v4l-subdev5  : m00_b_imx415 3-001a     (CAM0 Sensor)
+/dev/v4l-subdev6  : rkisp-isp-subdev        (CAM0 ISP 核心)
+/dev/v4l-subdev7  : rkcif-mipi-lvds         (CAM0 CIF)
+/dev/v4l-subdev8  : rockchip-mipi-csi2      (CAM1 CSI-2)
+/dev/v4l-subdev9  : rockchip-csi2-dphy3     (CAM1 D-PHY)
+/dev/v4l-subdev10 : m01_b_imx415 4-001a     (CAM1 Sensor)
+/dev/v4l-subdev11 : rkisp-isp-subdev        (CAM1 ISP 核心)
+/dev/v4l-subdev12 : rkcif-mipi-lvds2        (CAM1 CIF)</code></pre>
+
+      <p>
+        同时在 <code>/dev/media3</code>（<code>rkisp0</code>）实测到的格式传递链清晰展示了硬件如何做格式转换：
+        <code>rkcif-mipi-lvds [SGBRG10_1X10 / 3840×2160] → rkisp-isp-subdev pad0 [SGBRG10_1X10 / 3840×2160] → ISP 内部处理 → pad2 [YUYV8_2X8 / 3840×2160] → rkisp_mainpath (/dev/video23, NV12 3840×2160)</code>。
+      </p>
+
+      <h2 id="sec-5">5. 工程实战卡点、排查思路与解决记录</h2>
+      <div class="callout warn">
+        <div class="callout-title">卡点 1：拔掉一颗摄像头后，<code>/dev/video*</code> 和 <code>/dev/v4l-subdev*</code> 编号全乱了</div>
+        <div>
+          <strong>现象</strong>：硬编码 <code>/dev/video23</code> 或 <code>/dev/v4l-subdev5</code> 在单摄/双摄切换、插拔 USB 摄像头或改内核配置后会漂移，导致程序打开错误的节点。<br/>
+          <strong>正确工程做法</strong>：脚本层用 <code>media-ctl -d /dev/media3 -e rkisp_mainpath</code> 按 entity 名字动态解析；C/C++ 应用层通过 <code>MEDIA_IOC_DEVICE_INFO</code> + <code>MEDIA_IOC_ENUM_ENTITIES</code> 遍历 <code>/dev/media*</code> 定位目标 <code>rkisp0/rkisp1</code> 的 <code>rkisp_mainpath</code> 节点。
+        </div>
+      </div>
+
+      <div class="callout warn">
+        <div class="callout-title">卡点 2：<code>imx415</code> 已经 <code>Detected id 0000e0</code>，但 <code>media-ctl -p</code> 里死活看不到这个 sensor entity</div>
+        <div>
+          <strong>排查思路</strong>：① 检查 DTS 的 <code>remote-endpoint</code> 双向引用是否闭环（<code>imx415_out0 ↔ csi_dphy_input0</code> 缺一不可）；② 检查中间任意一级节点（<code>csi2_dphy0</code>、<code>mipi0_csi2</code>、<code>rkcif_mipi_lvds</code>）是否漏了 <code>status = "okay"</code>；③ 检查 DTS 里 <code>csi2_dphy</code> 下面是否多挂了其他 <code>status = "okay"</code> 但实际没接硬件的 sensor，导致 <code>v4l2_async</code> 的 waiting 列表永远等不齐而不触发 <code>complete()</code>。
+        </div>
+      </div>
+
+      <h2 id="sec-6">6. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：开发板只接了两颗摄像头，为什么 <code>/dev/</code> 下却冒出了几十个 <code>/dev/video*</code> 节点？</summary>
+        <div class="qa-body">
+          每个 <code>/dev/video*</code> 代表一条独立的硬件 DMA 通道，而非“一颗摄像头”。单路 <code>rkcif</code> 就有 4 路 ID 流 + 4 路缩放 + 3 路 tools 节点，单路 <code>rkisp</code> 有 <code>mainpath</code>、<code>selfpath</code>、<code>iqtool</code>、<code>rawrd0/2</code>、<code>statistics</code>、<code>input-params</code>、<code>pdaf</code> 等 8 个节点，再加上 <code>rkvpss</code> 的 6 路缩放通道，双摄合起来自然有几十个节点。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：<code>imx415_probe()</code> 返回 0、<code>v4l2_async</code> 触发 <code>complete()</code>、<code>VIDIOC_STREAMON</code> 返回 0，这三个“成功”分别证明了什么？</summary>
+        <div class="qa-body">
+          ① <code>probe</code> 成功仅证明电源/时钟/复位与 I2C 读 ID 正常；② <code>complete</code> 成功证明从 Sensor 到 CIF/ISP 的 5 级设备树图链接与驱动异步绑定已经闭环；③ <code>STREAMON</code> 成功证明格式协商与寄存器开流下发成功（但是否真有合法图像还要等 <code>DQBUF</code> 拿到非全绿/非全黑帧并核对 <code>bytesused</code> 与时间戳）。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="03-02-MIPI-DPHY与CSI2及RKCIF.html">← 上一节：3.2 MIPI D-PHY、CSI-2 协议与 Rockchip 接收链路</a>
+        <a href="03-04-V4L2与VB2缓冲队列.html">下一节：3.4 V4L2 核心对象与 Videobuf2（VB2）缓冲队列 →</a>
+      </div>
+
+      <div class="footer">
+        <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
+        <span>章节：3.3 · 更新日期：2026-12-11</span>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3.1 IMX415 驱动逐行剖析：V4L2 Subdev 架构、上电识别与双摄实例隔离 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第三篇 · V4L2 / MC / 双摄驱动</div>
+        <a class="nav-link active" href="03-01-IMX415驱动与双摄隔离.html"><span>3.1 IMX415 驱动与双摄隔离</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="03-02-MIPI-DPHY与CSI2及RKCIF.html"><span>3.2 D-PHY / CSI-2 / RKCIF</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="03-03-MediaController异步绑定.html"><span>3.3 Media Controller 异步绑定</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="03-04-V4L2与VB2缓冲队列.html"><span>3.4 V4L2 与 VB2 缓冲队列</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="03-05-模式表与vblank及双摄同步.html"><span>3.5 模式表、vblank 与双摄同步</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="03-06-C采帧验证双路4K出图.html"><span>3.6 C 采帧验证双路 4K 出图</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. 为什么 Sensor 是 Subdev</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 标准 V4L2 Sensor 驱动骨架</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. Runtime PM 与 Control 缓存</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 回归项目：imx415.c 源码剖析</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 双摄实例化与状态隔离</span></a>
+        <a class="nav-link" href="#sec-6"><span>6. 工程实战卡点与排查记录</span></a>
+        <a class="nav-link" href="#sec-7"><span>7. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第三篇：V4L2、Media Controller 与双路 MIPI-CSI 摄像头驱动 / <strong>3.1 IMX415 驱动逐行剖析：V4L2 Subdev 架构、上电识别与双摄实例隔离</strong>
+      </div>
+
+      <section class="hero">
+        <h1>3.1 IMX415 驱动逐行剖析：V4L2 Subdev 架构、上电识别与双摄实例隔离</h1>
+        <p>
+          先从通用 Linux V4L2 子设备（<code>v4l2_subdev</code>）、控制框架（<code>v4l2_ctrl_handler</code>）与动态电源管理（Runtime PM）讲起，给出标准 CMOS Sensor 驱动骨架，再深入本板 <code>drivers/media/i2c/imx415.c</code> 源码与双摄并发实例化机制，记录实际调试中的典型卡点与排查过程。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">v4l2_subdev · v4l2_ctrl_handler</span>
+          <span class="hero-tag">Runtime PM 缓存生效机制</span>
+          <span class="hero-tag">源码：drivers/media/i2c/imx415.c</span>
+          <span class="hero-tag">双摄实例：3-001a / 4-001a</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 为什么摄像头 Sensor 驱动不自己注册 <code>/dev/video*</code>？</h2>
+      <p>
+        在学习第二篇字符设备时，一个独立外设往往会注册一个 <code>/dev/xxx</code> 节点；但一颗 MIPI CMOS 传感器（如 IMX415）<strong>绝对不会自己注册 <code>/dev/video*</code></strong>，原因在于它自身没有 DMA 控制器，无法直接把图像写入 DDR 内存：
+      </p>
+      <ul>
+        <li><strong>Sensor 只负责吐出 MIPI-CSI 差分像素流</strong>，接受 I2C 控制（分辨率、曝光、增益、启停流）；</li>
+        <li>真正把像素流通过 DMA 写进 DDR 并向用户态提供 <code>REQBUFS/QBUF/DQBUF</code> 视频节点（<code>/dev/video*</code>）的，是 SoC 侧的 <strong>RKCIF</strong> 与 <strong>RKISP</strong> 控制器；</li>
+        <li>因此 Linux V4L2 将摄像头拆成两类角色：<strong>DMA 宿主设备（<code>struct video_device</code>，生成 <code>/dev/video*</code>）</strong> 与 <strong>纯功能子设备（<code>struct v4l2_subdev</code>，生成 <code>/dev/v4l-subdev*</code>）</strong>。Sensor、D-PHY、CSI-2 接收器全部实现为 <code>v4l2_subdev</code>。</li>
+      </ul>
+
+      <h2 id="sec-2">2. 标准 Linux V4L2 Sensor 驱动骨架</h2>
+      <p>任何一款 MIPI CMOS 传感器驱动（无论是 Sony IMX 系列、OmniVision OV 系列还是 SmartSens SC 系列），其核心组成都逃不出以下 5 个模块：</p>
+      <table>
+        <thead>
+          <tr><th>模块</th><th>核心结构体 / API</th><th>职责说明</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>1. 设备私有状态</td>
+            <td><code>struct my_sensor</code></td>
+            <td>内嵌 <code>v4l2_subdev</code>、<code>media_pad</code>、<code>v4l2_ctrl_handler</code>、<code>mutex</code>、clk/gpio/regulator、当前模式指针 <code>cur_mode</code>。</td>
+          </tr>
+          <tr>
+            <td>2. 子设备操作表</td>
+            <td><code>v4l2_subdev_ops</code>（<code>core</code> / <code>video</code> / <code>pad</code>）</td>
+            <td><code>video-&gt;s_stream</code> 启停流；<code>pad-&gt;enum_mbus_code / get_fmt / set_fmt / get_selection</code> 协商像素格式与分辨率；<code>core-&gt;ioctl</code> 响应厂商扩展（如 <code>RKMODULE_*</code>）。</td>
+          </tr>
+          <tr>
+            <td>3. 控制项框架</td>
+            <td><code>v4l2_ctrl_handler</code> + <code>v4l2_ctrl_ops.s_ctrl</code></td>
+            <td>向用户态与 3A 算法暴露标准控制项：<code>EXPOSURE</code>、<code>ANALOGUE_GAIN</code>、<code>VBLANK</code>、<code>HBLANK</code>、<code>PIXEL_RATE</code>、<code>LINK_FREQ</code>、<code>HFLIP/VFLIP</code>。</td>
+          </tr>
+          <tr>
+            <td>4. Runtime PM</td>
+            <td><code>pm_runtime_enable / get_sync / put</code></td>
+            <td>按需上下电：空闲时挂起（断时钟/拉低复位省电），开流前 <code>pm_runtime_get_sync()</code> 触发 <code>runtime_resume</code> 自动上电。</td>
+          </tr>
+          <tr>
+            <td>5. 异步注册入口</td>
+            <td><code>v4l2_async_register_subdev_sensor(sd)</code></td>
+            <td>把自己登记到 V4L2 全局异步链表，等待下游 D-PHY/CIF 控制器发现并绑定成完整 Media 拓扑（3.3 节详讲）。</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="code-header">
+        <span>标准 V4L2 Sensor Subdev 驱动核心流程骨架</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>static int sensor_probe(struct i2c_client *client)
+{
+	struct my_sensor *s = devm_kzalloc(&amp;client-&gt;dev, sizeof(*s), GFP_KERNEL);
+
+	/* 1. 解析 DTS：clk(xvclk)、reset/power gpio、regulator、OF Graph endpoint(data-lanes) */
+	/* 2. 上电并读 Chip ID 校验物理器件在位（不匹配直接返回 -ENODEV 释放引脚） */
+	/* 3. 初始化 v4l2_i2c_subdev_init(&amp;s-&gt;sd, client, &amp;sensor_subdev_ops) */
+	/* 4. 初始化 v4l2_ctrl_handler（注册曝光、增益、vblank、link_freq、pixel_rate） */
+	/* 5. 初始化 media_entity_pads_init(&amp;s-&gt;sd.entity, 1, &amp;s-&gt;pad)（1 个 SOURCE pad） */
+	/* 6. 启用 pm_runtime，将空闲设备放入 suspend 省电态 */
+	/* 7. 调用 v4l2_async_register_subdev_sensor(&amp;s-&gt;sd) 等待下游绑定 */
+	return 0;
+}</code></pre>
+
+      <h2 id="sec-3">3. 关键机制深挖：Runtime PM 与控制项的“延迟写入”</h2>
+      <p>
+        在相机驱动里，一个极其巧妙但常让新手迷惑的设计是 <strong>Runtime PM 与 <code>s_ctrl</code> 的联动</strong>：
+      </p>
+      <ul>
+        <li>摄像头不开流时，传感器处于断电/休眠状态（<code>runtime_suspended</code>），此时 I2C 无法通信；</li>
+        <li>如果用户态或 <code>rkaiq_3A_server</code> 在开流前就调用 <code>VIDIOC_S_CTRL</code> 预设了曝光和增益，驱动<strong>不能直接写 I2C</strong>，而是把数值暂存在内核的 <code>v4l2_ctrl</code> 对象里并直接返回 <code>0</code>；</li>
+        <li>真正等到 <code>s_stream(1)</code> 调用 <code>pm_runtime_get_sync()</code> 完成上电并写入模式寄存器表之后，驱动调用一次 <code>__v4l2_ctrl_handler_setup(&amp;imx415-&gt;ctrl_handler)</code>，把之前缓存的所有控制项一次性冲刷进 Sensor 寄存器！</li>
+      </ul>
+
+      <h2 id="sec-4">4. 回归项目：<code>drivers/media/i2c/imx415.c</code> 源码逐段剖析</h2>
+      <p>打开本板 SDK 源码 <code>kernel-6.1/drivers/media/i2c/imx415.c</code>，对照上面通用骨架看真实实现：</p>
+
+      <div class="code-header">
+        <span>imx415.c（L209–255）：单颗传感器的完整私有状态结构体</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>209: struct imx415 {
+210: 	struct i2c_client	*client;         /* 指向 3-001a 或 4-001a */
+211: 	struct clk		*xvclk;          /* 37.125 MHz 主时钟 */
+212: 	struct gpio_desc	*reset_gpio;
+213: 	struct gpio_desc	*power_gpio;
+214: 	struct regulator_bulk_data supplies[IMX415_NUM_SUPPLIES];
+...
+220: 	struct v4l2_subdev	subdev;          /* V4L2 子设备核心对象 */
+221: 	struct media_pad	pad;             /* 单个 SOURCE pad 对接 csi2_dphy */
+222: 	struct v4l2_ctrl_handler ctrl_handler;   /* 曝光/增益/vblank/link_freq 控制器 */
+230: 	struct mutex		mutex;           /* 保护本实例 I2C 寄存器读写并发 */
+231: 	bool			streaming;
+237: 	const struct imx415_mode *cur_mode;      /* 当前模式（如 3864x2192 10bit 30fps） */
+238: 	u32			module_index;    /* DTS 的 rockchip,camera-module-index (0 或 1) */
+243: 	u32			cur_vts;         /* 当前帧长 VTS（动态曝光上限依赖它） */
+255: };</code></pre>
+
+      <div class="code-header">
+        <span>imx415.c（L2530–2573）：s_stream 启停流与 Runtime PM 联动</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>2530: static int imx415_s_stream(struct v4l2_subdev *sd, int on)
+2531: {
+2532: 	struct imx415 *imx415 = to_imx415(sd);
+2533: 	struct i2c_client *client = imx415-&gt;client;
+2540: 	mutex_lock(&amp;imx415-&gt;mutex);
+2541: 	on = !!on;
+2542: 	if (on == imx415-&gt;streaming)
+2543: 		goto unlock_and_return;
+2545: 	if (on) {
+2550: 		ret = pm_runtime_get_sync(&amp;client-&gt;dev);   /* 触发上电与 xvclk 使能 */
+2551: 		if (ret &lt; 0) {
+2552: 			pm_runtime_put_noidle(&amp;client-&gt;dev);
+2553: 			goto unlock_and_return;
+2554: 		}
+2556: 		ret = __imx415_start_stream(imx415);       /* 写模式表 + flush controls + 写 0x3000=0x00 开流 */
+2557: 		if (ret) {
+2559: 			pm_runtime_put(&amp;client-&gt;dev);
+2560: 			goto unlock_and_return;
+2561: 		}
+2562: 	} else {
+2563: 		__imx415_stop_stream(imx415);              /* 写 0x3000=0x01 进入 Standby */
+2564: 		pm_runtime_put(&amp;client-&gt;dev);              /* 释放电源引用计数 */
+2565: 	}
+2567: 	imx415-&gt;streaming = on;
+2569: unlock_and_return:
+2570: 	mutex_unlock(&amp;imx415-&gt;mutex);
+2572: 	return ret;
+2573: }</code></pre>
+
+      <h2 id="sec-5">5. 双摄实例化与状态完全隔离</h2>
+      <p>
+        本板只有<strong>一份</strong> <code>imx415.c</code> 代码，为什么可以毫无干扰地同时驱动两颗 IMX415？核心在于<strong>“零全局可变状态”</strong>设计：
+      </p>
+      <ul>
+        <li>内核开机解析 DTS 时，分别对 <code>i2c3/imx415_0@1a</code> 和 <code>i2c4/imx415_1@1a</code> 调用两次 <code>imx415_probe()</code>（L3163）；</li>
+        <li>每次 <code>probe()</code> 都通过 <code>devm_kzalloc()</code> 分配独立的 <code>struct imx415</code>，拥有各自独立的 <code>mutex</code>、<code>ctrl_handler</code>、<code>cur_vts</code>、<code>streaming</code> 标志和 <code>subdev</code>；</li>
+        <li>驱动按 DTS 属性组装出唯一实体名：<code>m00_b_imx415 3-001a</code>（<code>module_index=0</code>，板端映射为 <code>/dev/v4l-subdev5</code>）与 <code>m01_b_imx415 4-001a</code>（<code>module_index=1</code>，板端映射为 <code>/dev/v4l-subdev10</code>），供 <code>rkaiq_3A_server</code> 分别独立控制。</li>
+      </ul>
+
+      <h2 id="sec-6">6. 工程实战卡点、排查思路与解决记录</h2>
+
+      <div class="callout warn">
+        <div class="callout-title">卡点 1：用 <code>v4l2-ctl --set-ctrl=exposure=1000</code> 返回成功，但示波器/日志里完全没看到 I2C 写寄存器</div>
+        <div>
+          <strong>现象</strong>：在未开流时通过 subdev 设置曝光或增益，工具返回 0，但 <code>dmesg</code> 没打印 <code>set exposure</code>。<br/>
+          <strong>排查思路与根因</strong>：查阅 <code>imx415.c</code> L2949：<code>if (!pm_runtime_get_if_in_use(&amp;client-&gt;dev)) return 0;</code>。设备未上电时驱动故意跳过 I2C 写入，只更新内存缓存，直到 <code>STREAMON</code> 触发 <code>__v4l2_ctrl_handler_setup()</code> 才统一下发。<br/>
+          <strong>验证方法</strong>：在开流状态下设置，或观察开流瞬间 <code>dmesg</code> 的寄存器写入记录。
+        </div>
+      </div>
+
+      <div class="callout warn">
+        <div class="callout-title">卡点 2：开机日志同时报 <code>imx335 Unexpected sensor id(000000)</code> 和 <code>imx586 pin gpio4-9 already requested</code></div>
+        <div>
+          <strong>现象</strong>：初看 <code>dmesg</code> 满屏红色/错误日志，容易误判为双摄硬件损坏或引脚配置冲突。<br/>
+          <strong>排查思路与根因</strong>：核对 <code>rv1126b-alientek.dtsi</code> L489–627，厂商为了“一块固件通吃三款模组”，在 <code>i2c3/i2c4</code> 下同时放了 <code>imx335/imx415/imx586</code>。前一个驱动读 ID 失败自动退让释放引脚；<code>imx415</code> 识别成功占住 <code>cam_clk</code> 引脚后，排在后面的 <code>imx586</code> 必然被 pinctrl 拦截。<br/>
+          <strong>工程处理</strong>：确认 <code>/sys/bus/i2c/drivers/imx415/</code> 下存在 <code>3-001a</code> 和 <code>4-001a</code> 即正常；在第八篇定制裁剪 DTB 时，把未使用的 <code>imx335</code> 和 <code>imx586</code> 节点改为 <code>status = "disabled"</code> 还能消除无效探针延时、加快开机速度。
+        </div>
+      </div>
+
+      <h2 id="sec-7">7. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：为什么 V4L2 要把摄像头拆成 <code>video_device</code> 和 <code>v4l2_subdev</code>，而不全部塞进一个驱动？</summary>
+        <div class="qa-body">
+          实现硬件组合复用。同一个 SoC 平台（如 RV1126B 的 RKCIF/RKISP）可以对接几十种不同的 Sensor（IMX415/IMX335/OS04A10），而同一颗 IMX415 也要跑在 Rockchip、高通、NXP 等不同 SoC 上。拆分后，Sensor 只专注自身寄存器与控制项（<code>v4l2_subdev</code>），SoC 驱动只专注 DMA 与视频节点（<code>video_device</code>），二者通过标准接口动态组合。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：在 <code>imx415_s_stream(1)</code> 中，如果 <code>__imx415_start_stream()</code> 写寄存器失败，L2559 为什么必须补调 <code>pm_runtime_put()</code>？</summary>
+        <div class="qa-body">
+          因为 L2550 已经调用了 <code>pm_runtime_get_sync()</code> 将设备电源使用计数加 1。如果不配对调用 <code>pm_runtime_put()</code>，电源引用计数将永久泄漏，导致传感器再也无法自动进入休眠断电状态，甚至造成下次上电状态机错乱。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q3：两颗 IMX415 同时工作时，如果某个驱动开发者不小心把 <code>cur_vts</code> 写成了文件级 <code>static u32 cur_vts;</code> 全局变量，会出现什么诡异 Bug？</summary>
+        <div class="qa-body">
+          当左侧摄像头面向暗处被 3A 拉大 <code>VTS</code>（比如 5426），右侧摄像头面向亮处保持 <code>VTS=2250</code> 时，两路会互相覆盖全局 <code>cur_vts</code>，导致 <code>shr0 = cur_vts - exposure</code> 计算错乱，画面出现周期性过曝闪烁或全黑，这就是多摄驱动严禁使用全局可变状态的根本原因。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="02-05-中断锁与CMA及DMABUF.html">← 上一篇：2.5 内核并发、中断与内存基础</a>
+        <a href="03-02-MIPI-DPHY与CSI2及RKCIF.html">下一节：3.2 MIPI D-PHY、CSI-2 协议与 Rockchip 接收链路 →</a>
+      </div>
+
+      <div class="footer">
+        <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
+        <span>章节：3.1 · 更新日期：2026-12-11</span>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>
