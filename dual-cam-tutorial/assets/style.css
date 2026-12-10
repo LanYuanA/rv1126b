@@ -327,6 +327,7 @@ tr:last-child td {
 .badge.todo { background: var(--surface-alt); color: var(--text-muted); }
 .badge.wip { background: var(--amber-soft); color: var(--amber); }
 .badge.done { background: var(--green-soft); color: var(--green); }
+.badge.adv { background: var(--purple-soft); color: var(--purple); border: 1px solid #ddd6fe; margin-left: 6px; }
 
 /* Part cards */
 .part-card {
