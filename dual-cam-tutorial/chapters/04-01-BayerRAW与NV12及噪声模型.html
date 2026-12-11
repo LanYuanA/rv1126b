@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>4.1 成像与像素基础：Bayer RAW10/RAW12、NV12 内存布局与噪声模型 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第四篇 · RKISP 与 Tuning</div>
+        <a class="nav-link active" href="04-01-BayerRAW与NV12及噪声模型.html"><span>4.1 Bayer RAW、NV12 与噪声</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="04-02-RKISP驱动与虚拟通道复用.html"><span>4.2 RKISP 虚拟通道时分复用</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="04-03-RKAIQ3A闭环与CamGroup联动.html"><span>4.3 RKAIQ 3A 与 CamGroup</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="04-04-ISP35流水线与IQ调优实战.html"><span>4.4 ISP35 IQ 调优实战</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="04-05-进阶-HDR与AIISP实测对照.html"><span>4.5 [进阶] HDR 与 AI ISP</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="04-06-进阶-单路多流与动态照片.html"><span>4.6 [进阶] 单路多流与动态照片</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. 光电转换、饱和与噪声物理来源</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. Bayer 阵列与 RAW10/RAW12 打包</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. NV12 内存布局、Stride 与色域</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 回归项目：IMX415 格式实测核对</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 工程实战卡点与排查记录</span></a>
+        <a class="nav-link" href="#sec-6"><span>6. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第四篇：RKISP 驱动架构、双摄 3A 联动与 ISP Tuning / <strong>4.1 成像与像素基础：Bayer RAW10/RAW12、NV12 内存布局与噪声模型</strong>
+      </div>
+
+      <section class="hero">
+        <h1>4.1 成像与像素基础：Bayer RAW10/RAW12、NV12 内存布局与噪声模型</h1>
+        <p>
+          在深入 RKISP 源码和画质调优之前，必须先建立成像物理与像素内存布局的底层直觉：理解光电二极管如何把光子变成数字值、为什么 Sensor 输出的是单色 Bayer RAW 而视频编码器需要 YUV NV12、模拟增益与数字增益为何对噪声影响迥异，以及如何一眼从字节数和画面形态识别 stride 错位与色彩解释错误。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">Bayer SGBRG10 · 50% 绿色采样</span>
+          <span class="hero-tag">NV12 (YUV 4:2:0) · Stride 对齐</span>
+          <span class="hero-tag">模拟增益 vs 数字增益 · 噪声模型</span>
+          <span class="hero-tag">Full Range vs Limited Range</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 光电转换、动态范围与噪声的物理来源</h2>
+      <p>
+        CMOS 传感器的每一个像素点本质上是一个微型光电二极管（Photodiode）加电容势阱：
+      </p>
+      <ul>
+        <li><strong>积分时间（Exposure，曝光时间）</strong>：快门打开越久，光子撞击产生的电子越多，画面越亮；但如果拍摄运动物体，曝光太长就会拖影模糊；</li>
+        <li><strong>满阱容量与过曝饱和</strong>：每个像素电容能装下的电子数是有限的。一旦强光把势阱灌满，ADC 读出值被死死截断在最大值（10-bit 为 <code>1023</code>，12-bit 为 <code>4095</code>），亮部纹理信息<strong>在物理层面已经永久丢失</strong>——后期无论怎么拉低数字增益或调暗画面，也只能把死白变成死灰，绝不可能恢复出细节；</li>
+        <li><strong>模拟增益（Analog Gain）vs 数字增益（Digital Gain）</strong>：
+          <ul>
+            <li><strong>模拟增益</strong>是在信号进入 ADC 量化之前由模拟放大器（PGA）放大，会放大光子散粒噪声，但<strong>不会放大后级 ADC 自身的量化/读出噪声</strong>，因此同等提亮幅度下信噪比（SNR）明显优于数字增益；</li>
+            <li><strong>数字增益</strong>只是把 ADC 输出的整数直接乘以倍数，既同步放大了读出噪声，又会拉大色阶断层（量化台阶变粗），因此 AE 策略总是优先拉曝光 → 再拉模拟增益 → 最后万不得已才动数字增益。</li>
+          </ul>
+        </li>
+        <li><strong>暗电流与黑电平（BLC）</strong>：即使完全盖住镜头盖，传感器热激发和电路偏置也会让 ADC 读出一个非零底数（例如 10-bit 下的 <code>64</code> 或 <code>50</code>），这就是 ISP 流水线第一级必须做<strong>黑电平校正（Black Level Correction）</strong>减掉底数的原因。</li>
+      </ul>
+
+      <h2 id="sec-2">2. Bayer 色彩滤镜阵列与 RAW10 / RAW12 格式</h2>
+      <p>
+        光电二极管本身只能感知光强（黑白），无法区分红绿蓝。为了用单颗传感器拍出彩色图像，每个像素上方覆盖了一层红（R）、绿（G）、蓝（B）微型滤光片，按 2×2 重复网格排列——即 <strong>Bayer 阵列</strong>。因为人眼对绿色亮度最敏感，每个 2×2 单元包含 <strong>2 个 G、1 个 R、1 个 B</strong>（绿色占 50%）。
+      </p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 860 175" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 12px;">
+          <!-- SGBRG Grid -->
+          <text x="115" y="22" text-anchor="middle" font-weight="bold" fill="#0f172a">本板 IMX415 排列：SGBRG（2×2 单元）</text>
+          <rect x="45" y="34" width="66" height="54" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
+          <text x="78" y="66" text-anchor="middle" font-weight="bold" fill="#166534">Gb</text>
+          <rect x="111" y="34" width="66" height="54" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+          <text x="144" y="66" text-anchor="middle" font-weight="bold" fill="#1e40af">B</text>
+          <rect x="45" y="88" width="66" height="54" fill="#fee2e2" stroke="#dc2626" stroke-width="1.5"/>
+          <text x="78" y="120" text-anchor="middle" font-weight="bold" fill="#991b1b">R</text>
+          <rect x="111" y="88" width="66" height="54" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
+          <text x="144" y="120" text-anchor="middle" font-weight="bold" fill="#166534">Gr</text>
+          <text x="115" y="162" text-anchor="middle" fill="#475569">裁剪起点偏移 1 行/列就会改变 Bayer 序</text>
+
+          <!-- NV12 Memory Layout -->
+          <text x="565" y="22" text-anchor="middle" font-weight="bold" fill="#0f172a">ISP 主输出：NV12（YUV 4:2:0 单平面连续布局）</text>
+          <rect x="305" y="34" width="520" height="62" rx="6" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/>
+          <text x="565" y="62" text-anchor="middle" font-weight="bold" fill="#0f172a">Y 亮度平面：width × height = 3840 × 2160 = 8,294,400 字节（每像素 1 B）</text>
+          <text x="565" y="82" text-anchor="middle" fill="#475569">每行步长 stride = 3840 B（若硬件需 64B 对齐，行尾可能有 padding 填充）</text>
+
+          <rect x="305" y="102" width="520" height="44" rx="6" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.5"/>
+          <text x="565" y="128" text-anchor="middle" font-weight="bold" fill="#1e3a8a">UV 交错色度平面：U0 V0 U1 V1 ...（每 2×2 像素共享 1 对 UV = 4,147,200 字节）</text>
+          <text x="565" y="162" text-anchor="middle" fill="#475569">总字节数 = 8,294,400 + 4,147,200 = 12,441,600 B（精确等于 3840 × 2160 × 1.5）</text>
+        </svg>
+      </div>
+
+      <ul>
+        <li><strong>为什么会有 <code>RGGB / BGGR / GRBG / GBRG</code> 四种顺序？</strong> 取决于第 0 行第 0 列起始像素是哪种颜色。如果在裁剪（crop）或开启 <code>HFLIP/VFLIP</code> 镜像翻转时偏移了奇数行/列，原本的 <code>SGBRG</code> 就会变成 <code>SRGGB</code> 或 <code>SBGGR</code>；若 ISP 还按旧顺序解马赛克，画面会瞬间变成诡异的品红/亮绿偏色！</li>
+        <li><strong>RAW10 vs RAW12 内存存储</strong>：传感器在线路上按 4 像素/5 字节传输 RAW10，但 RKCIF 写入 DDR 内存供软件/ISP 读回时，往往扩展为每像素 2 字节（16-bit 容器，高/低位补零）或采用 Rockchip 紧凑格式，以便硬件 DMA 字节对齐。</li>
+      </ul>
+
+      <h2 id="sec-3">3. NV12 内存布局、Stride 对齐与色彩范围</h2>
+      <p>
+        视频编码器（H.264/H.265）与硬件拼接引擎（AVS）不吃占带宽巨大的 RGB24（每像素 3 字节），而是统一使用 <strong>YUV 4:2:0（NV12）</strong>（每像素平均 1.5 字节，带宽直接减半）：
+      </p>
+      <ul>
+        <li><strong>亮度与色度分离</strong>：Y 存灰度亮度（全分辨率），U(Cb)/V(Cr) 存色度（宽高各减半，每 4 个相邻像素共享 1 个 U 和 1 个 V，利用人眼对亮度敏感、对色度不敏感的生理特性无损压缩 50% 带宽）；</li>
+        <li><strong>NV12 vs NV21 vs I420</strong>：三者都是 YUV 4:2:0——<code>I420</code> 是三个独立区域（YYYY...UUUU...VVVV...）；<code>NV12</code> 是 Y 区 + <code>UVUV...</code> 交错区（Rockchip 硬件主力格式）；<code>NV21</code> 则是 Y 区 + <code>VUVU...</code>（红蓝通道相反）；</li>
+        <li><strong><code>bytesperline</code>（Stride 行步长）</strong>：硬件 DMA 要求每行起始地址满足 16/64 字节对齐，因此内存里相邻两行的偏移字节数是 <code>stride</code> 而不是 <code>width</code>。读取第 <code>y</code> 行第 <code>x</code> 列像素必须算 <code>base + y * stride + x</code>；如果错拿 <code>width</code> 当步长，图像就会呈斜条纹撕裂；</li>
+        <li><strong>Full Range (0~255) vs Limited Range (Y:16~235, UV:16~240) &amp; BT.601 / BT.709</strong>：颜色转换矩阵和量化范围必须两端匹配。4K 高清标准通常使用 BT.709；如果 ISP 输出 Full Range 而播放器按 Limited Range 渲染，画面就会对比度过冲（黑部死黑、白部发爆）。</li>
+      </ul>
+
+      <h2 id="sec-4">4. 回归项目：本板双路 IMX415 格式链实测核对</h2>
+      <div class="code-header">
+        <span>板端实测：从 Sensor 到 RKISP 主输出的格式变换链</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>1. IMX415 3-001a / 4-001a  → SGBRG10_1X10 / 3864×2192 (10-bit Bayer RAW)
+2. RKCIF → RKISP pad0      → SGBRG10_1X10 / 3840×2160 (硬件裁切掉边缘冗余像素)
+3. RKISP 内部流水线处理      → YUYV8_2X8    / 3840×2160 (去马赛克/3A/降噪/色彩空间转换)
+4. /dev/video23 &amp; video31  → NV12 3840×2160, Quantization: Full Range, Stride: 3840, Size: 12,441,600 B</code></pre>
+      <p>
+        <strong>关键核对结论</strong>：本板 3840 恰好是 64 的整数倍，所以 <code>stride == width == 3840</code>，无行尾 padding；量化范围为 <code>Full Range</code>，后续我们在 PC 端写 Python/FFmpeg 工具预览 <code>dual_cam0.nv12</code> 时必须按 Full Range 解释，才能还原准确对比度。
+      </p>
+
+      <h2 id="sec-5">5. 工程实战卡点、排查思路与解决记录</h2>
+      <div class="callout warn">
+        <div class="callout-title">卡点 1：画面整体发绿或全屏亮绿，到底是硬件坏了还是格式解释错？</div>
+        <div>
+          <strong>排查思路</strong>：① 如果整张图是<strong>纯均匀绿色</strong>且像素字节全为 <code>0x00</code>：在 YUV 空间中，<code>Y=0, U=0, V=0</code> 转换到 RGB 空间后并不是黑色（黑色是 <code>Y=0, U=128, V=128</code>），而是纯绿色！这说明缓冲区里根本没写入有效数据（3A 未启动或 DMA 未搬运）；② 如果画面有清晰轮廓但红蓝反转/偏紫绿：检查 <code>HFLIP/VFLIP</code> 后 Bayer 排列是否错位，或检查预览工具是否把 <code>NV12</code> 当成 <code>NV21</code> 解析。
+        </div>
+      </div>
+
+      <h2 id="sec-6">6. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：把画面中已经过曝发白的区域再调低数字增益，为什么恢复不出丢失的云朵或文字纹理？</summary>
+        <div class="qa-body">
+          过曝意味着光电二极管势阱已满、ADC 输出全部截断为上限值（1023），相邻像素之间的亮度差值已经坍缩为 0。调低数字增益只是把这片 1023 统一乘以一个小于 1 的系数变成均匀灰色，无法凭空找回已经丢失的梯度信息。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：为什么 <code>Y=0, U=0, V=0</code> 全零内存按 NV12 渲染出来是绿色而不是黑色？</summary>
+        <div class="qa-body">
+          YUV 转换到 RGB 时，色度分量 U 和 V 是以 <code>128</code> 为零点偏置的（即无色偏时 <code>U-128=0, V-128=0</code>）。当内存全 0 时，<code>U-128 = -128</code>、<code>V-128 = -128</code>，代入 <code>G = Y - 0.344(U-128) - 0.714(V-128)</code> 会算出一个很大的正绿色分量，而 R 和 B 均为负值被截断为 0，因此整屏发绿。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="03-06-C采帧验证双路4K出图.html">← 上一篇：3.6 独立编写 C 采帧程序验证双路 4K NV12 出图</a>
+        <a href="04-02-RKISP驱动与虚拟通道复用.html">下一节：4.2 RKISP 驱动分层与双摄时分复用 →</a>
+      </div>
+
+      <div class="footer">
+        <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
+        <span>章节：4.1 · 更新日期：2026-12-11</span>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>

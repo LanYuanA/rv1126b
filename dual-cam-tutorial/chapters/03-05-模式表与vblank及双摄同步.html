@@ -100,6 +100,8 @@
 1107: 		.xvclk = IMX415_XVCLK_FREQ_37M,
 1108: 	},</code></pre>
 
+      <p><strong>模式表关键字段逐项解析</strong>：<code>.bus_fmt = MEDIA_BUS_FMT_SGBRG10_1X10</code> 声明输出 10-bit Bayer 排列（G-B-R-G，供 ISP 正确解色）；<code>.width/.height = 3864×2192</code> 是传感器吐出的原始尺寸；<code>.hts_def / .vts_def (0x08ca = 2250)</code> 决定默认行长与帧长（从而定死默认 30 fps 与 58 行消隐）；<code>.mipi_freq_idx = 1</code> 索引到 446 MHz 速率表供 D-PHY 配均衡；<code>.vc[PAD0] = 0</code> 声明线性模式走虚拟通道 0。</p>
+
       <div class="code-header">
         <span>imx415.c（L2936–2969）：VBLANK 联动曝光上限与 SHR0 转换</span>
         <button class="copy-btn">复制</button>

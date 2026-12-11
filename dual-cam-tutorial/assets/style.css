@@ -531,28 +531,61 @@ details.qa .qa-body {
 }
 
 /* ==================== Word-Style Right Margin Annotations ==================== */
+:root {
+  --rail-w: 320px;
+}
+
 .layout.has-comment-rail .main {
-  max-width: 900px;
+  max-width: 920px;
   padding: 36px 36px 80px;
-  margin: 0;
+  margin: 0 auto;
+  transition: max-width 0.18s ease;
+}
+
+.layout.has-comment-rail.rail-collapsed .main {
+  max-width: 1080px;
+}
+
+.layout.has-comment-rail.rail-collapsed .comment-rail {
+  display: none;
 }
 
 .comment-rail {
-  width: 310px;
+  width: var(--rail-w);
   flex-shrink: 0;
   position: relative;
   border-left: 1px solid var(--border);
   background: #f8fafc;
-  padding: 20px 14px 80px;
+  padding: 18px 14px 80px 18px;
   min-height: 100vh;
+}
+
+.comment-rail-resizer {
+  position: absolute;
+  top: 0;
+  left: -3px;
+  width: 7px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 30;
+  transition: background 0.15s;
+}
+
+.comment-rail-resizer:hover,
+.comment-rail-resizer.dragging {
+  background: rgba(37, 99, 235, 0.35);
+}
+
+body.rail-resizing {
+  user-select: none;
+  cursor: col-resize !important;
 }
 
 .comment-rail-header {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
   gap: 8px;
-  padding-bottom: 12px;
+  padding-bottom: 11px;
   margin-bottom: 12px;
   border-bottom: 1px solid var(--border);
   font-size: 13px;
@@ -565,10 +598,86 @@ details.qa .qa-body {
   padding-top: 4px;
 }
 
+.comment-rail-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.rail-icon-btn {
+  background: var(--surface);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.rail-icon-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.rail-add-btn {
+  background: var(--accent);
+  color: #ffffff;
+  border: none;
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.rail-add-btn:hover {
+  background: #1d4ed8;
+}
+
+.rail-expand-pill {
+  display: none;
+  position: fixed;
+  right: 14px;
+  top: 76px;
+  z-index: 910;
+  background: #0f172a;
+  color: #ffffff;
+  border: none;
+  border-radius: 999px;
+  padding: 8px 14px;
+  font-size: 12.5px;
+  font-weight: 600;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.22);
+  cursor: pointer;
+}
+
+.rail-expand-pill:hover {
+  background: var(--accent);
+}
+
+.layout.has-comment-rail.rail-collapsed ~ .rail-expand-pill,
+.rail-expand-pill.visible {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
 .comment-rail-stage {
   position: relative;
   width: 100%;
-  min-height: 400px;
+  min-height: 460px;
+  cursor: cell;
+}
+
+.comment-rail-stage .comment-card,
+.comment-rail-stage .comment-editor-card {
+  cursor: default;
+}
+
+.comment-rail-stage .comment-card {
+  cursor: pointer;
 }
 
 .comment-empty {
@@ -579,6 +688,7 @@ details.qa .qa-body {
   background: var(--surface);
   border: 1px dashed var(--border);
   border-radius: 8px;
+  cursor: default;
 }
 
 /* Anchors & subtle paragraph hover button */
@@ -761,6 +871,17 @@ mark.note-mark.active {
   padding: 10px 12px;
   box-shadow: 0 8px 24px rgba(37, 99, 235, 0.16);
   z-index: 15;
+}
+
+.comment-editor-card input.comment-label-input {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 4px 8px;
+  font-size: 12px;
+  margin-bottom: 6px;
+  color: var(--text);
+  background: #fffbeb;
 }
 
 .comment-editor-card textarea {

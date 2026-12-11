@@ -421,6 +421,15 @@ module_init(my_init);
 module_exit(my_exit);
 MODULE_LICENSE("GPL");</code></pre>
 
+      <h3>骨架核心结构体、关键技巧与调用路线拆解</h3>
+      <ul>
+        <li><strong>宿主结构体 <code>struct my_dev</code></strong>：把该设备所有运行期状态（设备号 <code>devid</code>、字符设备对象 <code>cdev</code>、sysfs 类/设备指针、互斥锁 <code>lock</code>、读等待队列 <code>read_wq</code>、数据缓冲 <code>kbuf</code>）全部打包在一个结构体里，杜绝散落的全局变量，方便以后扩展为多实例（数组或动态 <code>kmalloc</code>）；</li>
+        <li><strong><code>container_of(inode-&gt;i_cdev, struct my_dev, cdev)</code> 的妙用</strong>：VFS 调 <code>my_open()</code> 时只传了 <code>inode</code>，里面的 <code>inode-&gt;i_cdev</code> 指向 <code>my_dev.cdev</code> 成员的地址；<code>container_of</code> 宏根据成员在结构体中的字节偏移量反推出外层 <code>struct my_dev *</code> 首地址，并立刻缓存到 <code>filp-&gt;private_data</code>——后续 <code>read/write/ioctl/poll</code> 全都一行 <code>filp-&gt;private_data</code> 直取，不再查表；</li>
+        <li><strong>完整运行时调用路线</strong>：
+          <code>insmod → my_init() [申请设备号 → cdev_add 挂进 cdev_map → device_create 通知 devtmpfs 生成 /dev/my_char_demo]</code> → 应用 <code>open() → chrdev_open() → my_open()</code> → 应用 <code>read()</code> 发现无数据进入 <code>wait_event_interruptible()</code> 睡眠 → 另一进程 <code>write() → copy_from_user() → wake_up_interruptible()</code> 唤醒读者 → 读者 <code>copy_to_user()</code> 返回字节数 → <code>rmmod → my_exit()</code> 按逆序 <code>device_destroy → class_destroy → cdev_del → unregister_chrdev_region</code> 清理；</li>
+        <li><strong><code>goto</code> 逆序回退链</strong>：<code>my_init()</code> 任意一步失败（如第 4 步 <code>device_create</code> 返回 <code>ERR_PTR</code>）都跳到对应标号依次撤销前几步已分配的资源，避免内核全局表残留野指针。</li>
+      </ul>
+
       <h2 id="sec-7">7. 回归项目：这套机制在 RV1126B 双摄 V4L2 中如何落地？</h2>
       <p>
         理解了上面完整的标准字符设备框架，再回头看本板 Linux 6.1 的 <code>drivers/media/v4l2-core/v4l2-dev.c</code>，一切就瞬间豁然开朗——<strong>V4L2 视频节点本质上就是把上述 5 步框架统一封装了一层</strong>：

@@ -219,6 +219,13 @@ static struct platform_driver demo_driver = {
 module_platform_driver(demo_driver);
 MODULE_LICENSE("GPL");</code></pre>
 
+      <h3>核心结构体、关键 API 与完整调用路线拆解</h3>
+      <ul>
+        <li><strong><code>struct platform_device</code> vs <code>struct demo_hw</code></strong>：<code>pdev</code> 是内核解析 DTB 自动生成的标准硬件描述壳子（里面挂着 <code>dev.of_node</code>、<code>resource[]</code>）；<code>struct demo_hw</code> 是驱动自己的私有运行时对象，通过 <code>platform_set_drvdata(pdev, hw)</code> 绑在 <code>pdev</code> 身上，卸载或电源休眠时用 <code>platform_get_drvdata(pdev)</code> 随时取回；</li>
+        <li><strong><code>devm_platform_ioremap_resource(pdev, 0)</code> 内部干了三件事</strong>：① 从 DTS 的 <code>reg</code> 属性取出第 0 组物理基址与长度；② 调用 <code>devm_request_mem_region()</code> 声明这段物理地址区间归本驱动独占（防止两个驱动误操作同一块寄存器）；③ 调用 <code>devm_ioremap()</code> 建立非缓存页表映射，返回可直接传给 <code>readl()/writel()</code> 的虚拟地址 <code>void __iomem *</code>；</li>
+        <li><strong><code>module_platform_driver(demo_driver)</code> 调用链</strong>：内核启动或 <code>insmod</code> → <code>platform_driver_register()</code> → <code>driver_register()</code> → 遍历 <code>platform_bus_type</code> 上的所有设备调用 <code>platform_match()</code> → <code>of_driver_match_device()</code> 比对 <code>demo_of_match[].compatible</code> → 命中后进入 <code>really_probe()</code>（自动激活 pinctrl）→ 调用 <code>demo_probe(pdev)</code> 完成硬件初始化。</li>
+      </ul>
+
       <h2 id="sec-4">4. 设备树（DTS / DTSI / DTB）核心语法与常用 OF API</h2>
       <p>设备树本质是一棵描述板级硬件拓扑的树形数据结构，由宿主工具 <code>dtc</code> 编译为二进制 <code>.dtb</code>，在开机时由 U-Boot 传入内核。</p>
 

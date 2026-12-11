@@ -189,6 +189,12 @@
 21: $(obj)/Image: vmlinux FORCE
 22: 	$(call if_changed,objcopy)   /* 剥离 ELF 头、注释与符号表，输出裸二进制 Image */</code></pre>
 
+      <p><strong>核心变量与调用路线拆解</strong>：</p>
+      <ul>
+        <li><strong>两套变量严格分流</strong>：<code>HOSTCC/HOSTCFLAGS/HOSTLDFLAGS</code> 只作用于 <code>scripts/</code> 下的宿主辅助程序；<code>ARCH=arm64</code> 决定读取 <code>arch/arm64/</code> 下的启动汇编与链接脚本，<code>CROSS_COMPILE</code> 拼接出 <code>CC/LD/OBJCOPY</code> 整套 ARM64 工具链；</li>
+        <li><strong><code>vmlinux → Image</code> 转换链</strong>：链接器 <code>$(LD)</code> 先把所有 <code>built-in.a</code> 链接成完整 ELF <code>vmlinux</code> → Kbuild 规则 L21 依赖 <code>vmlinux</code> 触发 <code>$(OBJCOPY) -O binary -R .note ... -S vmlinux Image</code>，剥离调试符号和 ELF 节头，生成可直接搬进板端 DDR 执行的裸二进制映像 <code>Image</code>。</li>
+      </ul>
+
       <div class="code-header">
         <span>本机实测输出：file 与 readelf -h 对照四类基线产物</span>
         <button class="copy-btn">复制</button>

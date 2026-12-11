@@ -14,7 +14,12 @@ Produce publication-grade technical HTML chapters in `dual-cam-tutorial/chapters
 that combine **complete, first-principles Linux kernel/driver theory** with
 **verified local SDK source code** and **real on-board RV1126B measurements**.
 
-## Core Principle: Broad-to-Deep, General-to-Project
+## Core Principle: Port-From-Scratch, Build-Deploy-Run, Broad-to-Deep
+
+Assume the reader is **porting an unadapted camera/peripheral to a new board from scratch**, NOT passively inspecting a pre-working factory demo.
+
+- **Build-Deploy-Run Mandate**: Every Part/topic with executable C code, kernel modules (`.ko`), I2C/V4L2/RKVPSS/MPP/AVS tools, or IQ/performance tuning MUST write real source files in `dual-cam-tutorial/examples/`, cross-compile them with the real toolchain/kernel build tree, push them to the RV1126B board, execute them live, and record actual compile/run logs, failures, and Before→After A/B measurements.
+- **Honest Verification Ledger**: Never disguise read-only checks (`cat /proc/...`) or static SDK reading as hands-on compiled execution. Clearly label any uncompiled/unflashed item as `[待上板实编验证]` with the exact reason/precondition.
 
 Never write skeletal outlines or bullet-only summaries. Every chapter MUST follow
 the **General Linux Mechanism First → Project Concrete Mapping Second** structure
@@ -28,6 +33,11 @@ detailed in [references/depth-checklist.md](./references/depth-checklist.md):
 3. **Project Source & Hardware Mapping**: Ground the theory in exact files and
    line numbers from `atk_dlrv1126b_linux6.1_sdk/` and real command outputs from
    the physical RV1126B board.
+   - **Zero Bare Code Blocks Rule**: Every code excerpt or standard skeleton
+     MUST be followed immediately by a structured breakdown explaining its
+     key **components/structs**, **critical fields/arguments**, **exact call
+     chain**, and **failure/rollback paths**. Never drop a code block directly
+     before the next heading without explaining how it works.
 4. **Verification & Troubleshooting**: Provide reproducible commands and a
    layered troubleshooting matrix.
 5. **Review Q&A (`本节复盘`)**: Include 3–4 collapsible `<details class="qa">`
@@ -85,7 +95,9 @@ Before writing a single line of HTML:
 2. Commit with a structured Chinese commit message (背景 / 修改逻辑 / 结果 / 影响范围)
    targeting ONLY the modified files on `dual-imx415-tutorial`.
 3. Push to trigger GitHub Pages auto-deployment (authorized in `AGENT.md` Section 7
-   for `dual-imx415-tutorial` only):
+   for `dual-imx415-tutorial` only), and sync static HTML to the public notes
+   server (preserving `data/notes.db`):
    ```bash
    git push origin dual-imx415-tutorial
+   ./notes-server/sync-to-server.sh
    ```

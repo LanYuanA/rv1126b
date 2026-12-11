@@ -133,6 +133,22 @@
 	/* 7. 调用 v4l2_async_register_subdev_sensor(&amp;s-&gt;sd) 等待下游绑定 */
 	return 0;
 }</code></pre>
+      <div class="callout info">
+        <strong>核心组件、调用链与从零移植 Step-0 实编验证</strong>
+        <ul>
+          <li><strong>生命周期与失败回滚</strong>：<code>devm_kzalloc</code> 分配的私有实例绑定到 <code>client-&gt;dev</code>；步骤 2 读 Chip ID 失败返回 <code>-ENODEV</code> 时，必须先 <code>power_off</code> 释放时钟和复位引脚再退出；步骤 7 注册成功后，只有当下游 <code>csi2_dphy → mipi_csi2 → rkcif</code> 的 <code>v4l2_async</code> 匹配器全部就绪，整条链路才会暴露出 <code>/dev/v4l-subdev*</code>。</li>
+          <li><strong>移植未适配新 Sensor 的第 0 步（无 V4L2 驱动前提下的原生 I2C 探针实测）</strong>：面对一块新板子、新模组，在写第一行内核驱动之前，应先用自编用户态 I2C 工具（源码：<a href="../examples/i2c_sensor_bringup.c"><code>examples/i2c_sensor_bringup.c</code></a>，调用 <code>I2C_RDWR</code> 发出 16-bit 寄存器地址的 Repeated-START 组合消息）在裸总线上读出 Chip ID，隔离电源/时钟/复位/I2C 上拉硬件问题。本机交叉编译并推送到 RV1126B 实机运行输出如下：</li>
+        </ul>
+      </div>
+      <pre><code># 交叉编译并上板实跑（不依赖任何 V4L2 驱动）
+$ aarch64-none-linux-gnu-gcc -O2 -Wall -Wextra examples/i2c_sensor_bringup.c -o build/i2c_sensor_bringup
+$ adb push build/i2c_sensor_bringup /tmp/rv1126b-lab4/ &amp;&amp; adb shell /tmp/rv1126b-lab4/i2c_sensor_bringup
+=== Raw I2C Bring-Up Probe (No V4L2 Dependency) ===
+[/dev/i2c-3 addr=0x1a] ChipID(0x311A)=0xE0 (IMX415 OK) | Standby(0x3000)=0x01 | VMAX=2250 SHR0=900 GAIN_REG=8 (2.4 dB)
+[/dev/i2c-4 addr=0x1a] ChipID(0x311A)=0xE0 (IMX415 OK) | Standby(0x3000)=0x01 | VMAX=2250 SHR0=900 GAIN_REG=9 (2.7 dB)</code></pre>
+      <p>
+        <strong>实测解读</strong>：未开流时 <code>Standby(0x3000)=0x01</code>（待机态），仍能通过 I2C 读出 <code>0xE0</code>，直接印证了本载板采用常供电源（DTS 为 dummy regulator，Runtime PM 未断电）；同时实测到 CAM0 与 CAM1 的增益寄存器分别为 <code>8 (2.4 dB)</code> 与 <code>9 (2.7 dB)</code>，说明双路 3A 处于各自独立收敛状态。
+      </p>
 
       <h2 id="sec-3">3. 关键机制深挖：Runtime PM 与控制项的“延迟写入”</h2>
       <p>
@@ -200,6 +216,14 @@
 2570: 	mutex_unlock(&amp;imx415-&gt;mutex);
 2572: 	return ret;
 2573: }</code></pre>
+
+      <h3>核心组件与开流调用路线逐层拆解</h3>
+      <ul>
+        <li><strong><code>to_imx415(sd)</code> 的本质</strong>：同样是 <code>container_of(sd, struct imx415, subdev)</code>，让 V4L2 上游只传一个通用 <code>struct v4l2_subdev *sd</code> 就能精准找回对应的 <code>3-001a</code> 或 <code>4-001a</code> 私有实例；</li>
+        <li><strong>结构体三大核心成员协同</strong>：<code>subdev</code> 负责对接下游 D-PHY/CIF 的 <code>s_stream/set_fmt</code>；<code>pad</code> 负责在 Media Controller 图上连线；<code>ctrl_handler</code> 挂接曝光/增益/<code>vblank</code> 控制项并暴露给 <code>rkaiq_3A_server</code>；</li>
+        <li><strong>一次 <code>STREAMON</code> 触发的完整调用链</strong>：
+          <code>用户态 VIDIOC_STREAMON(/dev/video23) → rkisp start_streaming() → rkcif s_stream(1) → mipi0_csi2 s_stream(1) → csi2_dphy0 s_stream(1) → imx415_s_stream(sd, 1)</code> → <code>pm_runtime_get_sync()</code> 回调 <code>imx415_runtime_resume()</code> → <code>__imx415_power_on()</code>（开供电、37.125 MHz <code>xvclk</code>、释放复位）→ <code>__imx415_start_stream()</code>（依次写入 <code>global_reg_list</code>、<code>cur_mode-&gt;reg_list</code>、调用 <code>__v4l2_ctrl_handler_setup()</code> 冲刷 3A 缓存参数、最后写 <code>0x3000=0x00</code> 唤醒传感器输出 MIPI 图像流）。</li>
+      </ul>
 
       <h2 id="sec-5">5. 双摄实例化与状态完全隔离</h2>
       <p>

@@ -40,14 +40,23 @@ function initWordComments() {
 
   const TOKEN_KEY = "rv1126b_notes_token";
   const LOCAL_KEY = "rv1126b_local_notes_v1";
+  const RAIL_COLLAPSE_KEY = "rv1126b_rail_collapsed_v1";
+  const RAIL_WIDTH_KEY = "rv1126b_rail_width_v1";
   const pageKey = decodeURIComponent(location.pathname).replace(/^\/+/, "") || "index.html";
 
   let cloudMode = false;
   let unlocked = false;
   let notes = [];
   let activeNoteId = null;
-  let pendingEditor = null; // { anchorId, quote, existingNote, el }
+  let pendingEditor = null; // { anchorId, quote, existingNote, el, pageY, isFreeNote }
   const anchorMap = new Map();
+  const blockList = [];
+
+  // Restore saved rail width & collapse state
+  const savedWidth = Number(localStorage.getItem(RAIL_WIDTH_KEY) || 0);
+  if (savedWidth >= 230 && savedWidth <= 580) {
+    document.documentElement.style.setProperty("--rail-w", `${savedWidth}px`);
+  }
 
   // Toast
   const toast = document.createElement("div");
@@ -61,22 +70,83 @@ function initWordComments() {
     toastTimer = setTimeout(() => toast.classList.remove("show"), 2200);
   }
 
-  // Build right-margin Word comment rail
+  // Build right-margin Word comment rail (collapsible + resizable + blank-area insert)
   layout.classList.add("has-comment-rail");
   const rail = document.createElement("aside");
   rail.className = "comment-rail";
   rail.innerHTML = `
+    <div class="comment-rail-resizer" id="rail-resizer" title="左右拖动调整批注栏宽度"></div>
     <div class="comment-rail-header">
-      <span id="rail-title">批注 (0)</span>
-      <button type="button" class="rail-auth-btn" id="rail-auth-btn">检测同步...</button>
+      <div class="comment-rail-row">
+        <span id="rail-title">批注 (0)</span>
+        <div style="display:flex;gap:5px;align-items:center;">
+          <button type="button" class="rail-add-btn" id="rail-quick-add" title="在当前阅读位置插入一条自由批注">＋ 记一笔</button>
+          <button type="button" class="rail-icon-btn" id="rail-collapse-btn" title="收起批注栏，扩大阅读视野">⟫ 收起</button>
+        </div>
+      </div>
+      <div class="comment-rail-row">
+        <span style="font-size:11px;font-weight:400;color:var(--text-muted);">划词 / 双击空白 / 点此栏空白插入</span>
+        <button type="button" class="rail-auth-btn" id="rail-auth-btn">检测同步...</button>
+      </div>
     </div>
-    <div class="comment-rail-stage" id="rail-stage"></div>
+    <div class="comment-rail-stage" id="rail-stage" title="点击此处空白区域可在对应位置插入批注"></div>
   `;
   layout.appendChild(rail);
 
   const railTitle = rail.querySelector("#rail-title");
   const authBtn = rail.querySelector("#rail-auth-btn");
   const railStage = rail.querySelector("#rail-stage");
+  const railResizer = rail.querySelector("#rail-resizer");
+  const collapseBtn = rail.querySelector("#rail-collapse-btn");
+  const quickAddBtn = rail.querySelector("#rail-quick-add");
+
+  // Desktop expand pill when rail is collapsed
+  const expandPill = document.createElement("button");
+  expandPill.type = "button";
+  expandPill.className = "rail-expand-pill";
+  expandPill.textContent = "💬 展开批注 (0)";
+  document.body.appendChild(expandPill);
+
+  function setRailCollapsed(collapsed) {
+    layout.classList.toggle("rail-collapsed", collapsed);
+    expandPill.classList.toggle("visible", collapsed);
+    localStorage.setItem(RAIL_COLLAPSE_KEY, collapsed ? "1" : "0");
+    if (!collapsed) {
+      setTimeout(() => layoutRailCards(), 30);
+    }
+  }
+
+  collapseBtn.addEventListener("click", () => setRailCollapsed(true));
+  expandPill.addEventListener("click", () => setRailCollapsed(false));
+
+  if (localStorage.getItem(RAIL_COLLAPSE_KEY) === "1") {
+    setRailCollapsed(true);
+  }
+
+  // Drag-to-resize rail width
+  let draggingRail = false;
+  railResizer.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    draggingRail = true;
+    railResizer.classList.add("dragging");
+    document.body.classList.add("rail-resizing");
+  });
+  document.addEventListener("mousemove", (e) => {
+    if (!draggingRail) return;
+    const newW = Math.min(580, Math.max(230, window.innerWidth - e.clientX));
+    document.documentElement.style.setProperty("--rail-w", `${newW}px`);
+    layoutRailCards();
+  });
+  document.addEventListener("mouseup", () => {
+    if (!draggingRail) return;
+    draggingRail = false;
+    railResizer.classList.remove("dragging");
+    document.body.classList.remove("rail-resizing");
+    const curW = parseInt(getComputedStyle(document.documentElement).getPropertyValue("--rail-w"), 10);
+    if (curW >= 230 && curW <= 580) {
+      localStorage.setItem(RAIL_WIDTH_KEY, String(curW));
+    }
+  });
 
   // Mobile / narrow-screen toggle button
   const mobileBtn = document.createElement("button");
@@ -84,6 +154,7 @@ function initWordComments() {
   mobileBtn.className = "note-mobile-toggle";
   mobileBtn.textContent = "💬 批注 (0)";
   mobileBtn.addEventListener("click", () => {
+    setRailCollapsed(false);
     rail.classList.toggle("mobile-open");
   });
   document.body.appendChild(mobileBtn);
@@ -95,9 +166,9 @@ function initWordComments() {
   selPop.textContent = "💬 添加批注";
   document.body.appendChild(selPop);
 
-  // Tag annotatable blocks inside <main>
+  // Tag annotatable blocks inside <main> (including diagrams & hero)
   const blocks = main.querySelectorAll(
-    ":scope > h2, :scope > h3, :scope > p, :scope > ul, :scope > ol, :scope > pre, :scope > table, :scope > .callout, :scope > details.qa, :scope > .part-card"
+    ":scope > section.hero, :scope > .stats-grid, :scope > .diagram-box, :scope > h2, :scope > h3, :scope > p, :scope > ul, :scope > ol, :scope > pre, :scope > table, :scope > .callout, :scope > details.qa, :scope > .part-card"
   );
   let currentSec = "top";
   const secCounters = {};
@@ -115,14 +186,56 @@ function initWordComments() {
     btn.type = "button";
     btn.className = "note-add-trigger";
     btn.textContent = "💬 批注";
-    btn.title = "在右侧添加针对本段的批注";
+    btn.title = "在右侧插入针对此处的批注";
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
-      openCommentEditor(anchorId, "", el, null);
+      openCommentEditor(anchorId, "", el, null, null, true);
     });
     el.appendChild(btn);
 
     anchorMap.set(anchorId, el);
+    blockList.push({ anchorId, el });
+  });
+
+  // Find nearest annotatable block for any clientY (supports blank-space insertion!)
+  function findNearestBlock(clientY) {
+    let best = blockList[0] || null;
+    let bestDist = Infinity;
+    for (const item of blockList) {
+      const r = item.el.getBoundingClientRect();
+      const mid = (r.top + r.bottom) / 2;
+      const dist = clientY >= r.top && clientY <= r.bottom ? 0 : Math.abs(mid - clientY);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = item;
+      }
+    }
+    return best;
+  }
+
+  // Quick add button in rail header: anchor to current viewport reading block
+  quickAddBtn.addEventListener("click", () => {
+    const target = findNearestBlock(Math.min(window.innerHeight * 0.28, 220));
+    if (!target) return;
+    openCommentEditor(target.anchorId, "", target.el, null, null, true);
+  });
+
+  // Click blank space directly inside the right comment rail stage to insert a note at that exact Y!
+  railStage.addEventListener("click", (e) => {
+    if (e.target !== railStage) return;
+    const target = findNearestBlock(e.clientY);
+    if (!target) return;
+    openCommentEditor(target.anchorId, "", target.el, null, e.clientY + window.scrollY, true);
+  });
+
+  // Double-click blank space in <main> (when no text is selected) to insert a note right there
+  main.addEventListener("dblclick", (e) => {
+    const sel = window.getSelection();
+    if (sel && sel.toString().trim().length > 0) return;
+    if (e.target.closest("a, button, input, textarea, summary, pre, code")) return;
+    const target = findNearestBlock(e.clientY);
+    if (!target) return;
+    openCommentEditor(target.anchorId, "", target.el, null, e.clientY + window.scrollY, true);
   });
 
   // Track text selection inside <main>
@@ -412,6 +525,9 @@ function initWordComments() {
 
     const card = railStage.querySelector(`.comment-card[data-note-id="${noteId}"]`);
     if (card) {
+      if (scrollCardIntoView && layout.classList.contains("rail-collapsed")) {
+        setRailCollapsed(false);
+      }
       card.classList.add("active");
       if (scrollCardIntoView) {
         rail.classList.add("mobile-open");
@@ -444,12 +560,15 @@ function initWordComments() {
     railStage.style.minHeight = `${Math.max(400, nextMinTop + 40)}px`;
   }
 
-  async function openCommentEditor(anchorId, quote, el, existingNote = null, pageY = null) {
+  async function openCommentEditor(anchorId, quote, el, existingNote = null, pageY = null, isFreeNote = false) {
+    if (layout.classList.contains("rail-collapsed")) {
+      setRailCollapsed(false);
+    }
     if (cloudMode && !unlocked) {
       const ok = await promptUnlock();
       if (!ok) return;
     }
-    pendingEditor = { anchorId, quote, el, existingNote, pageY };
+    pendingEditor = { anchorId, quote, el, existingNote, pageY, isFreeNote };
     rail.classList.add("mobile-open");
     renderAll();
   }
@@ -469,14 +588,15 @@ function initWordComments() {
 
     railTitle.textContent = `批注 (${notes.length})`;
     mobileBtn.textContent = `💬 批注 (${notes.length})`;
+    expandPill.textContent = `💬 展开批注 (${notes.length})`;
 
     if (notes.length === 0 && !pendingEditor) {
       railStage.innerHTML = `
         <div class="comment-empty">
-          <strong>Word 风格批注指南</strong><br/>
-          • 在正文<strong>划选任意词语或句子</strong>，点弹出按钮即可高亮批注；<br/>
-          • 或把鼠标移到段落右上角点 <strong>💬 批注</strong>；<br/>
-          • 批注会固定对齐在右侧边栏，不打断正文阅读。
+          <strong>批注使用方式</strong><br/>
+          • <strong>划词批注</strong>：选中正文任意文字，点弹出按钮高亮批注；<br/>
+          • <strong>空白/任意处批注</strong>：直接点击<strong>右侧本栏空白处</strong>、双击正文空白处，或点右上角 <strong>＋ 记一笔</strong>；<br/>
+          • <strong>收起/拉伸</strong>：点 <strong>⟫ 收起</strong> 隐藏边栏，拖动左侧竖线可自由调节宽度。
         </div>
       `;
       return;
@@ -544,7 +664,7 @@ function initWordComments() {
 
     // Render active editor card aligned with selection/anchor
     if (pendingEditor) {
-      const { anchorId, quote, el, existingNote, pageY } = pendingEditor;
+      const { anchorId, quote, el, existingNote, pageY, isFreeNote } = pendingEditor;
       const stageTopDoc = railStage.getBoundingClientRect().top + window.scrollY;
       const desiredTop =
         pageY != null
@@ -556,10 +676,13 @@ function initWordComments() {
       const ed = document.createElement("div");
       ed.className = "comment-editor-card";
       ed.dataset.desiredTop = String(desiredTop);
-      const qLabel = quote ? `“${escapeHtml(quote)}”` : `段落批注 · ${escapeHtml(anchorId)}`;
+      const showLabelInput = !existingNote && (isFreeNote || !quote);
+      const headerHtml = showLabelInput
+        ? `<input type="text" class="comment-label-input" placeholder="可选：给这条自由批注起个小标题（留空则按位置标注）" value="${escapeHtml(quote || "")}" />`
+        : `<div class="comment-quote">${quote ? `“${escapeHtml(quote)}”` : `📍 位置批注 · ${escapeHtml(anchorId)}`}</div>`;
       ed.innerHTML = `
-        <div class="comment-quote">${qLabel}</div>
-        <textarea placeholder="写下你的批注（Ctrl+Enter 快速保存）..."></textarea>
+        ${headerHtml}
+        <textarea placeholder="写下你的批注或实验记录（Ctrl+Enter 快速保存）..."></textarea>
         <div class="comment-editor-bar">
           <span>${cloudMode ? "云端 SQLite 同步" : "本机保存"}</span>
           <div class="note-actions">
@@ -569,6 +692,7 @@ function initWordComments() {
         </div>
       `;
       const ta = ed.querySelector("textarea");
+      const labelInput = ed.querySelector(".comment-label-input");
       if (existingNote) ta.value = existingNote.content;
 
       const doSave = async () => {
@@ -577,13 +701,14 @@ function initWordComments() {
           showToast("批注内容不能为空");
           return;
         }
+        const finalQuote = labelInput ? labelInput.value.trim() : quote;
         try {
           if (existingNote) {
             await apiUpdateNote(existingNote.id, val);
             activeNoteId = existingNote.id;
             showToast("批注已更新");
           } else {
-            const created = await apiCreateNote(anchorId, quote, val);
+            const created = await apiCreateNote(anchorId, finalQuote, val);
             activeNoteId = created.id;
             showToast("批注已保存");
           }

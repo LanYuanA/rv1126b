@@ -177,6 +177,13 @@ static struct i2c_driver demo_i2c_driver = {
 module_i2c_driver(demo_i2c_driver);
 MODULE_LICENSE("GPL");</code></pre>
 
+      <h3>骨架组件与调用路线拆解</h3>
+      <ul>
+        <li><strong><code>struct i2c_msg msgs[2]</code></strong>：每条 <code>i2c_msg</code> 描述一段连续的 I2C 传输方向与缓冲区——<code>msgs[0]</code>（<code>flags=0</code> 写寄存器地址）和 <code>msgs[1]</code>（<code>flags=I2C_M_RD</code> 读数据）放在同一个数组里一次性交给 <code>i2c_transfer(..., msgs, 2)</code>，控制器就会在两段之间自动发送 <strong>Repeated-START</strong>（中间不断开总线、不释放总线锁），确保原子复合读；</li>
+        <li><strong><code>client-&gt;adapter</code> 与 <code>i2c_set_clientdata()</code></strong>：每个挂在总线上的从设备由内核构造独立 <code>struct i2c_client</code>，其 <code>adapter</code> 指针直接连到所属 SoC 控制器（如 <code>i2c-3</code>），<code>i2c_set_clientdata(client, priv)</code> 将私有状态挂到设备对象上；</li>
+        <li><strong>完整绑定路线</strong>：<code>module_i2c_driver()</code> → <code>i2c_register_driver()</code> → <code>i2c_device_match()</code> 比对 <code>demo_of_match</code> → 触发 <code>demo_i2c_probe(client)</code> → 经 <code>demo_read_u8() → i2c_transfer() → adap-&gt;algo-&gt;master_xfer()</code> 完成硬件读 ID。</li>
+      </ul>
+
       <p><strong>延伸对比</strong>：除了原始的 <code>i2c_transfer()</code>，内核还提供两类高层封装：<code>i2c_smbus_read_byte_data()</code>（适合 8-bit 寄存器的 SMBus 兼容芯片）和 <code>regmap_i2c</code>（提供统一的寄存器缓存、锁和 debugfs 导出，广泛用于 Audio Codec 与 PMIC 驱动）。IMX415 使用 16-bit 寄存器地址，因此直接用 <code>i2c_transfer()</code> 构造 2 字节地址消息最灵活。</p>
 
       <h2 id="sec-4">4. 深入内核：从 <code>i2c_transfer()</code> 到控制器中断唤醒</h2>

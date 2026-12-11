@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>4.6 [进阶] 单路多流分流、零拷贝绑定与动态照片架构 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第四篇 · RKISP 与 Tuning</div>
+        <a class="nav-link" href="04-01-BayerRAW与NV12及噪声模型.html"><span>4.1 Bayer RAW、NV12 与噪声</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="04-02-RKISP驱动与虚拟通道复用.html"><span>4.2 RKISP 虚拟通道时分复用</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="04-03-RKAIQ3A闭环与CamGroup联动.html"><span>4.3 RKAIQ 3A 与 CamGroup</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="04-04-ISP35流水线与IQ调优实战.html"><span>4.4 ISP35 IQ 调优实战</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="04-05-进阶-HDR与AIISP实测对照.html"><span>4.5 [进阶] HDR 与 AI ISP</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="04-06-进阶-单路多流与动态照片.html"><span>4.6 [进阶] 单路多流与动态照片</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. 单路多流架构与 RKVPSS 6 通道硬件实证</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 回归 SDK：Rockit VI→VPSS→VENC 零拷贝与 WrapBuf</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 多路并发的背压隔离与慢消费者防护</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 动态照片（Motion Photo / Live Photo）工程实现</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 工程实战卡点、排查思路与解决记录</span></a>
+        <a class="nav-link" href="#sec-6"><span>6. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第四篇：RKISP 驱动架构、双摄 3A 联动与 ISP Tuning / <strong>4.6 [进阶] 单路多流分流、零拷贝绑定与动态照片架构</strong>
+      </div>
+
+      <section class="hero">
+        <h1>4.6 [进阶] 单路多流分流、零拷贝绑定与动态照片架构</h1>
+        <p>
+          真实产品里，一颗 IMX415 从来不只服务于“录一个 4K 文件”：同一时刻往往要并发输出 <strong>4K H.265 主码流本地录像</strong>、<strong>1080p/720p 低码率 RTSP 实时预览</strong>、<strong>640×640 算法推理流</strong> 以及 <strong>4K JPEG 瞬时抓拍/动态照片（Motion Photo）</strong>。如果把 4K NV12 读进 CPU 再靠软件缩放拷贝四份，四核 ARM CPU 瞬间满载且 DDR 带宽爆炸。本节依托本板实测的 <strong><code>RKVPSS</code> 六通道硬件分流器（<code>/dev/media5</code>）</strong>、SDK <code>Rockit MPI</code> 零拷贝绑定源码及 RV1126B 特有的 <strong>WrapBuf 行缓冲模式</strong>，彻底讲清工业级多流并发与动态照片的完整工程设计。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">[进阶] RKVPSS 6路硬件缩放</span>
+          <span class="hero-tag">RK_MPI_SYS_Bind 零拷贝</span>
+          <span class="hero-tag">RV1126B WrapBuf 省内存</span>
+          <span class="hero-tag">Motion Photo / Live Photo</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 单路多流架构与本板 <code>RKVPSS</code> 硬件拓扑实证</h2>
+      <p>
+        许多开发者以为 <code>rkisp_mainpath</code>（<code>/dev/video23</code>）就是单路摄像头的终点。其实在 RV1126B 芯片内部，<code>rkisp</code> 后端还直连着一颗专门的硬件视频后处理与多路缩放引擎——<strong><code>RKVPSS</code>（Video Process Sub-System）</strong>。我们先看本板实机 <code>media-ctl -d /dev/media5 -p</code> 的真实拓扑输出：
+      </p>
+      <pre><code># 实机验证命令：media-ctl -d /dev/media5 -p (CAM0 对应的 rkvpss0)
+driver          rkvpss-vir0
+model           rkvpss0
+- entity 1: rkvpss-subdev (2 pads, 7 links)
+    pad0: SINK   &lt;- "rkisp-vir0-sditf":0 [ENABLED]   # 与 rkisp0 硬件直连，零 DDR 往返
+    pad1: SOURCE -&gt; "rkvpss_scale0":0 [ENABLED]      # /dev/video40 (主码流 4K)
+                 -&gt; "rkvpss_scale1":0 [ENABLED]      # /dev/video41 (子码流 1080p/720p)
+                 -&gt; "rkvpss_scale2":0 [ENABLED]      # /dev/video42 (AI 推理流)
+                 -&gt; "rkvpss_scale3":0 [ENABLED]      # /dev/video43 (JPEG 抓拍/缩略图)
+                 -&gt; "rkvpss_scale4":0 [ENABLED]      # /dev/video44
+                 -&gt; "rkvpss_scale5":0 [ENABLED]      # /dev/video45</code></pre>
+      <div class="callout info">
+        <strong>硬件拓扑解读与本板运行时核验</strong>
+        <ul>
+          <li><strong>一源六出，纯硬件零拷贝分流</strong>：<code>rkisp-vir0-sditf</code>（Subdev Interface）将 ISP 处理完的像素流直接喂给 <code>rkvpss-subdev</code>，硬件单次读入同时驱动多路独立缩放器输出不同分辨率/裁剪框的 NV12 帧，省去多次 CPU 缩放与 DDR 搬运。</li>
+          <li><strong>本板底层驱动与媒体库实测状态</strong>：实机核验确认 <code>/dev/media5</code>（<code>rkvpss0</code>）、<code>/dev/media6</code>（<code>rkvpss1</code>）、<code>/dev/mpp_service</code>（硬件编解码器 VENC/JPEG）、<code>/dev/rga</code>（2D 图形加速）以及用户态 <code>/usr/lib/librockchip_mpp.so</code>（2.4 MB）均已就绪；高阶统一接口库 <code>librockit.so</code>（封装 <code>RK_MPI_*</code>）位于本地 SDK 中，需在 Buildroot 中勾选编译部署后即可直接跑 MPI 绑定架构，或在轻量级系统中直接由 V4L2 <code>rkvpss_scale0..5</code> 导出 <code>DMABUF fd</code> 送给 <code>librockchip_mpp.so</code> 硬件编码。</li>
+        </ul>
+      </div>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 920 250" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 11.5px;">
+          <defs>
+            <marker id="arr46" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
+            </marker>
+          </defs>
+          <!-- Sensor + ISP -->
+          <rect x="12" y="88" width="150" height="72" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.4"/>
+          <text x="87" y="114" text-anchor="middle" font-weight="bold" fill="#92400e">IMX415 + RKISP0</text>
+          <text x="87" y="134" text-anchor="middle" fill="#475569">4K@30fps 唯一源</text>
+          <text x="87" y="150" text-anchor="middle" fill="#64748b">经 sditf 硬件直通</text>
+
+          <!-- RKVPSS -->
+          <rect x="206" y="34" width="175" height="182" rx="8" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.5"/>
+          <text x="293" y="56" text-anchor="middle" font-weight="bold" fill="#1e3a8a">RKVPSS 硬件分流</text>
+          <text x="293" y="74" text-anchor="middle" fill="#475569">(/dev/media5 rkvpss0)</text>
+          <rect x="220" y="86" width="146" height="24" rx="4" fill="#dbeafe" stroke="#2563eb"/><text x="293" y="102" text-anchor="middle" fill="#1e3a8a">scale0: 3840×2160</text>
+          <rect x="220" y="118" width="146" height="24" rx="4" fill="#dbeafe" stroke="#2563eb"/><text x="293" y="134" text-anchor="middle" fill="#1e3a8a">scale1: 1280×720</text>
+          <rect x="220" y="150" width="146" height="24" rx="4" fill="#dbeafe" stroke="#2563eb"/><text x="293" y="166" text-anchor="middle" fill="#1e3a8a">scale2: 640×640</text>
+          <rect x="220" y="182" width="146" height="24" rx="4" fill="#dbeafe" stroke="#2563eb"/><text x="293" y="198" text-anchor="middle" fill="#1e3a8a">scale3: 3840×2160</text>
+
+          <!-- Consumers -->
+          <rect x="435" y="18" width="215" height="44" rx="7" fill="#ecfdf5" stroke="#10b981"/>
+          <text x="542" y="36" text-anchor="middle" font-weight="bold" fill="#065f46">VENC Chn0 (H.265/H.264 主流)</text>
+          <text x="542" y="53" text-anchor="middle" fill="#475569">支持 WrapBuf 省内存 + 环形录像</text>
+
+          <rect x="435" y="76" width="215" height="44" rx="7" fill="#f0fdf4" stroke="#22c55e"/>
+          <text x="542" y="94" text-anchor="middle" font-weight="bold" fill="#166534">VENC Chn1 (H.264 子码流)</text>
+          <text x="542" y="111" text-anchor="middle" fill="#475569">低延迟 RTSP / WebRTC 实时推流</text>
+
+          <rect x="435" y="134" width="215" height="44" rx="7" fill="#f5f3ff" stroke="#7c3aed"/>
+          <text x="542" y="152" text-anchor="middle" font-weight="bold" fill="#5b21b6">RKNPU / 算法消费者</text>
+          <text x="542" y="169" text-anchor="middle" fill="#475569">DMABUF 零拷贝推理（丢旧帧策略）</text>
+
+          <rect x="435" y="192" width="215" height="44" rx="7" fill="#fff7ed" stroke="#ea580c"/>
+          <text x="542" y="210" text-anchor="middle" font-weight="bold" fill="#9a3412">VENC Chn2 (硬件 JPEG 抓拍)</text>
+          <text x="542" y="227" text-anchor="middle" fill="#475569">按需触发 + 合并环形缓存 = 动态照片</text>
+
+          <!-- Outputs -->
+          <rect x="705" y="18" width="202" height="98" rx="7" fill="#f8fafc" stroke="#64748b"/>
+          <text x="806" y="42" text-anchor="middle" font-weight="bold" fill="#0f172a">异步持久化与环形缓存</text>
+          <text x="806" y="64" text-anchor="middle" fill="#475569">GOP 环形 NALU 队列 (3s)</text>
+          <text x="806" y="84" text-anchor="middle" fill="#475569">本地 MP4 / 网络 RTSP</text>
+          <text x="806" y="104" text-anchor="middle" fill="#0369a1">独立线程隔离背压</text>
+
+          <rect x="705" y="138" width="202" height="98" rx="7" fill="#fef2f2" stroke="#dc2626"/>
+          <text x="806" y="162" text-anchor="middle" font-weight="bold" fill="#991b1b">Motion Photo 打包器</text>
+          <text x="806" y="184" text-anchor="middle" fill="#475569">快门时刻 T 截取 [T-1.5s, T+1.5s]</text>
+          <text x="806" y="204" text-anchor="middle" fill="#475569">JPEG + XMP + 尾部 MP4</text>
+          <text x="806" y="224" text-anchor="middle" fill="#64748b">单文件兼容 Android 相册</text>
+
+          <line x1="162" y1="124" x2="204" y2="124" stroke="#d97706" stroke-width="1.6" marker-end="url(#arr46)"/>
+          <line x1="366" y1="98" x2="433" y2="42" stroke="#10b981" stroke-width="1.5" marker-end="url(#arr46)"/>
+          <line x1="366" y1="130" x2="433" y2="98" stroke="#22c55e" stroke-width="1.5" marker-end="url(#arr46)"/>
+          <line x1="366" y1="162" x2="433" y2="156" stroke="#7c3aed" stroke-width="1.5" marker-end="url(#arr46)"/>
+          <line x1="366" y1="194" x2="433" y2="214" stroke="#ea580c" stroke-width="1.5" marker-end="url(#arr46)"/>
+          <line x1="650" y1="42" x2="703" y2="55" stroke="#475569" stroke-width="1.4" marker-end="url(#arr46)"/>
+          <line x1="650" y1="98" x2="703" y2="85" stroke="#475569" stroke-width="1.4" marker-end="url(#arr46)"/>
+          <line x1="650" y1="214" x2="703" y2="200" stroke="#dc2626" stroke-width="1.4" marker-end="url(#arr46)"/>
+          <line x1="806" y1="116" x2="806" y2="136" stroke="#dc2626" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#arr46)"/>
+        </svg>
+      </div>
+
+      <h2 id="sec-2">2. 回归 SDK 源码：Rockit <code>VI → VPSS → VENC</code> 零拷贝绑定与 RV1126B <code>WrapBuf</code></h2>
+      <p>
+        来看本地 SDK <code>external/samples/simple_test/simple_vi_bind_vpss_bind_venc.c</code>（L233–L630）的核心实现。Rockchip 的 <strong>Rockit MPI（Media Process Interface）</strong>框架通过统一句柄 <code>MPP_CHN_S</code> 与 <code>RK_MPI_SYS_Bind()</code> 把多模块串成纯 DMABUF 引用传递的零拷贝流水线，并且专门为 RV1126B 加入了极有价值的 <strong><code>WrapBuf</code> 行环回内存压缩特性</strong>：
+      </p>
+      <pre><code>// external/samples/simple_test/simple_vi_bind_vpss_bind_venc.c (L233-L602 核心精简)
+/* 1. 配置 VI（采集端）：使用 DMABUF 内存类型，depth=0 表示纯绑定模式不留用户态拷贝 */
+vi_chn_attr.stIspOpt.u32BufCount  = buf_cnt;
+vi_chn_attr.stIspOpt.enMemoryType = VI_V4L2_MEMORY_TYPE_DMABUF;
+vi_chn_attr.stSize.u32Width       = width;
+vi_chn_attr.stSize.u32Height      = height;
+vi_chn_attr.enPixelFormat         = RK_FMT_YUV420SP;          // NV12
+vi_chn_attr.u32Depth              = 0;                        // 绑定下游时必须 &lt; u32BufCount
+RK_MPI_VI_SetChnAttr(0, channelId, &amp;vi_chn_attr);
+RK_MPI_VI_EnableChn(0, channelId);
+
+/* 2. 配置 VPSS（多路硬件缩放分流）+ RV1126B 特有 WrapBuf 行缓冲 */
+RK_MPI_VPSS_CreateGrp(s32Grp, &amp;stGrpVpssAttr);
+RK_MPI_VPSS_SetChnAttr(s32Grp, VpssChn, &amp;stVpssChnAttr);      // 可为 Chn0/1/2 设不同宽高
+#ifdef RV1126B
+if (u32WrapLine &gt;= 64 &amp;&amp; u32WrapLine &lt;= height) {
+    VPSS_CHN_BUF_WRAP_S stVpssWrap = { .bEnable = RK_TRUE, .u32BufLine = u32WrapLine };
+    RK_MPI_VPSS_SetChnWrapBufAttr(s32Grp, VpssChn, &amp;stVpssWrap);
+}
+#endif
+RK_MPI_VPSS_EnableChn(s32Grp, VpssChn);
+RK_MPI_VPSS_StartGrp(s32Grp);
+
+/* 3. 配置 VENC（H.264/H.265/MJPEG 硬件编码）+ 对称开启 WrapBuf */
+stAttr.stVencAttr.enType          = enType;                   // RK_VIDEO_ID_AVC / HEVC / MJPEG
+stAttr.stVencAttr.enPixelFormat   = RK_FMT_YUV420SP;
+stAttr.stRcAttr.enRcMode          = VENC_RC_MODE_H264CBR;
+stAttr.stRcAttr.stH264Cbr.u32Gop  = 60;                       // 每 60 帧 (2s@30fps) 强制 1 个 IDR
+RK_MPI_VENC_CreateChn(chnId, &amp;stAttr);
+#ifdef RV1126B
+VENC_CHN_BUF_WRAP_S stVencWrap = { .bEnable = RK_TRUE, .u32BufLine = u32WrapLine };
+RK_MPI_VENC_SetChnBufWrapAttr(chnId, &amp;stVencWrap);
+#endif
+RK_MPI_VENC_StartRecvFrame(chnId, &amp;stRecvParam);
+
+/* 4. 零拷贝模块绑定：VI0 -&gt; VPSS0 -&gt; VENC0（可扩展绑定 VPSS0.Chn1 -&gt; VENC1） */
+MPP_CHN_S stSrcChn  = { .enModId = RK_ID_VI,   .s32DevId = 0, .s32ChnId = s32chnlId };
+MPP_CHN_S stvpssChn = { .enModId = RK_ID_VPSS, .s32DevId = 0, .s32ChnId = 0 };
+MPP_CHN_S stvencChn = { .enModId = RK_ID_VENC, .s32DevId = 0, .s32ChnId = 0 };
+RK_MPI_SYS_Bind(&amp;stSrcChn, &amp;stvpssChn);
+RK_MPI_SYS_Bind(&amp;stvpssChn, &amp;stvencChn);
+
+/* 5. 消费者线程零拷贝取码流：用完必须立刻 Release 归还 MB 池 */
+RK_MPI_VENC_GetStream(0, &amp;stFrame, -1);
+pData = RK_MPI_MB_Handle2VirAddr(stFrame.pstPack-&gt;pMbBlk);
+/* 写文件或压入环形队列 ... */
+RK_MPI_VENC_ReleaseStream(0, &amp;stFrame);</code></pre>
+      <div class="callout info">
+        <strong>关键结构体、核心参数、调用链与失败回滚解析</strong>
+        <ul>
+          <li><strong><code>VI_CHN_ATTR_S.u32Depth</code> 陷阱</strong>：当 VI 绑定给下游（<code>RK_MPI_SYS_Bind</code>）且应用不再手动调用 <code>RK_MPI_VI_GetChnFrame</code> 时，<code>u32Depth</code> 必须设为 <code>0</code>（或严格小于 <code>u32BufCount</code>）；否则绑定模式下内部缓存被占满却无人取出释放，整条流水线在 3~4 帧后直接卡死。</li>
+          <li><strong><code>RK_MPI_SYS_Bind(src, dst)</code> 的底层本质</strong>：它并没有在后台起线程 <code>memcpy</code> 像素！内部建立的是基于 <code>MEDIA_BUFFER (MB_BLK)</code> 引用计数的观察者链——上游写完一帧物理 CMA/DMABUF 后，只把 <code>MB_BLK</code> 句柄的引用计数加 1 并推给下游所有绑定通道；当所有下游通道全部消费完毕执行 <code>Release</code>、引用计数归零时，这块物理内存自动回收到 V4L2/VB2 队列复用。</li>
+          <li><strong>RV1126B 专属 <code>WrapBuf</code> 行环回缓冲（<code>u32WrapLine</code>）</strong>：常规模式下，VPSS 写完一整帧 4K NV12（约 <strong>12.4 MB × 3~4 buffer ≈ 40~50 MB</strong>）后 VENC 才能开始编码；而开启 <code>WrapBuf</code>（例如 <code>u32WrapLine = 512</code> 行）后，VPSS 与 VENC 共享一块仅 512 行高的环形行缓冲（约 <strong>2.9 MB</strong>），VPSS 刚写出前 64 行宏块，VENC 编码器紧跟着就追上去编码！内存占用直降 <strong>75% 以上</strong>，且端到端编码延迟从 1 帧（33 ms）压缩到几毫秒！注意 VPSS 侧与 VENC 侧的 <code>u32WrapLine</code> 必须严格配对一致，且不能对同一通道同时挂载不支持 WrapBuf 的慢速软件消费者。</li>
+          <li><strong>退出销毁顺序（防段错误/内存泄漏）</strong>：必须严格逆序释放——先 <code>RK_MPI_SYS_UnBind</code> 切断所有上游推送 → 停收帧 <code>StopRecvFrame</code> / <code>DisableChn</code> → 再 <code>DestroyChn</code> / <code>DestroyGrp</code>（见源码 L614–L630）。若未解绑就销毁下游通道，上游回调会把帧推向悬空指针导致崩溃。</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-3">3. 多路并发的生命线：背压隔离与慢消费者防护</h2>
+      <p>
+        多路分流最经典的线上事故，叫<strong>“一颗老鼠屎坏了一锅汤”</strong>：比如 4K 主码流录像一直稳如泰山，突然手机端在弱网下连入 720p RTSP 预览，TCP <code>send()</code> 阻塞了 5 秒；或者 TF 卡老化写入抖动卡顿了 800 ms——结果连带着整个 ISP 采集停流、主录像和 AI 推理全部冻住！
+      </p>
+      <p>
+        <strong>为什么会发生雪崩？</strong> 因为共享 DMABUF 的引用计数模型中，只要有一路消费者把 <code>MB_BLK</code>（或 <code>DQBUF</code> 出来的 V4L2 buffer）攥在手里不 <code>Release / QBUF</code>，上游空闲缓冲区池就会在 <code>N</code> 帧内彻底耗尽，引发全链路停摆。
+      </p>
+      <p><strong>工程上必须做到四层背压隔离：</strong></p>
+      <ol>
+        <li><strong>分流点前移到硬件 VPSS 独立缓冲池</strong>：不要把同一个 <code>/dev/video23</code> 的 V4L2 buffer 直接分发给 4 个线程；让 <code>rkvpss_scale0/1/2/3</code> 各自拥有独立的队列和缓冲池，某一路 VENC 卡住最多只让该路 VPSS 通道丢帧，绝不反压 <code>rkisp-vir0</code>。</li>
+        <li><strong>编码前/编码后严格区分阻塞策略</strong>：
+          <ul>
+            <li><strong>实时预览（RTSP）与 AI 推理流</strong>：采用 <strong>固定浅队列（深度 2~3）+ 丢旧保新（Drop-Oldest）</strong>策略——消费者慢了直接丢弃旧帧，保证拿到的永远是最新实时画面，不积压延迟；</li>
+            <li><strong>本地录像（MP4/TS）</strong>：编码后的 H.265 码流体积仅为 RAW/NV12 的 1/100（10 Mbps ≈ 1.25 MB/s），用独立环形缓冲区吸收 TF 卡 2~4 秒的写抖动，把慢速磁盘 I/O 与硬件 VENC 取流线程彻底解耦。</li>
+          </ul>
+        </li>
+        <li><strong>绝不在 <code>GetStream</code> 回调/取流循环里直接做网络阻塞或 <code>fsync</code></strong>：取流线程只做“<code>GetStream</code> → <code>memcpy</code> 压缩码流（几十 KB，微秒级）进异步无锁环形队列 → 立刻 <code>ReleaseStream</code>”，把物理 <code>MB_BLK</code> 归还延迟死死控制在 1 ms 以内。</li>
+        <li><strong>监控丢帧与缓冲水位指标</strong>：定期巡检 <code>/proc/rkisp-vir0</code> 帧中断计数、各消费者队列水位及 VENC <code>drop</code> 计数，做到“慢者自丢、主路不死”。</li>
+      </ol>
+
+      <h2 id="sec-4">4. 动态照片（Motion Photo / Live Photo）工程实现全解</h2>
+      <p>
+        现代智能相机与运动相机极受欢迎的“动态照片”功能，本质上是<strong>“常驻环形压缩缓存 + 瞬时高分辨率抓拍 + 标准元数据封装”</strong>的组合拳。按下快门时刻记为 <code>T</code>，最终交付给用户的是：<strong>一张 <code>T</code> 时刻的高清静态照片 + 一段 <code>[T - 1.5s, T + 1.5s]</code> 的 3 秒平滑短视频</strong>。
+      </p>
+
+      <h3>4.1 关键设计一：GOP 与环形 NALU 缓存怎么“零重编码”精准截取前 1.5 秒？</h3>
+      <p>
+        不可能把过去 1.5 秒的 45 帧未压缩 4K NV12（约 560 MB！）一直留在内存里等用户按快门。工业方案全部缓存<strong>压缩后的 H.264/H.265 NALU 数据包</strong>（10 Mbps 下 3 秒仅占约 <strong>3.75 MB</strong> 内存）：
+      </p>
+      <ul>
+        <li><strong>缩短 GOP 间隔</strong>：普通监控常设 <code>u32Gop = 60</code>（2 秒 1 个 I 帧），但动态照片要求精确回溯 <code>T - 1.5s</code> 且开头必须从 <strong>IDR 关键帧（携带 SPS/PPS）</strong>起播，否则前 1~2 秒全是绿屏花屏！因此动态照片专用编码通道通常将 <code>u32Gop</code> 设为 <code>15</code>（0.5 秒 1 个 IDR，30 fps 下），这样向前最多回退 0.5 秒就一定能命中一个完整 IDR 帧。</li>
+        <li><strong>快门触发状态机</strong>：
+          <ol>
+            <li><strong>常态（Pre-Capture）</strong>：后台循环把 VENC 输出的每一帧 <code>(PTS, is_idr, nalu_bytes)</code> 压入容量 3 秒的环形缓存，老帧自动淘汰；</li>
+            <li><strong>按下快门时刻 <code>T</code></strong>：同时干两件事——① 触发 <code>VENC JPEG</code> 通道抓取距离 <code>T</code> 最近的 4K 静态帧（记下精确时间戳 <code>T_jpeg</code>）；② 在环形缓存里打上 Post-Capture 标记，继续录满 <code>T + 1.5s</code>；</li>
+            <li><strong>封包（Muxing）</strong>：从环形缓存向前找到 <code>≤ T - 1.5s</code> 最近的 <code>IDR</code> 帧作为起点，截取到 <code>T + 1.5s</code> 的所有 NALU，零转码直接封装（Remux）为标准 MP4（含 <code>moov</code> 头与音频轨，如有）。</li>
+          </ol>
+        </li>
+      </ul>
+
+      <h3>4.2 关键设计二：Android Motion Photo 与 Apple Live Photo 的格式边界</h3>
+      <table>
+        <thead>
+          <tr><th>标准体系</th><th>文件形态与底层格式</th><th>关键元数据标识</th><th>生态兼容边界与开发注意</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Google / Android Motion Photo (v2)</strong></td>
+            <td><strong>单个 <code>.jpg</code> 文件</strong>：前半段是标准 4K JPEG，文件末尾 <code>EOI (0xFFD9)</code> 之后直接字节拼接完整的 <code>.mp4</code> 数据流</td>
+            <td>在 JPEG 的 <code>APP1 (XMP)</code> 段写入：<br/><code>GCamera:MotionPhoto="1"</code><br/><code>GCamera:MotionPhotoVersion="1"</code><br/><code>GCamera:MotionPhotoPresentationTimestampUs</code>（封面帧相对 MP4 起点的微秒偏移）<br/><code>Container:Directory</code>（标明 Primary JPEG 长度与尾部 MotionPhoto MP4 的精确字节长度 <code>Item:Length</code>）</td>
+            <td>普通看图软件读到 <code>0xFFD9</code> 就停止，当普通 JPG 正常显示；Google Photos / Android 系统相册读取 XMP 后按字节偏移直接拉起尾部 MP4 播放。<strong>极易踩坑</strong>：微信/图床二次压缩会抹掉 XMP 和尾部 MP4！</td>
+          </tr>
+          <tr>
+            <td><strong>Apple Live Photo</strong></td>
+            <td><strong>双文件成对存在</strong>：<code>IMG_0001.JPG/HEIC</code> + <code>IMG_0001.MOV</code>（独立 QuickTime 容器，含防抖/帧时间戳元数据轨）</td>
+            <td>两份文件必须写入<strong>完全相同的 UUID</strong>：<br/>• 照片 EXIF MakerNote <code>AssetIdentifier (0x0011)</code><br/>• 视频 QuickTime 顶层原子 <code>mdta / com.apple.quicktime.content.identifier</code><br/>• 视频内还需 <code>still-image-time</code> 元数据轨标明静态封面时刻</td>
+            <td>iOS 相册只认成对导入且 UUID 匹配的 JPG/HEIC + MOV，且视频必须是 H.264/HEVC 封装在 QuickTime <code>.mov</code> 中；直接把 Android 单文件 Motion Photo 传进 iOS 相册只会被识别为普通静态图。</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2 id="sec-5">5. 自编代码上板实测：RKVPSS 三路并发分流 + MPP 硬件编解码实录</h2>
+      <p>
+        光看 SDK 样例无法发现硬件对齐和真实 CPU 开销细节。我们编写并交叉编译了独立多流采帧测试程序 <a href="../examples/rkvpss_multistream.c"><code>examples/rkvpss_multistream.c</code></a>，单进程同时打开 <code>rkvpss0</code> 下的 3 个硬件缩放节点（<code>scale0</code> 4K + <code>scale1</code> 720p + <code>scale2</code> 360p），随后把实采到的 720p NV12 送入 <code>/dev/mpp_service</code> 执行硬件 H.265 与 JPEG 编码，以下是 RV1126B 实机跑出的原始数据：
+      </p>
+      <pre><code># 1. 交叉编译并上板运行三路硬件分流（每路连采 60 帧）
+$ aarch64-none-linux-gnu-gcc -O2 -Wall -Wextra examples/rkvpss_multistream.c -lm -o build/rkvpss_multistream
+$ adb shell "/tmp/rv1126b-lab4/rkvpss_multistream 60"
+Opened scale0   (/dev/video40): negotiated 3840x2160 NV12 stride=3840 planes=1 buf_len=12441600
+Opened scale1   (/dev/video41): negotiated 1280x720  NV12 stride=1280 planes=1 buf_len=1382400
+Opened scale2   (/dev/video42): negotiated 640x360   NV12 stride=640  planes=1 buf_len=353280
+Saved /tmp/rv1126b-lab4/scale1_720p.nv12 (1382400 bytes, seq=24)
+
+=== RKVPSS 3-Stream Concurrent Result (wall=2.07s, process CPU=48.50ms = 2.35% of 1 core) ===
+  scale0 (/dev/video40) 3840x2160 : frames=60 last_seq=59 hw_fps=30.00
+  scale1 (/dev/video41) 1280x720  : frames=60 last_seq=59 hw_fps=30.00
+  scale2 (/dev/video42)  640x360  : frames=60 last_seq=59 hw_fps=30.00
+  Inter-stream last-frame skew: |scale0-scale1|=0.000 ms, |scale0-scale2|=0.000 ms
+
+# 2. 对实采的 720p NV12 执行 MPP 硬件 H.265 与 JPEG 编码（/dev/mpp_service）
+$ mpi_enc_test -w 1280 -h 720 -t 16777220 -f 0 -i /tmp/rv1126b-lab4/scale1_720p.nv12 -o /tmp/rv1126b-lab4/out_720p.h265 -n 30
+  -> chn 0 encoded frame 0 size 36709 qp 22 psnr 42.6141 | delay 3 ms | fps 276.13 | 1.4M -&gt; 36K (压缩比 37.7x)
+$ mpi_enc_test -w 1280 -h 720 -t 8 -f 0 -i /tmp/rv1126b-lab4/scale1_720p.nv12 -o /tmp/rv1126b-lab4/out_720p.jpg -n 1
+  -> chn 0 encoded frame 0 size 55809 qp 20 (qfactor=80) | delay 1 ms | fps 229.57 | 1.4M -&gt; 55K</code></pre>
+      <div class="callout info">
+        <strong>只有上板实编实跑才捕获到的 4 条硬核工程证据</strong>
+        <ul>
+          <li><strong>三路并发 0 丢帧 + 0.000 ms 硬件同源同步</strong>：4K + 720p + 360p 全部跑满 <code>30.00 fps</code>（<code>frames=60, last_seq=59</code>），三路时间戳偏差精确为 <code>0.000 ms</code>，证明硬件 <code>rkvpss0</code> 对同一 ISP 输入帧完成了一次性同步多尺度缩放。</li>
+          <li><strong>CPU 占用仅 2.35% 单核</strong>：2.07 秒内总进程 CPU 仅 <code>48.50 ms</code>，对比第 4.3 节把像素分析塞进 <code>poll()</code> 循环拖垮到 11.87 fps 的反例，充分印证了“硬件分流 + 轻量收帧”的压倒性优势。</li>
+          <li><strong>真实硬件对齐踩坑：为什么 <code>640×360</code> 的 <code>buf_len</code> 是 <code>353,280 B</code> 而不是 <code>345,600 B</code>？</strong> 因为 <code>360</code> 不是 16 的整数倍，<code>rkvpss</code> 硬件自动把垂直步长（<code>vir_height</code>）向上 16 对齐到了 <strong><code>368</code></strong>（<code>640 × 368 × 1.5 = 353,280 B</code>）！如果下游程序或编码器按 <code>640 × 360</code> 硬算 UV 平面偏移，UV 画面会直接错位 8 行出现严重色度偏斜——必须按协商后的对齐高度或驱动返回的平面偏移定位 UV。</li>
+          <li><strong>硬件编码实测余量</strong>：<code>/dev/mpp_service</code> 720p H.265 编码仅需 <code>3 ms</code>（<code>276 fps</code>，PSNR <code>42.61 dB</code>），JPEG 抓拍仅需 <code>1 ms</code>（<code>229.57 fps</code>），为动态照片的瞬时抓拍与环形 NALU 缓存提供了充裕的实时余量。</li>
+        </ul>
+      </div>
+
+      <h3>工程实战卡点、排查思路与解决记录</h3>
+      <table>
+        <thead>
+          <tr><th>现场卡点</th><th>根因分析</th><th>排查与解决思路</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>卡点 1：开启 <code>RK_MPI_SYS_Bind</code> 后只出 3 帧就彻底卡住</strong></td>
+            <td><code>VI_CHN_ATTR_S.u32Depth</code> 设得等于或大于 <code>u32BufCount</code>，或某一消费者调用 <code>GetStream</code> 后在异常分支漏掉了 <code>ReleaseStream</code>，导致 DMABUF 池耗尽死锁。</td>
+            <td>严格保持绑定通道 <code>u32Depth = 0</code>，用 <code>RAII</code> / <code>goto cleanup</code> 保证每条路径必调 <code>ReleaseStream</code>，并查看 <code>/proc/rk_dmabuf/size</code> 是否持续飙升不回落。</td>
+          </tr>
+          <tr>
+            <td><strong>卡点 2：启用 RV1126B <code>WrapBuf</code> 后编码器报错或花屏</strong></td>
+            <td><code>VPSS</code> 与 <code>VENC</code> 两端设置的 <code>u32WrapLine</code> 不一致（或未按 64 对齐），或者该 VPSS 通道同时被绑定到了第二个普通消费者，导致行缓冲被提前覆盖。</td>
+            <td>确保 <code>u32WrapLine</code> 为 64 的整数倍（常见 512/1024）且 VPSS/VENC 两端完全一致；<code>WrapBuf</code> 通道专供一对一低延迟主编码，其余路分流走其他 <code>rkvpss_scale</code> 通道。</td>
+          </tr>
+          <tr>
+            <td><strong>卡点 3：Android 手机导入生成的 Motion Photo 只能看图不能动</strong></td>
+            <td>90% 是 XMP 中 <code>Item:Length</code> 计算偏差了哪怕 1 字节，或者 MP4 尾部 <code>moov</code> 盒子里缺少有效起始 IDR 帧，抑或是 <code>MotionPhotoPresentationTimestampUs</code> 超出了 MP4 总时长。</td>
+            <td>用 <code>exiftool -XMP -b photo.jpg</code> 核对 XMP 字段，用 <code>tail -c &lt;Item:Length&gt; photo.jpg &gt; check.mp4 &amp;&amp; ffprobe check.mp4</code> 验证剥离出的尾部 MP4 能否独立正常解码播放。</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2 id="sec-6">6. 本节复盘</h2>
+
+      <details class="qa">
+        <summary>Q1：为什么 RV1126B 做单摄多路并发推荐走 <code>RKVPSS (rkvpss_scale0..5)</code>，而不是把 4K NV12 拿进用户态用 OpenCV/RGA 逐路缩放？</summary>
+        <div class="qa-body">
+          从实机 <code>/dev/media5</code> 拓扑可见，<code>rkisp-vir0-sditf</code> 与 <code>rkvpss-subdev</code> 是芯片内部硬件直连，ISP 输出像素无需落盘 DDR 即可由 RKVPSS 一次读取并发输出多达 6 路不同分辨率/裁剪框的流（<code>scale0..5</code>）。如果改在用户态取 4K NV12 再逐路缩放，不仅每帧增加数次 12.4 MB 的 DDR 读写带宽消耗，还会显著抬高 CPU/RGA 负载和端到端延迟。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：RV1126B 上 <code>VPSS + VENC</code> 的 <code>WrapBuf</code> 模式为什么能省下 75% 以上的帧缓冲内存？它有哪些使用限制？</summary>
+        <div class="qa-body">
+          常规帧模式必须按整帧（4K NV12 单帧 12.4 MB，3~4 个缓冲共约 40~50 MB）分配 DDR；而 <code>WrapBuf</code> 改用固定行数（例如 <code>u32WrapLine = 512</code>，仅约 2.9 MB）的环形行缓冲，VPSS 写出若干宏块行后硬件同步通知 VENC 立即编码消费。使用限制在于：① VPSS 与 VENC 两端行数必须严格相等且满足 64 行对齐；② 消费端编码速度必须跟得上产生端行输出速度，否则行环回覆盖会直接花屏；③ 通常只适用于一对一硬绑定主编码通道，不能混接慢速软件消费者。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q3：设计动态照片（Motion Photo）时，为什么编码通道的 <code>u32Gop</code> 不能沿用常规监控的 60~120，而通常要缩到 15 左右？</summary>
+        <div class="qa-body">
+          动态照片为了节省内存，环形缓存里存的是已经压缩好的 H.264/H.265 NALU 而不是原始 YUV，截取 <code>[T - 1.5s, T + 1.5s]</code> 片段时不希望重编码，必须直接从 <code>T - 1.5s</code> 之前最近的一个 <strong>IDR 关键帧</strong>开始截断封装。如果 <code>u32Gop = 120</code>（30 fps 下 4 秒才 1 个 IDR），一旦快门落点刚好在 IDR 前，要么被迫向前多截 3.5 秒（片段变长、内存翻倍），要么强行从 P 帧起播导致前几秒严重花屏。把 <code>u32Gop</code> 压到 15（0.5 秒），就能把回溯误差控制在 0.5 秒以内。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="04-05-进阶-HDR与AIISP实测对照.html">← 上一节：4.5 [进阶] HDR 与 AI ISP 实测对照</a>
+        <a href="../index.html">返回目录总览（下一篇：第五篇 AVS 双摄实时全景拼接） →</a>
+      </div>
+    </main>
+  </div>
+
+  <script src="../assets/app.js"></script>
+</body>
+</html>

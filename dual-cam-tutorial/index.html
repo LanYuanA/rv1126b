@@ -63,12 +63,12 @@
 
       <div class="nav-group">
         <div class="nav-group-title">第四篇 · RKISP 与 Tuning</div>
-        <a class="nav-link disabled" href="#part4"><span>4.1 Bayer RAW、NV12 与噪声</span><span class="status-dot todo"></span></a>
-        <a class="nav-link disabled" href="#part4"><span>4.2 RKISP 虚拟通道时分复用</span><span class="status-dot todo"></span></a>
-        <a class="nav-link disabled" href="#part4"><span>4.3 RKAIQ 3A 与 CamGroup</span><span class="status-dot todo"></span></a>
-        <a class="nav-link disabled" href="#part4"><span>4.4 ISP35 IQ 调优实战</span><span class="status-dot todo"></span></a>
-        <a class="nav-link disabled" href="#part4"><span>4.5 [进阶] HDR 与 AI ISP</span><span class="status-dot todo"></span></a>
-        <a class="nav-link disabled" href="#part4"><span>4.6 [进阶] 单路多流与动态照片</span><span class="status-dot todo"></span></a>
+        <a class="nav-link" href="chapters/04-01-BayerRAW与NV12及噪声模型.html"><span>4.1 Bayer RAW、NV12 与噪声</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/04-02-RKISP驱动与虚拟通道复用.html"><span>4.2 RKISP 虚拟通道时分复用</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/04-03-RKAIQ3A闭环与CamGroup联动.html"><span>4.3 RKAIQ 3A 与 CamGroup</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/04-04-ISP35流水线与IQ调优实战.html"><span>4.4 ISP35 IQ 调优实战</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/04-05-进阶-HDR与AIISP实测对照.html"><span>4.5 [进阶] HDR 与 AI ISP</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/04-06-进阶-单路多流与动态照片.html"><span>4.6 [进阶] 单路多流与动态照片</span><span class="status-dot done"></span></a>
       </div>
 
       <div class="nav-group">
@@ -127,8 +127,8 @@
         </div>
         <div class="stat-card">
           <div class="stat-label">撰写进度</div>
-          <div class="stat-value">15 / 38 节</div>
-          <div class="stat-sub">第一、二、三篇（1.1–3.6）全部完成并实机验证</div>
+          <div class="stat-value">21 / 38 节</div>
+          <div class="stat-sub">第一至四篇（1.1–4.6）全部完成并实机验证</div>
         </div>
         <div class="stat-card">
           <div class="stat-label">板端验证基线</div>
@@ -379,51 +379,51 @@
       <section class="part-card" id="part4">
         <div class="part-header">
           <h3 class="part-title">第四篇：RKISP 驱动架构、双摄 3A 联动与 ISP Tuning</h3>
-          <span class="badge todo">待开始</span>
+          <span class="badge done">已完成</span>
         </div>
         <p class="part-desc">深入 RKISP 虚拟通道复用、RKAIQ 3A 闭环与 ISP35 IQ 参数调优，并包含 HDR/AI ISP 与单路多流/动态照片提高节。</p>
         <ul class="lesson-list">
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">4.1 成像与像素基础：Bayer RAW10/RAW12、NV12 内存布局与噪声模型</span>
-              <span class="lesson-meta">要点：积分时间、模拟/数字增益、Bayer 阵列、NV12 stride/plane 与 BT.601/BT.709 色彩空间</span>
+              <a class="lesson-name" href="chapters/04-01-BayerRAW与NV12及噪声模型.html" style="text-decoration:none;color:var(--accent);">4.1 成像与像素基础：Bayer RAW10/RAW12、NV12 内存布局与噪声模型 →</a>
+              <span class="lesson-meta">实证：SGBRG12 阵列、12,441,600 B Full Range NV12 平面与泊松-高斯噪声模型</span>
             </div>
-            <span class="badge todo">未开始</span>
+            <span class="badge done">已完成</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">4.2 RKISP 驱动分层与双摄时分复用（rkisp_vir0 / vir1）</span>
-              <span class="lesson-meta">源码入口：drivers/media/platform/rockchip/isp/ · mainpath / selfpath / stats / params 节点职责</span>
+              <a class="lesson-name" href="chapters/04-02-RKISP驱动与虚拟通道复用.html" style="text-decoration:none;color:var(--accent);">4.2 RKISP 驱动分层与双摄时分复用（rkisp_vir0 / vir1） →</a>
+              <span class="lesson-meta">源码入口：drivers/media/platform/rockchip/isp/ · rkisp_hw_dev / rkisp_device 时分调度实证</span>
             </div>
-            <span class="badge todo">未开始</span>
+            <span class="badge done">已完成</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">4.3 RKAIQ 3A 闭环与双摄 CamGroup 一致性联动</span>
-              <span class="lesson-meta">源码入口：external/camera_engine_rkaiq/ · stats→3A→params 闭环与双摄左右目 AE/AWB 同步</span>
+              <a class="lesson-name" href="chapters/04-03-RKAIQ3A闭环与CamGroup联动.html" style="text-decoration:none;color:var(--accent);">4.3 RKAIQ 3A 闭环与双摄 CamGroup 一致性联动 →</a>
+              <span class="lesson-meta">源码与实测：rkaiq_3A_server PID 572 全 FD 映射、stats→3A→params 闭环与 CamGroup API</span>
             </div>
-            <span class="badge todo">未开始</span>
+            <span class="badge done">已完成</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">4.4 ISP35 流水线与 IQ JSON 实战调优</span>
-              <span class="lesson-meta">源码入口：iqfiles/isp35/common/imx415_*.json · BLC/LSC/AWB/AE/CCM/3DNR/Sharpen 同场景对照</span>
+              <a class="lesson-name" href="chapters/04-04-ISP35流水线与IQ调优实战.html" style="text-decoration:none;color:var(--accent);">4.4 ISP35 流水线与 IQ JSON 实战调优 →</a>
+              <span class="lesson-meta">实证：imx415_default_default.json 30 模块逐行解剖，揭秘暗室 30→12.44 fps 根因字段</span>
             </div>
-            <span class="badge todo">未开始</span>
+            <span class="badge done">已完成</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">4.5 单路多曝光 HDR 与 AI ISP（rkaiisp）原理及实测对照 <span class="badge adv">进阶</span></span>
-              <span class="lesson-meta">要点：长短曝光合成与运动伪影、rkaiisp 硬件通路核实、开启前后画质/帧率/内存开销对照</span>
+              <a class="lesson-name" href="chapters/04-05-进阶-HDR与AIISP实测对照.html" style="text-decoration:none;color:var(--accent);">4.5 单路多曝光 HDR 与 AI ISP（rkaiisp）原理及实测对照 → <span class="badge adv">进阶</span></a>
+              <span class="lesson-meta">源码与实证：IMX415 HDR_X2/X3 VC 映射、Group Hold 原子约束与 rkaiisp 775 MHz 现状核验</span>
             </div>
-            <span class="badge todo">未开始</span>
+            <span class="badge done">已完成</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">4.6 单摄多路分流（预览/录像/拍照）与动态照片封装 <span class="badge adv">进阶</span></span>
-              <span class="lesson-meta">要点：VI/VPSS/VENC 并发与背压策略、环形缓存关键帧截取、Motion Photo / Live Photo 封装与兼容验证</span>
+              <a class="lesson-name" href="chapters/04-06-进阶-单路多流与动态照片.html" style="text-decoration:none;color:var(--accent);">4.6 单摄多路分流（预览/录像/拍照）与动态照片封装 → <span class="badge adv">进阶</span></a>
+              <span class="lesson-meta">实证：rkvpss0 6路硬件分流、Rockit 零拷贝绑定、RV1126B WrapBuf 省内存与 Motion Photo</span>
             </div>
-            <span class="badge todo">未开始</span>
+            <span class="badge done">已完成</span>
           </li>
         </ul>
       </section>

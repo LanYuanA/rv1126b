@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>4.2 RKISP 驱动分层与双摄时分复用（rkisp_vir0 / vir1） · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第四篇 · RKISP 与 Tuning</div>
+        <a class="nav-link" href="04-01-BayerRAW与NV12及噪声模型.html"><span>4.1 Bayer RAW、NV12 与噪声</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="04-02-RKISP驱动与虚拟通道复用.html"><span>4.2 RKISP 虚拟通道时分复用</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="04-03-RKAIQ3A闭环与CamGroup联动.html"><span>4.3 RKAIQ 3A 与 CamGroup</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="04-04-ISP35流水线与IQ调优实战.html"><span>4.4 ISP35 IQ 调优实战</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="04-05-进阶-HDR与AIISP实测对照.html"><span>4.5 [进阶] HDR 与 AI ISP</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="04-06-进阶-单路多流与动态照片.html"><span>4.6 [进阶] 单路多流与动态照片</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. 单物理 ISP 如何服务双摄</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 核心结构体：hw_dev vs device</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 影子寄存器时分调度原理</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. RKISP 8 大视频节点全解析</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 回归项目：/proc/rkisp-vir0 实测</span></a>
+        <a class="nav-link" href="#sec-6"><span>6. 工程实战卡点与排查记录</span></a>
+        <a class="nav-link" href="#sec-7"><span>7. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第四篇：RKISP 驱动架构、双摄 3A 联动与 ISP Tuning / <strong>4.2 RKISP 驱动分层与双摄时分复用（rkisp_vir0 / vir1）</strong>
+      </div>
+
+      <section class="hero">
+        <h1>4.2 RKISP 驱动分层与双摄时分复用（rkisp_vir0 / vir1）</h1>
+        <p>
+          RV1126B 芯片内部只有 <strong>1 个物理 ISP35 硬件核（<code>21d00000.isp</code>）</strong>，却能同时流畅处理两路 4K IMX415 的实时成像。本节深入 <code>drivers/media/platform/rockchip/isp/</code> 源码，完整拆解 <code>rkisp_hw_dev</code> 与 <code>rkisp_device</code> 的双层对象模型、<code>sw_base_addr</code> 软件影子寄存器时分调度机制，以及 8 个视频节点的分工，最后结合板端 <code>/proc/rkisp-vir0</code> 实测验证。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">物理核：21d00000.isp (IOMMU group 1)</span>
+          <span class="hero-tag">逻辑通道：rkisp-vir0 / rkisp-vir1</span>
+          <span class="hero-tag">sw_base_addr 影子寄存器复用</span>
+          <span class="hero-tag">实测：/proc/rkisp-vir0 (v03.02.00)</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 为什么驱动要拆成“物理硬件层”与“逻辑虚拟设备层”？</h2>
+      <p>
+        嵌入式 SoC 的 ISP 硬件核面积大、成本高，通常一颗芯片只做 1 个高性能物理 ISP（处理像素吞吐可达双路 4K 30fps 以上），但整机往往要接 2~4 颗摄像头。如果把硬件寄存器管理直接和单个摄像头绑定，就无法支撑多摄并发。
+      </p>
+      <p>
+        Rockchip RKISP 驱动采用了经典的<strong>“1 个物理硬件管理器 + N 个逻辑虚拟实例”</strong>分层设计：
+      </p>
+      <ul>
+        <li><strong>物理层（<code>rkisp_hw</code> / <code>hw.c</code>）</strong>：对应设备树 <code>&amp;rkisp</code>（物理地址 <code>0x21d00000</code>），独占物理寄存器映射、共享时钟、IOMMU 域和帧级调度锁；</li>
+        <li><strong>逻辑层（<code>rkisp-vir0</code> / <code>rkisp-vir1</code> / <code>dev.c</code>）</strong>：每个虚拟设备看起来就像一颗完整的独立 ISP——各自注册独立的 <code>/dev/mediaX</code>、独立的 <code>mainpath/selfpath/params/stats</code> 视频节点和独立的 <code>sw_base_addr</code> 内存寄存器镜像，对用户态应用和 RKAIQ 来说完全透明！</li>
+      </ul>
+
+      <h2 id="sec-2">2. 源码核心结构体逐字段拆解（<code>hw.h</code> 与 <code>dev.h</code>）</h2>
+      <div class="code-header">
+        <span>kernel-6.1/drivers/media/platform/rockchip/isp/hw.h（L50–105 精要）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>50: struct rkisp_hw_dev {
+55: 	void *sw_reg;                        /* 硬件寄存器统一软件缓冲模板 */
+56: 	void __iomem *base_addr;             /* 21d00000.isp 真实 MMIO 物理寄存器虚拟基址 */
+59: 	struct clk *clks[RKISP_MAX_BUS_CLK]; /* clk_isp_core / aclk_isp / hclk_isp */
+66: 	struct rkisp_device *isp[DEV_MAX];   /* 挂载在本物理核上的所有虚拟设备 [vir0, vir1] */
+68: 	int dev_num;                         /* 当前已注册的虚拟设备数量（本板为 2） */
+70: 	int cur_dev_id;                      /* 此刻正在使用物理 ISP 硬件的虚拟设备 ID */
+76: 	struct mutex dev_lock;               /* 保护多虚拟设备启停并发的互斥锁 */
+77: 	spinlock_t rdbk_lock;                /* 保护多摄回读调度队列 list 的自旋锁（中断共享） */
+88: 	struct list_head list;               /* 多摄待处理帧回读任务队列（FIFO） */
+90: 	struct rkisp_dummy_buffer dummy_buf; /* 下游无空缓冲时的兜底丢弃缓冲 */
+100: 	bool is_mmu;                         /* 是否启用 rkisp_mmu (IOMMU) */
+101: 	bool is_idle;                        /* 物理 ISP 当前是否空闲（可立即下发下一帧） */
+103: 	bool is_single;                      /* true=单摄直通/独占；false=多摄时分复用 */
+};</code></pre>
+
+      <div class="code-header">
+        <span>kernel-6.1/drivers/media/platform/rockchip/isp/dev.h（L211–253 精要）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>211: struct rkisp_device {
+216: 	void *sw_base_addr;                  /* 本虚拟设备专属的“影子寄存器”内存镜像！ */
+218: 	struct rkisp_hw_dev *hw_dev;         /* 反向指针：指向共享的物理 ISP 硬件对象 */
+219: 	struct v4l2_device v4l2_dev;         /* 本路独立的 V4L2 管家 */
+221: 	struct media_device media_dev;       /* 对应 /dev/media3 (vir0) 或 /dev/media4 (vir1) */
+226: 	struct rkisp_isp_subdev isp_sdev;    /* 核心子设备：rkisp-isp-subdev */
+227: 	struct rkisp_capture_device cap_dev; /* 包含 mainpath / selfpath / iqtool 三个 rkisp_stream */
+228: 	struct rkisp_isp_stats_vdev stats_vdev;   /* 3A 统计输出节点（rkisp-statistics） */
+229: 	struct rkisp_isp_params_vdev params_vdev; /* 3A 参数输入节点（rkisp-input-params） */
+230: 	struct rkisp_dmarx_device dmarx_dev; /* 从 DDR 回读 RAW 帧的 DMA 引擎（rawrd0/2） */
+235: 	struct rkisp_procfs procfs;          /* 导出 /proc/rkisp-vir0 与 /proc/rkisp-vir1 */
+249: 	struct mutex apilock;                /* 串行化本路流控制 ioctl */
+250: 	struct mutex iqlock;                 /* 串行化本路 IQ 参数写入 */
+};</code></pre>
+
+      <p><strong>两大结构体协作关系拆解</strong>：所有“每个摄像头必须独立拥有一份”的状态（媒体拓扑、VB2 图像队列、3A 参数/统计、软件影子寄存器 <code>sw_base_addr</code>）全部放在 <code>rkisp_device</code> 里；所有“芯片物理唯一、必须排队共享”的硬件资源（<code>base_addr</code>、时钟、调度队列 <code>list</code>、<code>is_idle</code>、<code>rdbk_lock</code>）全部收归 <code>rkisp_hw_dev</code> 统一仲裁。</p>
+
+      <h2 id="sec-3">3. 核心原理：<code>sw_base_addr</code> 影子寄存器时分调度全流程</h2>
+      <p>
+        当本板 CAM0（<code>vir0</code>）与 CAM1（<code>vir1</code>）同时推 4K 30fps 时，物理 ISP 是怎么像 CPU 进程调度一样，一帧接一帧无缝切换两路画面的？
+      </p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 880 210" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 12px;">
+          <defs>
+            <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
+            </marker>
+          </defs>
+          <rect x="14" y="20" width="215" height="66" rx="8" fill="#eff6ff" stroke="#3b82f6"/>
+          <text x="121" y="45" text-anchor="middle" font-weight="bold" fill="#1e3a8a">rkisp-vir0 (CAM0)</text>
+          <text x="121" y="65" text-anchor="middle" fill="#475569">sw_base_addr[0] + RAW 帧队列</text>
+
+          <rect x="14" y="122" width="215" height="66" rx="8" fill="#ecfdf5" stroke="#10b981"/>
+          <text x="121" y="147" text-anchor="middle" font-weight="bold" fill="#065f46">rkisp-vir1 (CAM1)</text>
+          <text x="121" y="167" text-anchor="middle" fill="#475569">sw_base_addr[1] + RAW 帧队列</text>
+
+          <rect x="285" y="62" width="235" height="84" rx="8" fill="#f8fafc" stroke="#64748b" stroke-width="1.5"/>
+          <text x="402" y="88" text-anchor="middle" font-weight="bold" fill="#0f172a">rkisp_hw_dev 帧级调度器</text>
+          <text x="402" y="108" text-anchor="middle" fill="#475569">rdbk_lock 保护 FIFO 队列</text>
+          <text x="402" y="126" text-anchor="middle" fill="#475569">切上下文：刷 sw_base_addr → base_addr</text>
+
+          <rect x="575" y="62" width="290" height="84" rx="8" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.5"/>
+          <text x="720" y="88" text-anchor="middle" font-weight="bold" fill="#5b21b6">物理 ISP35 硬件 (21d00000.isp)</text>
+          <text x="720" y="108" text-anchor="middle" fill="#475569">帧 N(CAM0) → IRQ → 帧 M(CAM1) → IRQ</text>
+          <text x="720" y="126" text-anchor="middle" fill="#475569">写 NV12 到对应 mainpath + 输出 stats</text>
+
+          <line x1="229" y1="53" x2="282" y2="90" stroke="#3b82f6" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="229" y1="155" x2="282" y2="118" stroke="#10b981" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="520" y1="104" x2="572" y2="104" stroke="#7c3aed" stroke-width="1.5" marker-end="url(#arr)"/>
+        </svg>
+      </div>
+
+      <p><strong>单帧时分切换完整调用路线</strong>：</p>
+      <ol>
+        <li><code>rkaiq_3A_server</code> 往 <code>vir0</code> 的 <code>params</code> 节点下发参数时，驱动在多摄模式下<strong>不直接写物理硬件寄存器</strong>，而是把参数写入 <code>vir0-&gt;sw_base_addr</code> 内存副本（避免打断正在处理 <code>vir1</code> 的物理 ISP）；</li>
+        <li>每当 <code>rkcif</code> 收到一帧 <code>CAM0</code> 或 <code>CAM1</code> 的完整 RAW 图像，就向 <code>hw_dev-&gt;list</code> 投递一条回读任务；</li>
+        <li>若 <code>hw_dev-&gt;is_idle == true</code>，调度器从队头取出任务（例如 <code>vir0</code>），将 <code>vir0-&gt;sw_base_addr</code> 批量同步进物理寄存器 <code>hw_dev-&gt;base_addr</code>，配置 <code>dmarx</code> 从 DDR 读入该帧 RAW，启动硬件处理；</li>
+        <li>约数毫秒后硬件处理完一整帧，触发 <code>rkisp_hw</code> 硬中断（IRQ 111）：ISR 调用 <code>vb2_buffer_done()</code> 唤醒 <code>/dev/video23</code> 和 <code>rkisp-statistics</code>，随即取出队头下一项（<code>vir1</code>）切换上下文继续跑！只要两路处理耗时之和小于单帧周期（33.33 ms），就能双双满帧 30 fps。</li>
+      </ol>
+
+      <h2 id="sec-4">4. RKISP 内部 8 个视频节点职责全解析</h2>
+      <p>对照 1.4 节在 <code>/dev/media3</code>（<code>rkisp0</code>）实测到的 8 个节点，各自职责分工如下：</p>
+      <table>
+        <thead>
+          <tr><th>Entity 名称</th><th>数据方向</th><th>核心用途</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>rkisp_mainpath</code></td><td>ISP → DDR（输出）</td><td>主图像输出（支持最高 4K NV12/YUYV，本板 <code>/dev/video23</code> 与 <code>/dev/video31</code>），供预览、录像、AVS 拼接。</td></tr>
+          <tr><td><code>rkisp_selfpath</code></td><td>ISP → DDR（输出）</td><td>副图像输出（支持硬件缩放与 RGB/YUV，常用于低分辨率子码流或 NPU 算法输入）。</td></tr>
+          <tr><td><code>rkisp_iqtool</code></td><td>ISP → DDR（输出）</td><td>供 Rockchip ISP Tuning Tool 远程抓图调试专用通道。</td></tr>
+          <tr><td><code>rkisp_rawrd0_m</code> / <code>rawrd2_s</code></td><td>DDR → ISP（输入）</td><td>Offline/HDR 模式下从 DDR 回读长帧/短帧 RAW 数据进 ISP。</td></tr>
+          <tr><td><code>rkisp-statistics</code></td><td>ISP → 用户态（输出）</td><td>每帧输出 AE 亮度直方图、AWB 白点统计、AF 清晰度梯度给 <code>rkaiq_3A_server</code>。</td></tr>
+          <tr><td><code>rkisp-input-params</code></td><td>用户态 → ISP（输入）</td><td>接收 <code>rkaiq_3A_server</code> 算出的下一帧 ISP 模块配置结构体（BLC/CCM/3DNR/Sharp 等）。</td></tr>
+          <tr><td><code>rkisp-pdaf</code></td><td>ISP → 用户态（输出）</td><td>相位对焦（PDAF）元数据通道（仅带 PDAF 像素的传感器使用）。</td></tr>
+        </tbody>
+      </table>
+
+      <h2 id="sec-5">5. 回归项目：板端 <code>/proc/rkisp-vir0</code> 实时状态实测</h2>
+      <div class="code-header">
+        <span>板端实测：cat /proc/rkisp-vir0（开流状态实时读出硬件诊断核心指标）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>rkisp-vir0 ISP:0xb0 Version:v03.02.00
+clk_isp_core 100000000        /* 动态时钟：空闲降至 100MHz，满载自动提频 */
+aclk_isp   500000000          /* AXI 数据总线时钟 500 MHz */
+hclk_isp   148500000          /* AHB 寄存器配置时钟 148.5 MHz */
+Interrupt  Cnt:62 ErrCnt:0    /* 帧中断计数 62，硬件错误计数 0！ */
+Input      rkcif-mipi-lvds Format:SGBRG10_1X10 Size:3840x2160@30fps Offset(0,0) Inp:0x100</code></pre>
+      <p>
+        <strong>排错利器</strong>：在后续做高负载双摄全景压测时，<code>/proc/rkisp-vir0</code> 与 <code>/proc/rkisp-vir1</code> 是第一诊断入口——直接看 <code>Interrupt Cnt</code> 是否按预期增长、<code>ErrCnt</code> 是否为 0、<code>clk_isp_core</code> 是否在双摄并发时正确升频，一眼即可分辨是 ISP 硬件异常还是上层软件阻塞。
+      </p>
+
+      <h2 id="sec-6">6. 工程实战卡点、排查思路与解决记录</h2>
+      <div class="callout warn">
+        <div class="callout-title">卡点：单路 4K 正常，双路同时开流时某一路偶发 <code>ErrCnt</code> 递增或掉帧</div>
+        <div>
+          <strong>排查思路</strong>：① 立刻查 <code>cat /proc/rkisp-vir0 /proc/rkisp-vir1</code> 看 <code>clk_isp_core</code> 频率是否被卡在低频档位未升频；② 检查是否因为 DDR 带宽紧张（用第七篇 DDR 带宽工具观测）导致 <code>dmarx</code> 回读超时；③ 检查两路是否误配置了超出物理 ISP 像素上限的高帧率/多帧 HDR 组合（例如双路 4K HDR3 远超单物理 ISP 吞吐极限）。
+        </div>
+      </div>
+
+      <h2 id="sec-7">7. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：为什么不能直接把 <code>rkisp-input-params</code> 或 <code>rkisp-statistics</code> 当作图像节点用 <code>v4l2-ctl</code> 抓图看？</summary>
+        <div class="qa-body">
+          它们传输的是 <code>V4L2_BUF_TYPE_META_OUTPUT</code> / <code>META_CAPTURE</code> 元数据结构体（ISP 寄存器配置包与 3A 统计直方图），并非像素图像，强行按 NV12 打开会报错或得到无意义乱码。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：物理 ISP 只有一个，<code>rkisp-vir0</code> 正在硬件流水线里算第 10 帧时，3A 往 <code>rkisp-vir1</code> 下发了新白平衡参数，为什么不会把 <code>vir0</code> 的当前帧颜色搞乱？</summary>
+        <div class="qa-body">
+          因为多摄模式下每个 <code>rkisp_device</code> 各自拥有独立的软件影子寄存器内存 <code>sw_base_addr</code>；<code>vir1</code> 的新参数只写进 <code>vir1-&gt;sw_base_addr</code>，直到物理 ISP 结束 <code>vir0</code> 的当前帧并进入帧完成中断切换上下文时，才会把 <code>vir1-&gt;sw_base_addr</code> 刷新进真实物理寄存器 <code>hw_dev-&gt;base_addr</code>。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="04-01-BayerRAW与NV12及噪声模型.html">← 上一节：4.1 Bayer RAW、NV12 内存布局与噪声模型</a>
+        <a href="04-03-RKAIQ3A闭环与CamGroup联动.html">下一节：4.3 RKAIQ 3A 闭环与双摄 CamGroup 一致性联动 →</a>
+      </div>
+
+      <div class="footer">
+        <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
+        <span>章节：4.2 · 更新日期：2026-12-11（含 /proc/rkisp-vir0 与驱动结构体实证）</span>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>

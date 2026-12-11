@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>4.3 RKAIQ 3A 闭环与双摄 CamGroup 一致性联动 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第四篇 · RKISP 与 Tuning</div>
+        <a class="nav-link" href="04-01-BayerRAW与NV12及噪声模型.html"><span>4.1 Bayer RAW、NV12 与噪声</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="04-02-RKISP驱动与虚拟通道复用.html"><span>4.2 RKISP 虚拟通道时分复用</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="04-03-RKAIQ3A闭环与CamGroup联动.html"><span>4.3 RKAIQ 3A 与 CamGroup</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="04-04-ISP35流水线与IQ调优实战.html"><span>4.4 ISP35 IQ 调优实战</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="04-05-进阶-HDR与AIISP实测对照.html"><span>4.5 [进阶] HDR 与 AI ISP</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="04-06-进阶-单路多流与动态照片.html"><span>4.6 [进阶] 单路多流与动态照片</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. 为什么 3A 算法在用户态</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. RKAIQ 3A 反馈闭环与延迟</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 双摄 CamGroup 联动与源码 API</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 回归项目：3A 进程 FD 与 IQ 匹配实证</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 工程实战卡点与排查记录</span></a>
+        <a class="nav-link" href="#sec-6"><span>6. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第四篇：RKISP 驱动架构、双摄 3A 联动与 ISP Tuning / <strong>4.3 RKAIQ 3A 闭环与双摄 CamGroup 一致性联动</strong>
+      </div>
+
+      <section class="hero">
+        <h1>4.3 RKAIQ 3A 闭环与双摄 CamGroup 一致性联动</h1>
+        <p>
+          内核 <code>rkisp</code> 驱动只负责“搬数据、写寄存器”，并不懂得如何让画面不偏色、不过曝——大脑是用户态的 <strong>RKAIQ（Rockchip Auto Image Quality）</strong>。本节拆解内核与用户态的职责边界、3A 反馈闭环与生效帧延迟，并深入剖析解决双摄拼接明暗/色温分界线的核心武器——<strong>RKAIQ CamGroup</strong> 架构与完整 API 生命周期。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">用户态大脑：rkaiq_3A_server</span>
+          <span class="hero-tag">stats → 3A → params + subdev</span>
+          <span class="hero-tag">双摄同步：CamGroup API</span>
+          <span class="hero-tag">实测：PID 572 FD 全映射</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 架构分工：为什么不把 3A 算法直接写进 Linux 内核？</h2>
+      <ul>
+        <li><strong>内核严禁随意使用浮点运算</strong>：AE/AWB/色矩阵插值/降噪曲线包含大量浮点与矩阵运算，在内核态保存/恢复 NEON 浮点寄存器开销极高且易出问题；</li>
+        <li><strong>算法体积与迭代解耦</strong>：3A 算法需要解析几 MB 的 JSON IQ 标定文件，不同镜头、场景随时热更新参数甚至引入 AI 测光模型，放在用户态无需重编内核或触碰 GPL 传染边界；</li>
+        <li><strong>清晰契约</strong>：内核 <code>rkisp</code> 驱动只做确定性的硬件机制（收统计、刷参数）；用户态 <code>librkaiq.so</code> / <code>rkaiq_3A_server</code> 负责全部智能策略。</li>
+      </ul>
+
+      <h2 id="sec-2">2. RKAIQ 3A 闭环工作原理与“生效延迟”</h2>
+      <div class="diagram-box">
+        <svg viewBox="0 0 880 185" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 12px;">
+          <defs>
+            <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
+            </marker>
+          </defs>
+          <rect x="14" y="24" width="215" height="62" rx="8" fill="#ecfdf5" stroke="#10b981" stroke-width="1.5"/>
+          <text x="121" y="49" text-anchor="middle" font-weight="bold" fill="#065f46">内核：rkisp-statistics</text>
+          <text x="121" y="69" text-anchor="middle" fill="#475569">上报第 N 帧亮度/白点统计</text>
+
+          <rect x="305" y="24" width="265" height="62" rx="8" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.5"/>
+          <text x="437" y="49" text-anchor="middle" font-weight="bold" fill="#1e3a8a">用户态：RKAIQ 3A 引擎</text>
+          <text x="437" y="69" text-anchor="middle" fill="#475569">AE 测光 · AWB 色温 · 降噪/锐化插值</text>
+
+          <rect x="645" y="14" width="220" height="52" rx="8" fill="#f5f3ff" stroke="#7c3aed"/>
+          <text x="755" y="36" text-anchor="middle" font-weight="bold" fill="#5b21b6">① rkisp-input-params</text>
+          <text x="755" y="54" text-anchor="middle" fill="#475569">下发 WB/CCM/3DNR/Sharp 寄存器</text>
+
+          <rect x="645" y="106" width="220" height="52" rx="8" fill="#fffbeb" stroke="#d97706"/>
+          <text x="755" y="128" text-anchor="middle" font-weight="bold" fill="#92400e">② /dev/v4l-subdev5 / 10</text>
+          <text x="755" y="146" text-anchor="middle" fill="#475569">经 I2C 下发曝光 SHR0/增益/VBLANK</text>
+
+          <line x1="229" y1="55" x2="302" y2="55" stroke="#10b981" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="570" y1="44" x2="642" y2="40" stroke="#7c3aed" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="570" y1="68" x2="642" y2="128" stroke="#d97706" stroke-width="1.5" marker-end="url(#arr)"/>
+
+          <text x="437" y="148" text-anchor="middle" fill="#475569">关键时序：Sensor 曝光/增益通常在第 N+2 帧才真正生效，RKAIQ 需按帧号对齐 ISP 增益防闪烁！</text>
+        </svg>
+      </div>
+      <p>
+        <strong>为什么我们采帧时总是加 <code>--stream-skip=20</code> 或 <code>30</code>？</strong> 因为刚开流时第 0 帧用的是默认曝光和白平衡，AE/AWB 需要经过 10~20 帧的统计→计算→I2C 生效（每轮有 2 帧硬件生效延迟）反馈迭代才能收敛到准确亮度和白点。
+      </p>
+
+      <h2 id="sec-3">3. 双摄全景核心痛点：为什么必须用 RKAIQ <code>CamGroup</code>？</h2>
+      <p>
+        双摄全景拼接最难看的问题，就是<strong>左右两半画面在中间接缝处出现一条刺眼的明暗/色温分界线</strong>：比如左目朝向窗户强光，左目独立 AE 压低了曝光、AWB 偏向日光 5500K；右目朝向室内阴暗，右目独立 AE 拉高了增益、AWB 偏向暖黄 3200K——哪怕几何拼接 0 像素误差，两张图拼在一起也像两块补丁！
+      </p>
+      <p>
+        Rockchip 的 <strong>CamGroup（相机组多摄联动算法）</strong> 从根本上解决了这一问题：它把多颗独立的 <code>rk_aiq_sys_ctx_t</code> 绑定到同一个 <code>rk_aiq_camgroup_ctx_t</code> 下，每帧汇总两颗摄像头的统计直方图，由组级 AE/AWB 算法算出<strong>全局统一的曝光时间、增益与白平衡通道系数</strong>，再同步下发给双路 Sensor 和双路 ISP！
+      </p>
+
+      <div class="code-header">
+        <span>external/camera_engine_rkaiq/.../rk_aiq_user_api2_camgroup.h（标准 CamGroup 生命周期）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* 1. 配置相机组：填入 media-ctl 查到的两颗 Sensor 实体名 */
+rk_aiq_camgroup_instance_cfg_t cfg = {0};
+cfg.sns_num = 2;
+cfg.sns_ent_nm_array[0] = "m00_b_imx415 3-001a";
+cfg.sns_ent_nm_array[1] = "m01_b_imx415 4-001a";
+cfg.config_file_dir     = "/etc/iqfiles/";
+
+/* 2. 创建相机组上下文（内部自动完成两路单摄 AIQ 实例化与绑定） */
+rk_aiq_camgroup_ctx_t *cg_ctx = rk_aiq_uapi2_camgroup_create(&amp;cfg);
+
+/* 3. 准备并启动双摄 3A 联动（须在 V4L2/VI STREAMON 前调用） */
+rk_aiq_uapi2_camgroup_prepare(cg_ctx, RK_AIQ_WORKING_MODE_NORMAL);
+rk_aiq_uapi2_camgroup_start(cg_ctx);
+
+/* ... 双路推流与全景拼接运行期 ... */
+
+/* 4. 退出时严格按逆序停组并销毁 */
+rk_aiq_uapi2_camgroup_stop(cg_ctx);
+rk_aiq_uapi2_camgroup_destroy(cg_ctx);</code></pre>
+
+      <p><strong>关键组件与调用路线拆解</strong>：</p>
+      <ul>
+        <li><strong><code>rk_aiq_camgroup_instance_cfg_t</code></strong>：核心入参结构体，<code>sns_ent_nm_array[]</code> 精确锚定两路 Sensor 实体名，<code>config_file_dir</code> 指定 IQ JSON 目录；</li>
+        <li><strong><code>rk_aiq_uapi2_camgroup_create()</code></strong>：先遍历 <code>/dev/media*</code> 匹配双路拓扑、按 <code>&lt;sensor&gt;_&lt;module&gt;_&lt;lens&gt;.json</code> 加载 IQ，再把两路单摄 <code>rk_aiq_sys_ctx_t</code> 绑定到组调度器 <code>AiqCamGroupManager</code>；</li>
+        <li><strong>运行时协同路线</strong>：每帧收到 <code>vir0</code> 与 <code>vir1</code> 两路 <code>rkisp-statistics</code> 后，<code>aiq_algo_camgroup_handler</code> 按帧号对齐成组送入 <code>camgroup_ae / camgroup_awb / camgroup_bayertnr</code> 统一求解，再同时向双路 <code>input-params</code> 和 <code>v4l-subdev5/10</code> 下发一致参数（第五篇 AVS 全景推流时将实战对接）。</li>
+      </ul>
+
+      <h2 id="sec-4">4. 回归项目：板端 <code>rkaiq_3A_server</code> 进程 FD 与 IQ 文件实测</h2>
+      <div class="code-header">
+        <span>板端实测：查看 /proc/$(pidof rkaiq_3A_server)/fd 与 /etc/iqfiles/</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code># 进程 PID=572 (/usr/bin/rkaiq_3A_server) 打开的关键节点：
+fd 31 -&gt; /dev/v4l-subdev5   (CAM0: m00_b_imx415 3-001a)
+fd  6 -&gt; /dev/v4l-subdev10  (CAM1: m01_b_imx415 4-001a)
+fd 32 -&gt; /dev/v4l-subdev6   (CAM0: rkisp-isp-subdev)
+fd 42 -&gt; /dev/v4l-subdev0   (AI ISP: rkaiisp-subdev)
+fd 33/34 -&gt; /dev/video28, /dev/video29  (CAM0 rkisp0 stats / params)
+fd 11/12 -&gt; /dev/video35, /dev/video34  (CAM1 rkisp1 stats / params)
+
+# 板端 /etc/iqfiles/ 下的 IMX415 IQ 文件：
+1.9M  /etc/iqfiles/imx415_default_default.json           /* 当前默认命中！ */
+1.9M  /etc/iqfiles/imx415_ATKMC_V1_5.json
+2.0M  /etc/iqfiles/imx415_CMK-OT1948-PV1_styleDahP0.json</code></pre>
+      <p>
+        <strong>IQ 文件自动匹配规则核对</strong>：DTS 中两颗 IMX415 均配置了 <code>rockchip,camera-module-name = "default"</code> 与 <code>rockchip,camera-module-lens-name = "default"</code>，RKAIQ 拼出文件名 <code>imx415_default_default.json</code> 自动加载；若更换了 ATKMC V1.5 模组标定文件，既可改 DTS 的 <code>module-name</code>，也可将 <code>imx415_ATKMC_V1_5.json</code> 指定为活跃 IQ。
+      </p>
+
+      <h3>实编上板验证：用自编定量分析器 <code>isp_metrics_ab.c</code> 量化无 CamGroup 时的双摄差异</h3>
+      <p>
+        为了避免纸上谈兵，我们编写并交叉编译了定量画质与双摄一致性分析工具 <a href="../examples/isp_metrics_ab.c"><code>examples/isp_metrics_ab.c</code></a>（同时采集 <code>/dev/video23</code> 与 <code>/dev/video31</code> 的 4K NV12 帧，并实时回读 <code>/dev/v4l-subdev5</code> / <code>v4l-subdev10</code> 传感器寄存器），在 RV1126B 实机上直接跑出了当前默认独立 3A 模式下的双摄量化差距：
+      </p>
+      <pre><code># 1. WSL 交叉编译（-O2 -Wall -Wextra 零警告）
+$ aarch64-none-linux-gnu-gcc -O2 -Wall -Wextra examples/isp_metrics_ab.c -lm -o build/isp_metrics_ab
+# 2. 推送到 RV1126B 实机运行（跳过 25 帧 3A 热身，连续量化采样 10 帧）
+$ adb shell "/tmp/rv1126b-lab4/isp_metrics_ab 25 10 /tmp/rv1126b-lab4/baseline"
+=== Dual-IMX415 Quantitative ISP Metrics (avg over 10 frames, elapsed=0.84s) ===
+[CAM0 /dev/video23 3840x2160] FPS=11.87 | exp=1350 gain=8 vblank=58
+   Y_mean=127.09 (P5=53 P50=134 P95=173) | ClipHi=0.00% ClipLo=0.00%
+   Noise_MAD=1.00 | Sharpness_Lap=4.56 | U=125.95 V=128.89 (WB_dev=2.94)
+[CAM1 /dev/video31 3840x2160] FPS=11.87 | exp=1350 gain=10 vblank=58
+   Y_mean=121.93 (P5=40 P50=131 P95=172) | ClipHi=0.00% ClipLo=0.00%
+   Noise_MAD=1.00 | Sharpness_Lap=4.56 | U=127.67 V=127.03 (WB_dev=1.30)
+
+[Dual-Cam Consistency Delta]
+   |dY|=5.16  |dU|=1.72  |dV|=1.86  |TS_skew|=48.03 ms</code></pre>
+      <div class="callout info">
+        <strong>实测数据解读与两个意外发现</strong>
+        <ul>
+          <li><strong>独立 3A 导致双摄参数与亮度色度天然分叉</strong>：尽管两颗镜头朝向接近，由于 <code>rkaiq_3A_server</code> 当前未开启 <code>CamGroup</code> 联动，CAM0 收敛到 <code>gain=8 (2.4 dB)</code>、CAM1 收敛到 <code>gain=10 (3.0 dB)</code>，导致双摄平均亮度相差 <code>|dY| = 5.16</code>、色度偏移 <code>|dU| = 1.72, |dV| = 1.86</code>——进入第五篇 AVS 拼接时若不启用 CamGroup，这就是接缝明暗/色温分界线的直接数值来源；同时未接硬件 FSIN 同步导致实测帧时间戳偏斜 <code>48.03 ms</code>。</li>
+          <li><strong>意外捕获的 CPU 慢消费者背压现场</strong>：传感器 <code>vblank=58</code> 表明硬件正在满速 30 fps 出图，但本程序在 <code>poll()</code> 收帧循环内部同步用 CPU 遍历 2 路 4K 像素算直方图与拉普拉斯梯度（耗时约 84 ms/对），直接把用户态收帧帧率拖垮到了 <code>11.87 fps</code>！这从实机层面直观验证了 4.6 节必须把耗时分析与采帧线程彻底解耦的铁律。</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-5">5. 工程实战卡点、排查思路与解决记录</h2>
+      <div class="callout warn">
+        <div class="callout-title">卡点 1：自己写的 App 内部调用 <code>rk_aiq_uapi2_camgroup_start()</code> 失败或与系统 <code>rkaiq_3A_server</code> 冲突</div>
+        <div>
+          <strong>根因</strong>：同一时刻只能有<strong>一个</strong>用户态进程掌控 <code>rkisp-input-params</code> 和 <code>rkisp-statistics</code>！如果系统开机默认拉起了后台守护进程 <code>rkaiq_3A_server</code>，你的 App 又在进程内直接初始化 <code>librkaiq</code>（如 <code>simple_vi_bind_avs_bind_venc</code>），就会报设备忙（<code>EBUSY</code>）或双 3A 互相打架导致画面剧烈闪烁。<br/>
+          <strong>解决</strong>：两条路线二选一——① 跑原生 V4L2 采帧程序时，保留系统 <code>rkaiq_3A_server</code>；② 跑自带 <code>librkaiq / CamGroup</code> 的 Rockit/AVS 应用时，必须先安全停止系统默认的 <code>rkaiq_3A_server</code>。
+        </div>
+      </div>
+
+      <div class="callout warn">
+        <div class="callout-title">卡点 2：用 <code>v4l2-ctl -d /dev/v4l-subdev5 --set-ctrl=exposure=500</code> 调曝光，刚改完 0.1 秒又变回去了</div>
+        <div>
+          <strong>根因</strong>：不是驱动没生效，而是后台运行的 <code>rkaiq_3A_server</code> 下一帧收到统计值发现亮度不对，立刻把曝光又盖回自动计算值了。做单变量手动调参实验时，必须通过 RKAIQ UAPI 把 AE 切到 <code>MANUAL</code> 模式，或在停掉 3A 的受控实验下测试。
+        </div>
+      </div>
+
+      <h2 id="sec-6">6. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：如果把双摄用于全景拼接，只用系统默认独立运行的两路单摄 3A 而不用 <code>CamGroup</code>，实拍时最容易出现什么现象？</summary>
+        <div class="qa-body">
+          当左右两颗镜头面对的光照不均匀（例如一半在阴影里、一半对着强光窗口）时，两路独立 AE/AWB 会收敛到截然不同的曝光和色温值，导致拼接全景图正中间出现一条无法靠羽化消除的明显“阴阳脸”亮度/色彩分界线。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：新移植一颗未配 IQ 文件的镜头模组，为什么开机后画面虽然出来了，但严重发绿、偏色或暗角明显？</summary>
+        <div class="qa-body">
+          RKAIQ 找不到与 DTS <code>&lt;sensor&gt;_&lt;module&gt;_&lt;lens&gt;.json</code> 匹配的标定文件时，ISP 缺少针对该传感器的 BLC、LSC（镜头阴影校正）、AWB 白点标定域与 CCM 色彩矩阵，只能跑默认直通参数，从而表现为绿偏、色彩失真和四周暗角。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="04-02-RKISP驱动与虚拟通道复用.html">← 上一节：4.2 RKISP 驱动分层与双摄时分复用</a>
+        <a href="04-04-ISP35流水线与IQ调优实战.html">下一节：4.4 ISP35 流水线与 IQ JSON 实战调优 →</a>
+      </div>
+
+      <div class="footer">
+        <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
+        <span>章节：4.3 · 更新日期：2026-12-11（含 PID 572 FD 与 CamGroup API 剖析）</span>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>

@@ -153,6 +153,17 @@ while (cams[0].total_frames &lt; target_total || cams[1].total_frames &lt; targe
 	}
 }</code></pre>
 
+      <h3>核心结构体与运行时调用路线拆解</h3>
+      <ul>
+        <li><strong>四个核心 V4L2 用户态结构体</strong>：
+          <code>struct v4l2_capability</code>（查 <code>device_caps</code> 是否含 <code>V4L2_CAP_VIDEO_CAPTURE_MPLANE</code>）；
+          <code>struct v4l2_format</code>（多平面模式读 <code>fmt.fmt.pix_mp</code>，含 <code>width/height/pixelformat/num_planes/plane_fmt[0].bytesperline/sizeimage</code>）；
+          <code>struct v4l2_buffer</code> + <code>struct v4l2_plane planes[]</code>（MPLANE 下 <code>buf.m.planes</code> 是指向独立 <code>v4l2_plane</code> 数组的指针，<code>mem_offset</code> 和 <code>bytesused</code> 都放在 <code>planes[0]</code> 里）；
+          <code>struct pollfd pfds[2]</code>（同时把 <code>video23</code> 和 <code>video31</code> 两个 fd 注册进内核等待队列）。</li>
+        <li><strong>完整调用路线</strong>：
+          <code>cam_init()</code> 对两路依次走 <code>open(O_NONBLOCK) → QUERYCAP → G_FMT → REQBUFS(4) → 4×(QUERYBUF + mmap + QBUF)</code> → <code>cam_start()</code> 调 <code>STREAMON</code> 触发 <code>rkisp → rkcif → dphy → imx415</code> 开流 → 主循环进入 <code>poll(pfds, 2, 3000)</code> 睡眠 → 任意一路 ISP 帧完成中断调用 <code>vb2_buffer_done()</code> 唤醒 <code>poll()</code> → 遍历 <code>revents &amp; POLLIN</code> 调用 <code>DQBUF</code> 取出已完成帧槽位、打印单调时间戳与 <code>ts0-ts1</code>、存盘 1 帧后<strong>立刻 <code>QBUF</code> 归还空槽</strong> → 达标后 <code>cam_cleanup()</code> 依次 <code>STREAMOFF → munmap → close</code>。</li>
+      </ul>
+
       <h2 id="sec-3">3. 交叉编译与上板实测命令</h2>
       <div class="code-header">
         <span>WSL 交叉编译 + ADB 推送 + RV1126B 实机运行</span>
@@ -240,7 +251,7 @@ adb.exe -P 5038 -s 548c3f2b0a2329e6 shell "chmod +x /tmp/rv1126b-dual-cap/dual_v
 
       <div class="chapter-nav">
         <a href="03-05-模式表与vblank及双摄同步.html">← 上一节：3.5 模式表、vblank 破案与双摄同步基础</a>
-        <a class="disabled" href="#">下一篇：4.1 Bayer RAW、NV12 内存布局与噪声模型（待撰写） →</a>
+        <a href="04-01-BayerRAW与NV12及噪声模型.html">下一篇：4.1 Bayer RAW、NV12 内存布局与噪声模型 →</a>
       </div>
 
       <div class="footer">

@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>4.4 ISP35 流水线全链路与 IQ 调优实战 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第四篇 · RKISP 与 Tuning</div>
+        <a class="nav-link" href="04-01-BayerRAW与NV12及噪声模型.html"><span>4.1 Bayer RAW、NV12 与噪声</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="04-02-RKISP驱动与虚拟通道复用.html"><span>4.2 RKISP 虚拟通道时分复用</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="04-03-RKAIQ3A闭环与CamGroup联动.html"><span>4.3 RKAIQ 3A 与 CamGroup</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="04-04-ISP35流水线与IQ调优实战.html"><span>4.4 ISP35 IQ 调优实战</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="04-05-进阶-HDR与AIISP实测对照.html"><span>4.5 [进阶] HDR 与 AI ISP</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="04-06-进阶-单路多流与动态照片.html"><span>4.6 [进阶] 单路多流与动态照片</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. 通用 ISP 流水线先后顺序的物理逻辑</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. ISP35 三十模块与 JSON IQ 结构全景</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 回归项目：IMX415 IQ 关键字段逐行解剖</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 控制变量调优方法论与客观指标</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 工程实战卡点、排查思路与解决记录</span></a>
+        <a class="nav-link" href="#sec-6"><span>6. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第四篇：RKISP 驱动架构、双摄 3A 联动与 ISP Tuning / <strong>4.4 ISP35 流水线全链路与 IQ 调优实战</strong>
+      </div>
+
+      <section class="hero">
+        <h1>4.4 ISP35 流水线全链路与 IQ 调优实战</h1>
+        <p>
+          拿到一颗新模组或新镜头，驱动跑通、3A 闭环拉起后，画面往往仍然泛绿、发灰、暗部发紫或高增益下涂抹成“油画”。把一颗原始 CMOS 传感器调成清晰通透、双摄一致的工业级画面，核心工作就是理解 <strong>ISP 硬件处理流水线的严格因果顺序</strong>，以及用控制变量法精细标定 <strong>IQ JSON 参数表</strong>。本节先讲透通用 ISP 四大处理域（RAW 域 → RGB 域 → 非线性色调域 → YUV 域）的物理顺序约束，再对照本板 RV1126B ISP35 真实的 <code>imx415_default_default.json</code> 逐模块拆解字段含义与闭环排查方法。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">ISP35 30 大模块</span>
+          <span class="hero-tag">RAW → RGB → YUV 严格因果链</span>
+          <span class="hero-tag">实证：imx415_default_default.json</span>
+          <span class="hero-tag">揭秘：暗室 30→12.44 fps 根因字段</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 通用 ISP 流水线：为什么模块顺序绝不能颠倒？</h2>
+      <p>
+        很多初学者把 ISP 想象成 Photoshop 滤镜堆栈，觉得“先降噪还是先锐化、先减黑电平还是先做白平衡”差不多。但在物理光学与线性信号处理中，<strong>顺序错一步，后面所有模块都会产生无法挽回的失真</strong>。现代 ISP（含 RV1126B 的 ISP35）严格遵循四个信号域的演进顺序：
+      </p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 920 270" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 11.5px;">
+          <defs>
+            <marker id="arr44" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
+            </marker>
+          </defs>
+          <!-- Domain 1: RAW -->
+          <rect x="10" y="14" width="900" height="58" rx="8" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.3"/>
+          <text x="22" y="33" font-weight="bold" fill="#92400e">① 线性 Bayer RAW 域（保持与真实光子数线性正比，单像素仅 1 个颜色通道）</text>
+          <rect x="24" y="40" width="76" height="24" rx="5" fill="#fef3c7" stroke="#d97706"/><text x="62" y="56" text-anchor="middle" fill="#78350f">BLC 黑电平</text>
+          <rect x="118" y="40" width="76" height="24" rx="5" fill="#fef3c7" stroke="#d97706"/><text x="156" y="56" text-anchor="middle" fill="#78350f">DPC 坏点</text>
+          <rect x="212" y="40" width="90" height="24" rx="5" fill="#fef3c7" stroke="#d97706"/><text x="257" y="56" text-anchor="middle" fill="#78350f">LSC 阴影校正</text>
+          <rect x="320" y="40" width="96" height="24" rx="5" fill="#fef3c7" stroke="#d97706"/><text x="368" y="56" text-anchor="middle" fill="#78350f">GIC 绿平衡</text>
+          <rect x="434" y="40" width="128" height="24" rx="5" fill="#fde68a" stroke="#b45309"/><text x="498" y="56" text-anchor="middle" font-weight="bold" fill="#78350f">BayerTNR 时域3D降噪</text>
+          <rect x="580" y="40" width="118" height="24" rx="5" fill="#fef3c7" stroke="#d97706"/><text x="639" y="56" text-anchor="middle" fill="#78350f">HDR 融合(MGE)</text>
+          <rect x="716" y="40" width="180" height="24" rx="5" fill="#fed7aa" stroke="#ea580c"/><text x="806" y="56" text-anchor="middle" font-weight="bold" fill="#9a3412">AWB 增益 + AE/AWB 统计</text>
+          <line x1="100" y1="52" x2="116" y2="52" stroke="#92400e" marker-end="url(#arr44)"/>
+          <line x1="194" y1="52" x2="210" y2="52" stroke="#92400e" marker-end="url(#arr44)"/>
+          <line x1="302" y1="52" x2="318" y2="52" stroke="#92400e" marker-end="url(#arr44)"/>
+          <line x1="416" y1="52" x2="432" y2="52" stroke="#92400e" marker-end="url(#arr44)"/>
+          <line x1="562" y1="52" x2="578" y2="52" stroke="#92400e" marker-end="url(#arr44)"/>
+          <line x1="698" y1="52" x2="714" y2="52" stroke="#92400e" marker-end="url(#arr44)"/>
+
+          <!-- Domain 2: Linear RGB -->
+          <rect x="10" y="84" width="900" height="54" rx="8" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.3"/>
+          <text x="22" y="102" font-weight="bold" fill="#1e3a8a">② 线性 RGB 域（插值恢复全彩，仍在线性光强空间做色彩与动态范围映射）</text>
+          <rect x="24" y="108" width="150" height="24" rx="5" fill="#dbeafe" stroke="#2563eb"/><text x="99" y="124" text-anchor="middle" font-weight="bold" fill="#1e3a8a">Demosaic 去马赛克</text>
+          <rect x="196" y="108" width="130" height="24" rx="5" fill="#dbeafe" stroke="#2563eb"/><text x="261" y="124" text-anchor="middle" fill="#1e3a8a">CAC 紫边/色差校正</text>
+          <rect x="348" y="108" width="155" height="24" rx="5" fill="#dbeafe" stroke="#2563eb"/><text x="425" y="124" text-anchor="middle" font-weight="bold" fill="#1e3a8a">CCM 3×3 色彩矩阵</text>
+          <rect x="525" y="108" width="170" height="24" rx="5" fill="#bfdbfe" stroke="#1d4ed8"/><text x="610" y="124" text-anchor="middle" font-weight="bold" fill="#1e3a8a">DRC/HistEQ 动态范围压缩</text>
+          <rect x="717" y="108" width="178" height="24" rx="5" fill="#dbeafe" stroke="#2563eb"/><text x="806" y="124" text-anchor="middle" font-weight="bold" fill="#1e3a8a">Gamma / Degamma 非线性</text>
+          <line x1="174" y1="120" x2="194" y2="120" stroke="#1d4ed8" marker-end="url(#arr44)"/>
+          <line x1="326" y1="120" x2="346" y2="120" stroke="#1d4ed8" marker-end="url(#arr44)"/>
+          <line x1="503" y1="120" x2="523" y2="120" stroke="#1d4ed8" marker-end="url(#arr44)"/>
+          <line x1="695" y1="120" x2="715" y2="120" stroke="#1d4ed8" marker-end="url(#arr44)"/>
+
+          <!-- Domain 3: YUV -->
+          <rect x="10" y="150" width="900" height="54" rx="8" fill="#ecfdf5" stroke="#10b981" stroke-width="1.3"/>
+          <text x="22" y="168" font-weight="bold" fill="#065f46">③ 感知 YUV 域（亮度 Y 与色度 UV 分离，人眼对亮度敏感、对色度不敏感，适合精细降噪与锐化）</text>
+          <rect x="24" y="174" width="142" height="24" rx="5" fill="#d1fae5" stroke="#059669"/><text x="95" y="190" text-anchor="middle" fill="#065f46">CSM RGB→YUV</text>
+          <rect x="186" y="174" width="136" height="24" rx="5" fill="#d1fae5" stroke="#059669"/><text x="254" y="190" text-anchor="middle" font-weight="bold" fill="#065f46">YNR 亮度空域降噪</text>
+          <rect x="342" y="174" width="136" height="24" rx="5" fill="#d1fae5" stroke="#059669"/><text x="410" y="190" text-anchor="middle" font-weight="bold" fill="#065f46">CNR 色度噪点抑制</text>
+          <rect x="498" y="174" width="142" height="24" rx="5" fill="#a7f3d0" stroke="#047857"/><text x="569" y="190" text-anchor="middle" font-weight="bold" fill="#065f46">Sharp 纹理分类锐化</text>
+          <rect x="660" y="174" width="106" height="24" rx="5" fill="#d1fae5" stroke="#059669"/><text x="713" y="190" text-anchor="middle" fill="#065f46">CP/HSV/Enh</text>
+          <rect x="784" y="174" width="112" height="24" rx="5" fill="#d1fae5" stroke="#059669"/><text x="840" y="190" text-anchor="middle" fill="#065f46">CGC / LDC 畸变</text>
+          <line x1="166" y1="186" x2="184" y2="186" stroke="#059669" marker-end="url(#arr44)"/>
+          <line x1="322" y1="186" x2="340" y2="186" stroke="#059669" marker-end="url(#arr44)"/>
+          <line x1="478" y1="186" x2="496" y2="186" stroke="#059669" marker-end="url(#arr44)"/>
+          <line x1="640" y1="186" x2="658" y2="186" stroke="#059669" marker-end="url(#arr44)"/>
+          <line x1="766" y1="186" x2="782" y2="186" stroke="#059669" marker-end="url(#arr44)"/>
+
+          <!-- Domain 4: Output -->
+          <rect x="10" y="216" width="900" height="42" rx="8" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.3"/>
+          <text x="460" y="242" text-anchor="middle" font-weight="bold" fill="#5b21b6">④ 输出通路：MainPath (/dev/video23 &amp; 31 NV12) / SelfPath / sditf 直通 RKVPSS (/dev/video40..45) / AI ISP</text>
+        </svg>
+      </div>
+
+      <h3>为什么这些先后顺序是物理死规律？</h3>
+      <ul>
+        <li><strong>BLC 必须是全链路第一步</strong>：传感器为了不截断暗电流负噪声，会在 ADC 输出上人为加一个直流偏置（例如 IMX415 12-bit 下固定加 <code>200</code>）。如果先做白平衡（乘 R/B 增益，比如 <code>R×1.8, B×2.2</code>）再减 BLC，那全黑区域的直流底噪 200 会被分别放大成 <code>R=360, G=200, B=440</code>，导致暗部严重<strong>发紫/发红</strong>！</li>
+        <li><strong>BayerTNR（时域 3D 降噪）必须在 Demosaic 之前</strong>：RAW 域每个像素的噪声在空间上是相互独立的白噪声；一旦经过 Demosaic 插值，单个噪点会被扩散成一片 3×3 的彩色斑块（彩色伪影），此时再做降噪既难识别又伤纹理。</li>
+        <li><strong>LSC（镜头阴影校正）必须在 AWB 与 CCM 之前</strong>：广角镜头边缘不仅亮度比中心暗（Vignetting 渐晕），且 R/G/B 三通道的衰减斜率不同（Color Shading）。若不做 LSC，画面四角会出现明显的青/红偏色环，且双摄拼接时两颗镜头边缘叠加区域必然色差突变。</li>
+        <li><strong>CCM（3×3 色彩校正矩阵）必须在 Gamma 之前</strong>：传感器滤色片光谱响应与人眼 CIE 色彩空间之间的线性变换只在<strong>线性光强空间</strong>成立；经过 Gamma（如 <i>y</i> = <i>x</i><sup>1/2.2</sup>）非线性弯曲后，通道间线性叠加关系就被破坏，颜色饱和度与色相会随亮度漂移。</li>
+        <li><strong>Sharp（锐化）必须在 YNR/CNR 之后</strong>：若先锐化后降噪，锐化会把高频噪点一起放大成伪边缘，YNR 误以为是细节而不敢滤除，最终画面充满“麻点/颗粒感”。</li>
+      </ul>
+
+      <h2 id="sec-2">2. RV1126B ISP35 的 30 个模块与 IQ JSON 文件结构</h2>
+      <p>
+        在本地 SDK 的 <code>atk_dlrv1126b_linux6.1_sdk/external/camera_engine_rkaiq/rkaiq/iqfiles/isp35/common/imx415_default_default.json</code>（约 1.9 MB）中，实测顶层结构包含以下核心节点：
+      </p>
+      <table>
+        <thead>
+          <tr><th>顶层 Key</th><th>职责说明</th><th>工程关注点</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>sensor_calib</code></td>
+            <td>传感器物理特性标定（分辨率、曝光时间转寄存器系数 <code>Time2Reg</code>、增益转寄存器模型 <code>Gain2Reg</code>、AGain/DGain 上下限）</td>
+            <td>必须与内核驱动 <code>imx415.c</code> 的寄存器公式 100% 一致，否则 AE 震荡或亮度跳变</td>
+          </tr>
+          <tr>
+            <td><code>module_calib</code></td>
+            <td>镜头模组静态物理参数（焦距、光圈 F 值、马达参数）</td>
+            <td>用于环境照度（Lux）换算与自动对焦/光圈控制</td>
+          </tr>
+          <tr>
+            <td><code>main_scene[]</code> → <code>sub_scene[]</code> → <code>scene_isp35</code></td>
+            <td>按场景（如 <code>normal/day</code>、<code>normal/night</code>、<code>hdr/day</code>）组织的 <strong>30 个 ISP35 算法参数块</strong></td>
+            <td>日常调优 95% 的修改都落在此节点下，每个动态表通常按 <code>ISO = 50, 100, 200, 400, 800, 1600, 3200, 6400...</code> 分档插值</td>
+          </tr>
+          <tr>
+            <td><code>sys_static_cfg</code></td>
+            <td>ISP 静态工作配置（如默认内存模式、模块初始使能策略）</td>
+            <td>一般保持芯片原厂默认值，不随意更改</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <p>实测验证 <code>scene_isp35</code> 下的全部 <strong>30 个模块键</strong>按流水线归类如下：</p>
+      <ul>
+        <li><strong>3A 与全局控制（3）</strong>：<code>ae_calib</code>（自动曝光）、<code>wb</code>（白平衡统计与增益）、<code>gain</code>（噪声估计增益图）；</li>
+        <li><strong>RAW 域预处理与去噪（8）</strong>：<code>blc</code>、<code>dpc</code>、<code>lsc</code>、<code>gic</code>、<code>bayertnr</code>、<code>mge</code>（HDR 融合）、<code>trans</code>（位宽转换）、<code>rgbir</code>（RGB-IR 专用传感器，IMX415 禁用）；</li>
+        <li><strong>RGB 域重建与色调（7）</strong>：<code>demosaic</code>、<code>cac</code>、<code>ccm</code>、<code>drc</code>、<code>gamma</code>、<code>histEQ</code>、<code>hsv</code>；</li>
+        <li><strong>YUV 域降噪、锐化与后处理（12）</strong>：<code>csm</code>（RGB→YUV 矩阵）、<code>texEst</code>（纹理估计）、<code>ynr</code>、<code>cnr</code>、<code>sharp</code>、<code>enh</code>（细节增强）、<code>cp</code>（亮度/对比度/饱和度）、<code>ie</code>（特效）、<code>colorAsGrey</code>（夜视黑白）、<code>cgc</code>（Full/Limited 色域范围压缩）、<code>ldc</code>（镜头几何畸变校正）、<code>postisp</code>。</li>
+      </ul>
+
+      <h2 id="sec-3">3. 回归项目：<code>imx415_default_default.json</code> 真实关键片段逐行剖析</h2>
+
+      <h3>3.1 传感器增益映射与 BLC 黑电平标定</h3>
+      <pre><code>// 路径：external/camera_engine_rkaiq/rkaiq/iqfiles/isp35/common/imx415_default_default.json
+"sensor_calib": {
+  "resolution": { "width": 3840, "height": 2160 },
+  "Gain2Reg": {
+    "GainMode": "EXPGAIN_MODE_NONLINEAR_DB",
+    "GainRegDBUnit": 0.3,
+    "GainRange": [1, 246.45, 16, 0, 1, 16, 3943]
+  },
+  "CISGainSet": {
+    "CISAgainRange":    { "Min": 1, "Max": 31.6 },
+    "CISDgainRange":    { "Min": 1, "Max": 125.9 },
+    "CISIspDgainRange": { "Min": 1, "Max": 4 }
+  }
+},
+"blc": {
+  "opMode": "RK_AIQ_OP_MODE_AUTO", "en": 1, "bypass": 0,
+  "stAuto": {
+    "dyn": [{
+      "obcPreTnr":  { "hw_blcC_obR_val": 200, "hw_blcC_obGr_val": 200,
+                      "hw_blcC_obGb_val": 200, "hw_blcC_obB_val": 200 },
+      "obcPostTnr": { "sw_blcT_obcPostTnr_en": 1, "sw_blcT_autoOB_offset": 4 }
+    }]
+  }
+}</code></pre>
+      <div class="callout info">
+        <strong>关键组件、字段与调用链路解析</strong>
+        <ul>
+          <li><strong><code>Gain2Reg</code> 与内核的契约</strong>：IMX415 硬件增益寄存器按 <code>0.3 dB/步</code> 对数编码（<code>G = 10^(reg × 0.3 / 20)</code>），因此这里声明 <code>EXPGAIN_MODE_NONLINEAR_DB</code> 且 <code>GainRegDBUnit = 0.3</code>。RKAIQ 算出的目标增益经此函数换算成寄存器值后，通过 <code>VIDIOC_S_CTRL(V4L2_CID_ANALOGUE_GAIN)</code> 写入 <code>imx415.c</code>；<code>CISAgainRange: 1~31.6</code> 恰好对应 30 dB 模拟增益，超出部分再自动拆分给数字增益 <code>CISDgainRange</code>（最大 42 dB）和 ISP 数字增益 <code>CISIspDgainRange</code>（最大 4×）。</li>
+          <li><strong><code>obcPreTnr = 200</code> 的物理由来</strong>：IMX415 12-bit RAW 的硬件黑电平基座就是 <code>0xC8 = 200</code>（10-bit 模式下对应 50）。ISP35 在进入 <code>BayerTNR</code> 前先减去 <code>obcPreTnr</code> 消除直流偏置，同时在 <code>BayerTNR</code> 后允许 <code>obcPostTnr</code>（<code>autoOB_offset = 4</code>）微调残余偏置，防止高增益下暗部因零点截断产生非对称噪声。</li>
+          <li><strong>失败/误配后果</strong>：若 <code>obcPreTnr</code> 设得偏小（如 160），画面暗部发灰泛雾且乘 AWB 增益后发紫；设得偏大（如 240），暗部细节被“一刀切”成死黑 0 值。</li>
+        </ul>
+      </div>
+
+      <h3>3.2 AE 自动曝光策略——彻底揭秘第 3.6 节暗室 30 fps 掉到 12.44 fps 的根因！</h3>
+      <p>
+        回想第 3.6 节实测：我们在暗室运行双摄 4K 采帧程序时，传感器并未丢帧，帧率却从 30 fps 降到了 12.44 fps。当时通过 <code>v4l2-ctl</code> 查到 <code>vblank</code> 被 3A 拉长到了 <code>3234</code>。现在直接翻开本板真实加载的 <code>ae_calib</code> JSON，真相白纸黑字写在里面：
+      </p>
+      <pre><code>"ae_calib": {
+  "commCtrl": {
+    "sw_aeT_algo_en": 1,
+    "sw_aeT_yRange_mode": "ae_yRange_full_mode",
+    "delay": { "sw_aeT_blackDelay_val": 2, "sw_aeT_whiteDelay_val": 2 },
+    "frmRate": { "sw_aeT_frmRate_mode": "ae_frmRate_auto_mode", "sw_aeT_frmRate_val": 0 },
+    "antiFlicker": {
+      "sw_aeT_antiFlicker_en": 1,
+      "sw_aeT_antiFlicker_freq": "ae_antiFlicker_50hz_freq",
+      "sw_aeT_antiFlicker_mode": "ae_antiFlicker_auto_mode"
+    }
+  },
+  "linAeCtrl": {
+    "sw_aeT_strategy_mode": "ae_strategy_lowlight_mode",
+    "route": {
+      "sw_aeT_route_len": 7,
+      "sw_aeT_time_dot": [0, 0.01, 0.03, 0.04, 0.1,  0.14, 0.14],
+      "sw_aeT_gain_dot": [1, 1,    16,   64,   128,  256,  512]
+    },
+    "dynSetpoint": {
+      "sw_aeT_expLevel_dot":    [0,  0.0001, 0.001, 0.01, 0.05, 0.5, 8],
+      "sw_aeT_dynSetpoint_dot": [30, 30,     30,    28,   24,   22,  18]
+    }
+  }
+}</code></pre>
+      <div class="callout info">
+        <strong>关键字段、控制逻辑与工程取舍解析</strong>
+        <ul>
+          <li><strong><code>frmRate</code> + <code>route.sw_aeT_time_dot</code>（暗室降帧根因）</strong>：<code>sw_aeT_frmRate_mode = "ae_frmRate_auto_mode"</code> 允许 AE 自动降帧（慢快门）。再看曝光路径 <code>sw_aeT_time_dot</code> 的后几个拐点：<code>0.03s → 0.04s → 0.10s → 0.14s</code>！当环境极暗且增益拉高后，为了控制噪点，RKAIQ 宁愿把曝光时间延长到 <code>0.08s ~ 0.14s</code>（对应 12.5 fps ~ 7.1 fps），于是主动通过 <code>V4L2_CID_VBLANK</code> 拉长帧周期 VTS！</li>
+          <li><strong>如何强制锁死 30 fps 不降帧？</strong>：在工业视觉/运动拼接场景若绝不允许降帧，只需将 <code>sw_aeT_frmRate_mode</code> 改为 <code>"ae_frmRate_fix_mode"</code>、<code>sw_aeT_frmRate_val</code> 设为 <code>30</code>，并把 <code>sw_aeT_time_dot</code> 最大值限制在 <code>0.030</code>（30 ms ≤ 33.3 ms）。代价是暗室只能靠更高增益提亮，噪声会相应增大——这就是画质与帧率的经典权衡。</li>
+          <li><strong><code>antiFlicker = 50hz</code></strong>：国内电网交流电 50 Hz，日光灯亮度按 100 Hz（周期 10 ms）闪烁。开启后 AE 会优先把曝光时间对齐到 <code>10ms, 20ms, 30ms</code> 的整数倍，消除画面横向滚动水波纹（Banding）。</li>
+          <li><strong><code>delay = 2</code></strong>：显式告知 AE 控制环路，写入传感器 I2C 的曝光/增益会在 <code>N+2</code> 帧才出现在统计图里，防止反馈环路在等待生效期间重复过调导致画面一亮一暗“呼吸效应”。</li>
+          <li><strong><code>dynSetpoint</code>（动态目标亮度）</strong>：极亮环境目标亮度 30，极暗环境（<code>expLevel = 8</code>）主动下压到 18，避免夜景被硬拉成“假白天”而噪点爆炸。</li>
+        </ul>
+      </div>
+
+      <h3>3.3 AWB 白平衡、BayerTNR 与 Sharp 纹理分级锐化</h3>
+      <pre><code>"wb": {
+  "awbStats": {
+    "hw_awbCfg_statsSrc_mode": "awbStats_btnrOut_mode",
+    "hw_awbCfg_lsc_en": 1, "hw_awbCfg_uvDct_en": 1, "hw_awbCfg_xyDct_en": 1,
+    "hw_awbCfg_ds_mode": "awbStats_ds_8x8"
+  }
+},
+"bayertnr": {
+  "en": 1, "bypass": 0,
+  "stAuto": { "sta": {
+    "hw_btnrCfg_pixDomain_mode": "btnr_pixLinearDomain_mode",
+    "transCfg": { "hw_btnrCfg_trans_mode": "btnr_pixInBw20b_mode", "hw_btnrCfg_trans_offset": 256 }
+  }}
+},
+"sharp": {
+  "opMode": "RK_AIQ_OP_MODE_AUTO", "en": 1, "bypass": 1,
+  "stAuto": {
+    "sta": { "locShpStrg_radiDist": { "hw_shpCfg_opticCenter_x": 0, "hw_shpCfg_opticCenter_y": 0 } },
+    "dyn": [{
+      "locShpStrg": {
+        "texRegion_clsfBaseTex": { "hw_shpT_flatRegion_maxThred": 100, "hw_shpT_edgeRegion_minThred": 180 }
+      }
+    }]
+  }
+}</code></pre>
+      <div class="callout info">
+        <strong>关键组件与算法意图解析</strong>
+        <ul>
+          <li><strong><code>awbStats_btnrOut_mode</code> + <code>hw_awbCfg_lsc_en = 1</code></strong>：AWB 统计点取在 <code>BayerTNR</code> 之后且启用了 LSC 校正，这意味着暗光噪点不会干扰白点统计，同时 UV/XY 双色度空间检测（<code>uvDct</code> + <code>xyDct</code>）可更准确区分“白墙在暖光下”和“真实黄色物体”。</li>
+          <li><strong><code>bayertnr</code> 的 20-bit 内部域</strong>：即便输入是 12-bit RAW，ISP35 内部也扩展到 20-bit 线性/对数域做时域加权递归滤波，避免低比特截断引入暗部色带（Banding）。</li>
+          <li><strong><code>sharp</code> 的两个亮点与一个发现</strong>：第一，通过实读本板默认 JSON 发现 <code>bypass = 1</code>——说明默认通用基线文件暂未激进锐化（开启时设 <code>bypass = 0</code> 即可生效）；第二，ISP35 的锐化不是全图“一刀切”，而是先用 <code>texRegion_clsfBaseTex</code> 把像素分成平坦区（&lt;100，不锐化以防放大噪点）、过渡区（100~180）和强边缘区（&gt;180，重点增强），再结合 <code>locShpStrg_radiDist</code> 距光学中心半径逐级衰减边缘锐化强度，防止广角镜头四角噪点炸裂。</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-4">4. 工业级 ISP 调优方法论：控制变量与黄金顺序</h2>
+      <p>
+        新手调 ISP 最常犯的错误是“看着手机样张同时改 5 个模块参数”，结果越调越怪、无法回退。标准工程流程必须遵循<strong>标定前置、控制变量、逐级解锁、先客观后主观</strong>四步法则：
+      </p>
+      <ol>
+        <li><strong>第一步：物理底盘标定（不可跳过）</strong>——先在暗箱拍全黑 RAW 标定 <code>BLC</code>，拍均匀漫射板（灯箱）标定 <code>LSC</code>（消除暗角和四角偏色），拍 24 色卡（D65/D50/CWF/A 四光源）标定 <code>AWB</code> 白点曲线与 <code>CCM</code> 矩阵。底盘不准，后面调任何风格都是空中楼阁。</li>
+        <li><strong>第二步：曝光与动态范围（AE → DRC → Gamma）</strong>——先锁死期望帧率策略（<code>frmRate</code> + <code>route</code>），再调 <code>dynSetpoint</code> 确定各照度目标亮度，最后在强逆光场景调 <code>DRC</code>（如 <code>sw_drcT_toneGain_maxLimit</code>）拉回暗部而不让亮部发灰。</li>
+        <li><strong>第三步：噪声与清晰度平衡（BayerTNR → YNR/CNR → Sharp）</strong>——固定照度档位（例如 ISO 100 / 800 / 3200 / 6400 分别拍摄 ISO12233 解析力卡与灰阶卡），先关掉 Sharp（<code>bypass=1</code>），调 <code>BayerTNR</code> 消时域闪烁（注意观察运动物体是否出现<strong>拖影/鬼影</strong>），再调 <code>YNR/CNR</code> 消彩噪，最后打开 <code>Sharp</code> 恢复细节。</li>
+        <li><strong>第四步：双摄一致性专项校准</strong>——开启 <code>CamGroup</code> 联动后，把双摄对准同一块大面积灰卡/白墙，分别抓图对比拼接重叠区的 Y/U/V 均值；若仍有轻微偏色，优先检查两颗镜头的 <code>LSC</code> 边缘色偏与模组个体差异，而不是去暴力改全局 AWB。</li>
+      </ol>
+
+      <h3>本地快速检查板端 IQ 配置的只读命令</h3>
+      <pre><code># 1. 查看板端当前所有可选 IQ 文件与大小
+ls -lh /etc/iqfiles/
+
+# 2. 确认 rkaiq_3A_server 启动参数中指定的 IQ 目录
+tr '\0' ' ' &lt; /proc/$(pidof rkaiq_3A_server)/cmdline; echo
+
+# 3. 实时查看 ISP35 硬件状态、当前曝光/增益与帧率统计
+cat /proc/rkisp-vir0 | head -n 35
+v4l2-ctl -d /dev/v4l-subdev5 --get-ctrl=exposure,analogue_gain,vertical_blanking</code></pre>
+      <div class="callout info">
+        <strong>命令用途、基线定量实测与调优 A/B 验收边界</strong>
+        <ul>
+          <li><code>/proc/&lt;pid&gt;/cmdline</code> 确认 3A 服务实际加载的 IQ 目录（本板默认 <code>/etc/iqfiles</code>），防止“改了 A 目录的 JSON，服务读的却是 B 目录”的低级乌龙；</li>
+          <li><strong>基线画质定量工具已实编上板验证</strong>：使用自编交叉编译工具 <a href="../examples/isp_metrics_ab.c"><code>examples/isp_metrics_ab.c</code></a> 已在实机采集并测得默认 <code>imx415_default_default.json</code> 下的基线指标（CAM0: <code>Y_mean=127.09, Noise_MAD=1.00, Sharpness_Lap=4.56, U=125.95, V=128.89, ClipHi/Lo=0.00%</code>；完整实机日志见第 4.3 节）。</li>
+          <li><strong>[待授权重启 3A 执行 IQ JSON A/B 实测]</strong>：向板端写入修改后的副本 IQ（例如放开 <code>sharp.bypass=0</code>、锁死 <code>ae_frmRate_fix_mode=30</code>）并重启 <code>rkaiq_3A_server</code> 跑 Before→After 数值对比涉及中断运行中的系统 3A 守护进程，将在获得明确重启授权后补充实测对照表（所有改动仅放 <code>/tmp/iqfiles_ab/</code>，不覆盖 <code>/etc/iqfiles/</code>，随时可一键回滚）。</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-5">5. 工程实战卡点、排查思路与解决记录</h2>
+      <table>
+        <thead>
+          <tr><th>现场卡点 / 异常现象</th><th>根因分析</th><th>排查路径与工程解决方案</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>卡点 1：修改了 JSON 参数重启 3A，画面完全没变化</strong></td>
+            <td>RKAIQ 按 <code>&lt;sensor&gt;_&lt;module&gt;_&lt;lens&gt;.json</code> 匹配文件名。DTS 中 <code>imx415</code> 声明为 <code>default</code>/<code>default</code>，所以实际加载的是 <code>imx415_default_default.json</code>，而非板端同目录下的 <code>imx415_ATKMC_V1_5.json</code>。</td>
+            <td>用 <code>ls -l /proc/$(pidof rkaiq_3A_server)/fd</code> 或打开 RKAIQ 日志（<code>export persist_camera_engine_log=0xff0</code>）确认真实打开的 JSON 文件名，确保只修改实际生效文件并备份原版。</td>
+          </tr>
+          <tr>
+            <td><strong>卡点 2：高增益夜景下运动人物出现明显“拖影/残影”</strong></td>
+            <td><code>BayerTNR</code> 时域权重（递归混合系数）给得太重，运动检测阈值（<code>mdWgt</code>）偏高，导致静止背景和运动目标被错误地按静止帧叠加。</td>
+            <td>打开 <code>BayerTNR</code> 调试输出（<code>sw_btnrT_dbgOut_en=1</code>, <code>btnr_dbgOut_mdWgt_mode</code>）直观观察运动掩码，调低高 ISO 档位的时域混合上限，把部分降噪压力分摊给空域 <code>YNR/CNR</code>。</td>
+          </tr>
+          <tr>
+            <td><strong>卡点 3：白墙拍出来偏绿或偏品红，且暗部泛紫</strong></td>
+            <td>暗部泛紫 90% 是 <code>BLC</code> 偏小导致黑电平直流偏置被 AWB 增益不等倍放大；整体偏绿常见于未校准 <code>CCM</code> 或 <code>AWB</code> 统计受大面积绿色植物干扰。</td>
+            <td>第一步盖上镜头盖抓一帧 RAW，检查 R/Gr/Gb/B 四通道均值是否等于 <code>obcPreTnr</code>（IMX415 12-bit 应约 200）；第二步在标准 D65 光源下放灰卡检查 RGB 三通道均值是否相等。</td>
+          </tr>
+          <tr>
+            <td><strong>卡点 4：画面边缘清晰度看似很高，但物体轮廓有一圈白边/黑边（Ringing）</strong></td>
+            <td><code>Sharp</code> 过度锐化，边缘过冲（Overshoot/Undershoot）限幅过宽，或平坦区阈值设得太低导致噪点被当边缘锐化。</td>
+            <td>提高 <code>hw_shpT_flatRegion_maxThred</code> 保护天空/墙面等平坦区，收紧过冲限幅，并在高 ISO 档位平滑衰减锐化强度。</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2 id="sec-6">6. 本节复盘</h2>
+
+      <details class="qa">
+        <summary>Q1：为什么黑电平校正（BLC）必须放在白平衡（AWB）之前，顺序颠倒会产生什么肉眼可见的缺陷？</summary>
+        <div class="qa-body">
+          传感器输出的 RAW 值实际是 <code>I_raw = I_signal + B0</code>（IMX415 12-bit 下 <code>B0 ≈ 200</code>）。若先乘白平衡增益 <code>(gR, gG, gB)</code>（典型日光下约 <code>(1.8, 1.0, 2.2)</code>），全黑无光区域（<code>I_signal = 0</code>）会变成 <code>(360, 200, 440)</code>；之后再统一减去 <code>200</code>，结果变成 <code>(160, 0, 240)</code>——R 与 B 通道残余大幅正值，导致画面暗部严重泛紫/品红。只有先减去 $B_0$ 使黑电平归零，再乘 AWB 增益，暗部才会保持纯黑中性。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：同样是 30 fps 的 Sensor 模式，为什么暗室里实测帧率会掉到 12 fps？在 ISP35 IQ 文件里如何控制这一行为？</summary>
+        <div class="qa-body">
+          本板 <code>imx415_default_default.json</code> 的 <code>ae_calib.commCtrl.frmRate.sw_aeT_frmRate_mode</code> 默认设为 <code>ae_frmRate_auto_mode</code>，且 <code>linAeCtrl.route.sw_aeT_time_dot</code> 允许曝光时间最长拉到 <code>0.14s</code>。暗室照度不足时，AE 优先拉长曝光时间（通过 <code>V4L2_CID_VBLANK</code> 拉大 VTS）换取更低增益与更少噪点。若业务要求硬实时锁死 30 fps，需将 <code>frmRate_mode</code> 改为 <code>ae_frmRate_fix_mode</code>（值 30）并限制 <code>time_dot</code> 上限 ≤ 0.030s，代价是暗光下必须依赖更高增益并承受更强噪声。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q3：为什么 BayerTNR（时域 3D 降噪）要在 Demosaic 之前做，而 YNR/CNR 和 Sharp 在 YUV 域做？</summary>
+        <div class="qa-body">
+          在 RAW 域中，相邻像素的噪声统计独立且符合严格的泊松-高斯噪声模型，时域多帧对齐融合能最干净地压制随机噪声而不引入彩色伪影；一旦经过 Demosaic 插值，单像素噪点会被扩散成相关性很强的彩色斑块。而在 YUV 域，亮度 Y 与色度 UV 解耦：人眼对色度高频不敏感，因此 CNR 可以大幅度平滑掉彩噪而不影响视觉清晰度；Sharp 只作用于亮度 Y 通道并结合纹理分类器，可避免锐化引入彩色镶边。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q4：在双摄全景拼接场景中，除了开启 CamGroup 联动，单颗模组的 ISP 参数哪个最容易导致拼接缝出现色差？</summary>
+        <div class="qa-body">
+          <strong>LSC（镜头阴影与边缘色偏校正）</strong>。双摄拼接的重叠区恰好位于左目最右侧边缘与右目最左侧边缘——这里正是广角镜头渐晕和 Color Shading 最严重的地方。即使 CamGroup 保证了双摄中心区域的曝光与白平衡完全一致，如果两颗镜头的 LSC 标定不准，左右画面在边缘重叠带仍会出现一亮一暗或一青一红的明显接缝。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="04-03-RKAIQ3A闭环与CamGroup联动.html">← 上一节：4.3 RKAIQ 3A 闭环与 CamGroup</a>
+        <a href="04-05-进阶-HDR与AIISP实测对照.html">下一节：4.5 [进阶] HDR 与 AI ISP 实测对照 →</a>
+      </div>
+    </main>
+  </div>
+
+  <script src="../assets/app.js"></script>
+</body>
+</html>

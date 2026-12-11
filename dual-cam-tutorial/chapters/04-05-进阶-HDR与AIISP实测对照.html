@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>4.5 [进阶] DOL-HDR 与 AI ISP 原理、源码及实测对照 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第四篇 · RKISP 与 Tuning</div>
+        <a class="nav-link" href="04-01-BayerRAW与NV12及噪声模型.html"><span>4.1 Bayer RAW、NV12 与噪声</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="04-02-RKISP驱动与虚拟通道复用.html"><span>4.2 RKISP 虚拟通道时分复用</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="04-03-RKAIQ3A闭环与CamGroup联动.html"><span>4.3 RKAIQ 3A 与 CamGroup</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="04-04-ISP35流水线与IQ调优实战.html"><span>4.4 ISP35 IQ 调优实战</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="04-05-进阶-HDR与AIISP实测对照.html"><span>4.5 [进阶] HDR 与 AI ISP</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="04-06-进阶-单路多流与动态照片.html"><span>4.6 [进阶] 单路多流与动态照片</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. 宽动态痛点与 DOL-HDR 物理原理</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 回归源码：IMX415 HDR_X2/X3 与寄存器约束</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. AI ISP 硬件架构与传统 ISP 的互补关系</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 板端硬件实证与当前镜像支持矩阵</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 工程实战卡点、排查思路与评估方法</span></a>
+        <a class="nav-link" href="#sec-6"><span>6. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第四篇：RKISP 驱动架构、双摄 3A 联动与 ISP Tuning / <strong>4.5 [进阶] DOL-HDR 与 AI ISP 原理、源码及实测对照</strong>
+      </div>
+
+      <section class="hero">
+        <h1>4.5 [进阶] DOL-HDR 与 AI ISP 原理、源码及实测对照</h1>
+        <p>
+          常规线性 ISP 面对两类极端光学场景始终捉襟见肘：<strong>强逆光大光比场景</strong>（例如从室内拍向阳光直射的窗外，光比超过 100 dB，单帧 12-bit 传感器注定要么亮部过曝死白、要么暗部漆黑）与<strong>极暗低照度场景</strong>（星光夜视下信噪比暴跌，传统 3D 降噪在“去噪”与“保纹理/不拖影”之间已达物理极限）。本节系统剖析应对这两大极限的工业级武器：<strong>Sony DOL-HDR（数字重叠宽动态）</strong>在 IMX415 驱动与 MIPI CSI-2 虚拟通道上的真实实现，以及 RV1126B 内置专用 <strong>AI ISP（<code>rkaiisp_hw</code>）</strong>的硬件架构与本板实测支持现状。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">[进阶] DOL-HDR_X2 / X3</span>
+          <span class="hero-tag">CSI-2 Virtual Channel (VC0/1/2)</span>
+          <span class="hero-tag">实证：rkaiisp_hw 775 MHz</span>
+          <span class="hero-tag">硬件就绪 vs 模型部署核验</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 通用原理：什么是 DOL-HDR（Digital Overlap HDR）？</h2>
+      <p>
+        单次线性曝光的动态范围受限于传感器像素满阱容量（Full Well Capacity）与读出噪声之比：IMX415 单帧线性动态范围约 66~72 dB，而晴天逆光场景动态范围常达 100~120 dB。<strong>多帧合成 HDR</strong>的思路直观——对同一场景同时拍摄“长曝光（保暗部细节）+ 短曝光（保亮部不过曝）”（2 帧 <code>HDR_X2</code>）或“长 + 中 + 短”（3 帧 <code>HDR_X3</code>），再在 ISP 的 <code>MGE（Merge）</code> 模块里在线性 RAW 域加权融合为 16~20 bit 高动态图像，最后由 <code>DRC</code> 压缩回 8-bit NV12。
+      </p>
+      <p>
+        但普通帧交替（Frame-interleaved）HDR 必须等长曝光整帧读完才开始拍短曝光，两帧间隔长达 16~33 ms，运动物体（车灯、行人）融合后会产生严重的<strong>彩色重影（Motion Ghosting）</strong>。Sony 的 <strong>DOL-HDR（Digital Overlap，行交错重叠曝光）</strong>解决了这一问题：
+      </p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 900 225" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 11.5px;">
+          <defs>
+            <marker id="arr45" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
+            </marker>
+          </defs>
+          <!-- Sensor DOL timing -->
+          <rect x="12" y="14" width="265" height="196" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.3"/>
+          <text x="144" y="34" text-anchor="middle" font-weight="bold" fill="#92400e">IMX415 传感器端（行交错曝光）</text>
+          <rect x="28" y="48" width="232" height="28" rx="4" fill="#fde68a" stroke="#b45309"/>
+          <text x="144" y="66" text-anchor="middle" fill="#78350f">Long (L)：由 FSC − SHR0 控制长积分</text>
+          <rect x="28" y="86" width="232" height="28" rx="4" fill="#fed7aa" stroke="#ea580c"/>
+          <text x="144" y="104" text-anchor="middle" fill="#9a3412">Short (S)：由 RHS1 − SHR1 控制短积分</text>
+          <text x="144" y="136" text-anchor="middle" fill="#475569">L 行与 S 行时间差缩小到几毫秒</text>
+          <text x="144" y="156" text-anchor="middle" fill="#475569">同一条 MIPI 4-Lane 总线分时传出：</text>
+          <rect x="34" y="168" width="102" height="26" rx="4" fill="#fef3c7" stroke="#d97706"/><text x="85" y="185" text-anchor="middle" font-weight="bold" fill="#92400e">包头 VC = 0 (L)</text>
+          <rect x="152" y="168" width="102" height="26" rx="4" fill="#ffedd5" stroke="#ea580c"/><text x="203" y="185" text-anchor="middle" font-weight="bold" fill="#9a3412">包头 VC = 1 (S)</text>
+
+          <!-- RKCIF Virtual Channel Demux -->
+          <rect x="322" y="14" width="248" height="196" rx="8" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.3"/>
+          <text x="446" y="34" text-anchor="middle" font-weight="bold" fill="#1e3a8a">MIPI CSI-2 + RKCIF 硬件拆包</text>
+          <rect x="340" y="54" width="212" height="44" rx="6" fill="#dbeafe" stroke="#2563eb"/>
+          <text x="446" y="73" text-anchor="middle" font-weight="bold" fill="#1e3a8a">VC0 → rkcif_mipi_id0 (DMA wr0)</text>
+          <text x="446" y="90" text-anchor="middle" fill="#475569">独立写入 DDR 长曝光帧缓冲</text>
+          <rect x="340" y="114" width="212" height="44" rx="6" fill="#e0e7ff" stroke="#4f46e5"/>
+          <text x="446" y="133" text-anchor="middle" font-weight="bold" fill="#3730a3">VC1 → rkcif_mipi_id1 (DMA wr2)</text>
+          <text x="446" y="150" text-anchor="middle" fill="#475569">独立写入 DDR 短曝光帧缓冲</text>
+          <text x="446" y="186" text-anchor="middle" fill="#475569">注：MIPI 带宽翻倍（891→1782 Mbps）</text>
+
+          <!-- RKISP MGE + DRC -->
+          <rect x="615" y="14" width="272" height="196" rx="8" fill="#ecfdf5" stroke="#10b981" stroke-width="1.3"/>
+          <text x="751" y="34" text-anchor="middle" font-weight="bold" fill="#065f46">RKISP35 硬件 HDR 融合与压缩</text>
+          <rect x="633" y="52" width="236" height="40" rx="6" fill="#d1fae5" stroke="#059669"/>
+          <text x="751" y="69" text-anchor="middle" font-weight="bold" fill="#065f46">readback 同步读入 L + S 同帧号 RAW</text>
+          <text x="751" y="85" text-anchor="middle" fill="#475569">经 BLC / BayerTNR 后送入 MGE</text>
+          <rect x="633" y="104" width="236" height="40" rx="6" fill="#a7f3d0" stroke="#047857"/>
+          <text x="751" y="121" text-anchor="middle" font-weight="bold" fill="#065f46">MGE 运动去鬼影 + 20-bit 融合</text>
+          <text x="751" y="137" text-anchor="middle" fill="#475569">亮区取 S、暗区取 L、运动区偏向 S</text>
+          <rect x="633" y="156" width="236" height="40" rx="6" fill="#d1fae5" stroke="#059669"/>
+          <text x="751" y="173" text-anchor="middle" font-weight="bold" fill="#065f46">DRC 动态范围压缩 → 8-bit NV12</text>
+          <text x="751" y="189" text-anchor="middle" fill="#475569">输出给 MainPath / RKVPSS / 编码</text>
+
+          <line x1="277" y1="80" x2="320" y2="80" stroke="#2563eb" stroke-width="1.6" marker-end="url(#arr45)"/>
+          <line x1="277" y1="138" x2="320" y2="138" stroke="#4f46e5" stroke-width="1.6" marker-end="url(#arr45)"/>
+          <line x1="570" y1="104" x2="613" y2="104" stroke="#059669" stroke-width="1.6" marker-end="url(#arr45)"/>
+        </svg>
+      </div>
+
+      <p>
+        <strong>三个关键硬约束必须牢记：</strong>
+      </p>
+      <ul>
+        <li><strong>MIPI 链路带宽翻倍（或三倍）</strong>：同一帧时间内要传出两张 4K 12-bit 图像，4-Lane 速率必须从线性模式的 <code>891 Mbps/lane</code> 跃升到 <code>1782 Mbps/lane</code>（HDR_X2），对 FPC 排线阻抗匹配与信号完整性考验骤增；</li>
+        <li><strong>必须走 DDR 回读（Readback）模式</strong>：在线直通模式（On-the-fly）来不及缓存一整帧长曝光等待短曝光对齐，因此 RKCIF 必须按 MIPI 协议包头的 <strong>Virtual Channel ID（<code>VC0 / VC1 / VC2</code>）</strong>把长、中、短帧拆进独立的 DDR 缓冲队列，再由 RKISP 同步拉取合并；</li>
+        <li><strong>双摄同开 4K HDR 的硬件瓶颈</strong>：单颗 RV1126B 的物理 ISP 像素吞吐与 DDR 带宽有限，双摄同时开 4K@30fps HDR_X2 相当于每秒处理 <strong>4 路 4K RAW 写入 + 4 路 4K RAW 回读 + 2 路 4K NV12 写出</strong>，极易触发 DDR 带宽饱和或 ISP 时分复用超时，因此双摄 HDR 通常需降帧率（如 20 fps）或降分辨率评估。</li>
+      </ul>
+
+      <h2 id="sec-2">2. 回归项目源码：IMX415 驱动中的 HDR 模式表与寄存器原子约束</h2>
+      <p>
+        翻开本地 SDK 的 <code>kernel-6.1/drivers/media/i2c/imx415.c</code>（L1207–L1258），可以看到原厂已经为 IMX415 完整适配了 <code>HDR_X2</code>（30 fps）和 <code>HDR_X3</code>（20 fps）模式表：
+      </p>
+      <pre><code>// kernel-6.1/drivers/media/i2c/imx415.c (L1207-L1258 节选)
+{   /* 4K 12-bit 2帧 DOL-HDR @ 30fps */
+    .bus_fmt = MEDIA_BUS_FMT_SGBRG12_1X12,
+    .width = 3864, .height = 2192,
+    .max_fps = { .numerator = 10000, .denominator = 300000 },
+    .exp_def = 0x08CA * 2 - 0x0d90,
+    .hts_def = 0x0226 * IMX415_4LANES * 2,
+    /* IMX415 HDR mode T-line is half of Linear mode,
+     * make vts double(that is FSC) to workaround. */
+    .vts_def = 0x08CA * 2,
+    .reg_list = imx415_hdr2_12bit_3864x2192_1782M_regs,
+    .hdr_mode = HDR_X2,
+    .mipi_freq_idx = 3,          /* 对应 1782 Mbps 速率档 */
+    .bpp = 12,
+    .vc[PAD0] = 1,
+    .vc[PAD1] = 0,               /* Long  -> csi wr0 (VC0) */
+    .vc[PAD2] = 1,
+    .vc[PAD3] = 1,               /* Short -> csi wr2 (VC1) */
+},
+{   /* 4K 12-bit 3帧 DOL-HDR @ 20fps */
+    .bus_fmt = MEDIA_BUS_FMT_SGBRG12_1X12,
+    .width = 3864, .height = 2192,
+    .max_fps = { .numerator = 10000, .denominator = 200000 },
+    .vts_def = 0x0696 * 4,       /* 3帧 HDR 下 FSC = 4 * VMAX */
+    .reg_list = imx415_hdr3_12bit_3864x2192_1782M_regs,
+    .hdr_mode = HDR_X3,
+    .mipi_freq_idx = 3,
+    .vc[PAD1] = 1,               /* Middle -> VC1 */
+    .vc[PAD2] = 0,               /* Long   -> VC0 */
+    .vc[PAD3] = 2,               /* Short  -> VC2 */
+}</code></pre>
+      <div class="callout info">
+        <strong>关键结构、字段与调用链路解析</strong>
+        <ul>
+          <li><strong><code>vc[PAD0..3]</code> 虚拟通道映射表</strong>：这是 Rockchip 扩展的 <code>RKMODULE_GET_VC_FMT_INFO</code> / <code>RKMODULE_GET_HDR_CFG</code> 关键元数据。<code>rkcif</code> 在 <code>stream_on</code> 时调用 subdev ioctl 查询此数组，自动将 MIPI 接收端不同 VC 编号路由到 <code>rkcif_mipi_id0/1/2</code> 三个独立 DMA 写通道。</li>
+          <li><strong><code>vts_def = 0x08CA * 2</code>（FSC 帧周期概念）</strong>：在 DOL-HDR 模式下，IMX415 一条水平行扫描周期（1H / T-line）缩短为线性模式的一半，以在相同 33.3 ms 内交错读出两幅图像，因此驱动里用总行数 <strong>FSC（Frame Sync Counter）</strong>代替传统 VMAX。</li>
+          <li><strong><code>mipi_freq_idx = 3</code>（1782 Mbps）</strong>：注意对比第 3.5 节线性模式仅需 <code>mipi_freq_idx = 1</code>（891 Mbps），开 HDR 后速率直接翻倍；如果硬件排线过长或无屏蔽，会立刻在 <code>dmesg</code> 报 <code>CSI2 DPHY ECC/CRC error</code>。</li>
+        </ul>
+      </div>
+
+      <h3>核心难点：<code>imx415_set_hdrae_3frame()</code> 如何防帧撕裂与寄存器非法碰撞？</h3>
+      <p>
+        在线性模式下，3A 只需通过标准 V4L2 控件下发一个 <code>exposure</code> 和一个 <code>analogue_gain</code>；但在 HDR 模式下，长/中/短三路曝光和三路增益必须<strong>在同一帧 VSYNC 原子生效</strong>，且必须严格满足 Sony 传感器硬件时序不等式（否则传感器读出逻辑直接锁死花屏）。来看 <code>imx415.c</code>（L1751–L1845）的真实实现：
+      </p>
+      <pre><code>// kernel-6.1/drivers/media/i2c/imx415.c (L1751-L1845 核心精简)
+static int imx415_set_hdrae_3frame(struct imx415 *imx415,
+                                   struct preisp_hdrae_exp_s *ae)
+{
+    /* 1. 未开流前收到 3A 初始曝光：先缓存，等 stream_on 后再写入 */
+    if (!imx415->has_init_exp &amp;&amp; !imx415->streaming) {
+        imx415->init_hdrae_exp = *ae;
+        imx415->has_init_exp = true;
+        return 0;
+    }
+
+    /* 2. 开启传感器 Group Hold：挂起寄存器更新，确保全部写完后在下一个 VSYNC 原子生效 */
+    ret = imx415_write_reg(client, IMX415_GROUP_HOLD_REG,
+                           IMX415_REG_VALUE_08BIT, IMX415_GROUP_HOLD_START);
+
+    /* 3. 写入长(LF)/中(SF1)/短(SF2)三路独立模拟增益 */
+    ret |= imx415_write_reg(client, IMX415_LF_GAIN_REG_H,  ..., IMX415_FETCH_GAIN_H(l_a_gain));
+    ret |= imx415_write_reg(client, IMX415_SF1_GAIN_REG_H, ..., IMX415_FETCH_GAIN_H(m_a_gain));
+    ret |= imx415_write_reg(client, IMX415_SF2_GAIN_REG_H, ..., IMX415_FETCH_GAIN_H(s_a_gain));
+
+    /* 4. 严格按 Sony DOL 硬件不等式对齐 FSC / SHR0 / RHS1 / SHR1 / RHS2 / SHR2：
+     *   FSC  = 6n;            SHR0 = 3n  且 RHS2 + 13 &lt;= SHR0 &lt;= FSC - 12
+     *   RHS1 = 6n + 1;        SHR1 = 3n + 1 且 13 &lt;= SHR1 &lt;= RHS1 - 12
+     *   RHS2 = 6n + 2;        SHR2 = 3n + 2 且 RHS1 + 13 &lt;= SHR2 &lt;= RHS2 - 12
+     */
+    fsc  = imx415->cur_vts / 6 * 6;
+    shr0 = fsc - l_exp_time;
+    rhs1 = (SHR1_MIN_X3 + m_exp_time + 5) / 6 * 6 + 1;
+    ...
+    /* 5. 全部 SHR/RHS 写完后释放 Group Hold（IMX415_GROUP_HOLD_END） */
+}</code></pre>
+      <div class="callout info">
+        <strong>关键机制、调用链与防踩坑解析</strong>
+        <ul>
+          <li><strong>调用路径</strong>：用户态 RKAIQ HDR AE 算法打包 <code>struct preisp_hdrae_exp_s</code>（包含长/中/短三路曝光与增益），通过私有 ioctl <code>PREISP_CMD_SET_HDRAE_EXP</code> 下发给 <code>/dev/v4l-subdev5</code> → <code>imx415_ioctl()</code> → <code>imx415_set_hdrae()</code> / <code>imx415_set_hdrae_3frame()</code>。</li>
+          <li><strong><code>IMX415_GROUP_HOLD_REG</code>（组保持锁）的必要性</strong>：6 组增益 + 5 组 SHR/RHS 要发二十多个 I2C 字节，耗时约 1~2 ms。如果没有 Group Hold 锁住，万一写到一半恰好跨过帧同步 VSYNC，就会出现“长曝光用了新值、短曝光还用旧值”的惨烈闪烁帧（单帧过曝闪白）。</li>
+          <li><strong><code>RHS1(n+1) &gt;= RHS1(n) + BRL*3 - FSC + 3</code></strong>：DOL-HDR 的读出指针 <code>RHS1/RHS2</code> 每一帧的跳变幅度受限于传感器有效行数（BRL）与帧周期（FSC），超过步长限制会造成前后两帧读出区重叠覆盖，画面直接撕裂错行——驱动里专门做了 <code>rhs1_change_limit</code> 限幅保护。</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-3">3. AI ISP 硬件架构：为什么 RV1126B 要在传统 ISP 旁放一颗专用 AI ISP？</h2>
+      <p>
+        在极暗（&lt; 0.1 Lux）环境下，高增益带来极强的空间+时间复合噪声，传统基于固定数学滤波器的 <code>BayerTNR</code>（RAW 时域降噪）和 <code>YNR</code> 面临天然矛盾：滤波核调大，草地/人脸纹理全部糊掉；滤波核调小，画面雪花噪点翻滚。
+      </p>
+      <p>
+        RV1126B 在片内集成了一颗独立硬件加速引擎——<strong><code>rkaiisp_hw</code>（基址 <code>0x21fa0000</code>）</strong>，专门用于把<strong>轻量级深度学习去噪神经网络（AI-BNR / AI-TNR）直接嵌入到 ISP 硬件流水线中</strong>，取代或增强传统 Bayer 域降噪模块。
+      </p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 900 175" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 11.5px;">
+          <defs>
+            <marker id="arr45b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
+            </marker>
+          </defs>
+          <rect x="14" y="34" width="170" height="80" rx="8" fill="#fffbeb" stroke="#d97706"/>
+          <text x="99" y="64" text-anchor="middle" font-weight="bold" fill="#92400e">RKCIF / ISP 前段</text>
+          <text x="99" y="84" text-anchor="middle" fill="#475569">高噪声 Bayer RAW</text>
+          <text x="99" y="102" text-anchor="middle" fill="#64748b">(低照度高 ISO)</text>
+
+          <rect x="234" y="18" width="236" height="114" rx="8" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.6"/>
+          <text x="352" y="42" text-anchor="middle" font-weight="bold" fill="#5b21b6">专用硬件：rkaiisp_hw (21fa0000)</text>
+          <text x="352" y="62" text-anchor="middle" fill="#475569">核心时钟 775 MHz · 独立 IOMMU Group 7</text>
+          <text x="352" y="82" text-anchor="middle" fill="#475569">节点：/dev/media0 · /dev/v4l-subdev0</text>
+          <text x="352" y="102" text-anchor="middle" fill="#6d28d9">加载传感器专属 .aiisp 网络权重</text>
+          <text x="352" y="120" text-anchor="middle" fill="#64748b">零拷贝接管 RAW 域智能降噪 (不占通用 NPU)</text>
+
+          <rect x="520" y="34" width="180" height="80" rx="8" fill="#ecfdf5" stroke="#10b981"/>
+          <text x="610" y="64" text-anchor="middle" font-weight="bold" fill="#065f46">RKISP35 后段流水线</text>
+          <text x="610" y="84" text-anchor="middle" fill="#475569">Demosaic / CCM / DRC</text>
+          <text x="610" y="102" text-anchor="middle" fill="#475569">Gamma / Sharp → NV12</text>
+
+          <rect x="742" y="34" width="144" height="80" rx="8" fill="#eff6ff" stroke="#3b82f6"/>
+          <text x="814" y="64" text-anchor="middle" font-weight="bold" fill="#1e3a8a">通用 RKNPU</text>
+          <text x="814" y="84" text-anchor="middle" fill="#475569">保持空闲，专注</text>
+          <text x="814" y="102" text-anchor="middle" fill="#475569">目标检测 / 视觉 AI</text>
+
+          <line x1="184" y1="74" x2="232" y2="74" stroke="#7c3aed" stroke-width="1.6" marker-end="url(#arr45b)"/>
+          <line x1="470" y1="74" x2="518" y2="74" stroke="#059669" stroke-width="1.6" marker-end="url(#arr45b)"/>
+          <line x1="700" y1="74" x2="740" y2="74" stroke="#3b82f6" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#arr45b)"/>
+          <text x="450" y="158" text-anchor="middle" fill="#475569">架构优势：AI ISP 仅替换“去噪重建”这一最难环节，曝光/色彩/色调仍由成熟 ISP35 与 RKAIQ 精准接管</text>
+        </svg>
+      </div>
+
+      <h2 id="sec-4">4. 板端硬件实证：核验本板 AI ISP 硬件、驱动与模型资产现状</h2>
+      <p>
+        我们直接在当前 RV1126B 实机上检查了 <code>/dev/media0</code>、<code>/proc/rkaiisp-vir0</code> 以及根文件系统中的 <code>.aiisp</code> 模型资产，结果必须如实区分<strong>“硬件与内核驱动已就绪”</strong>和<strong>“当前默认镜像尚未预置模型文件”</strong>两个层面：
+      </p>
+      <pre><code># 实机只读核验输出（RV1126B Linux 6.1.141）
+$ media-ctl -d /dev/media0 -p
+driver          rkaiisp-vir0
+model           rkaiisp0
+bus info        platform:rkaiisp-vir0
+- entity 1: rkaiisp        -&gt; /dev/video0
+- entity 4: rkaiisp-subdev -&gt; /dev/v4l-subdev0
+
+$ cat /proc/rkaiisp-vir0
+rkaiisp-vir0       Version:v00.01.01
+clk_aiisp_core     775000000      # 专用核心已配好 775 MHz 时钟
+aclk_aiisp         500000000
+hclk_aiisp         148500000
+interrupt          wrend cnt:0 buserr cnt:0   # 当前未触发任何推理任务
+execute algo       0
+model runcnt       0
+max runcnt         8
+para size          16384
+hw: is_single      1              # 单硬件实例
+
+$ find /oem /etc /usr -iname '*aiisp*' 2&gt;/dev/null
+(无输出 —— 当前默认 Buildroot 根文件系统未打包 .aiisp 模型权重文件)</code></pre>
+      <div class="callout info">
+        <strong>板端实测结论与状态矩阵</strong>
+        <ul>
+          <li><strong>硬件与内核驱动状态（已实机验证通过）</strong>：<code>rkaiisp_hw 21fa0000.rkaiisp</code> 与虚拟设备 <code>rkaiisp-vir0</code>（<code>v00.01.01</code>）已完整 Probe 并注册了 <code>/dev/media0</code>、<code>/dev/video0</code> 与 <code>/dev/v4l-subdev0</code>，且第 4.3 节中观察到 <code>rkaiq_3A_server</code>（PID 572）已经以开放句柄持有了 <code>/dev/v4l-subdev0</code>。</li>
+          <li><strong>模型权重资产状态（已核验缺失）</strong>：当前出厂根文件系统下未部署 RV1126B 专属的 <code>.aiisp</code> 模型二进制文件（本地 SDK <code>external/camera_engine_rkaiq/rkaiq/algos/aiisp/aiisp_relate/</code> 中仅有供参考的其他平台文件如 <code>rk3576_imx415_tnr.aiisp</code>，不可直接跨芯片强加载）。</li>
+          <li><strong>开启前提</strong>：要在本板真正对比 AI ISP 开启前后的画质与延迟，需向芯片原厂/模组厂获取针对 <strong>RV1126B + IMX415</strong> 标定编译的 <code>.aiisp</code> 模型包，并在 IQ JSON 中开启 <code>aiisp</code> / <code>bayertnr</code> 对应联调开关，重启 3A 服务后观察 <code>/proc/rkaiisp-vir0</code> 中 <code>wrend cnt</code> 随帧递增及 <code>frm hdltime</code> 耗时。</li>
+        </ul>
+      </div>
+
+      <h3>常规线性 ISP vs DOL-HDR vs AI ISP 工程选型对照表</h3>
+      <table>
+        <thead>
+          <tr><th>维度</th><th>常规线性 ISP35（当前基线）</th><th>DOL-HDR（<code>HDR_X2</code>）</th><th>AI ISP（<code>rkaiisp_hw</code>）</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>核心解决场景</strong></td><td>常规光照、双摄 4K 全景拼接主力模式</td><td>强逆光、隧道口、车灯大光比（&gt;100 dB）</td><td>极暗星光夜视（&lt; 0.1 Lux）降噪保纹理</td></tr>
+          <tr><td><strong>MIPI 带宽需求</strong></td><td>4-Lane 891 Mbps/lane（余量充足）</td><td>4-Lane 1782 Mbps/lane（翻倍）</td><td>同线性模式 891 Mbps/lane</td></tr>
+          <tr><td><strong>DDR 带宽与延迟</strong></td><td>最低（支持直通或单帧回读）</td><td>显著增高（长短帧双写双读）</td><td>中等增加（AI 引擎额外读写 RAW 与权重）</td></tr>
+          <tr><td><strong>典型副作用</strong></td><td>强逆光过曝、极暗高增益涂抹</td><td>高速运动边缘可能产生鬼影/条纹</td><td>受限于 <code>hw: is_single=1</code> 算力，双摄 4K 并发需实测 <code>frm hdltime</code></td></tr>
+          <tr><td><strong>本板当前验证状态</strong></td><td>双路 4K 实机验证通过</td><td>内核驱动模式表已就绪；需配合 HDR IQ 与排线实测</td><td>硬件与驱动就绪（775 MHz）；需补齐 RV1126B 专属模型文件</td></tr>
+        </tbody>
+      </table>
+
+      <h2 id="sec-5">5. 工程实战卡点、排查思路与 A/B 评估规范</h2>
+      <table>
+        <thead>
+          <tr><th>现场卡点</th><th>根因分析</th><th>排查与解决思路</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>卡点 1：切换 <code>HDR_X2</code> 后无图像，<code>dmesg</code> 狂刷 CSI2 错误</strong></td>
+            <td>MIPI 速率从 891 Mbps 升至 1782 Mbps，信号衰减或 D-PHY 时序余量不足，或者 RKCIF 未能正确收到 VC0/VC1 两路包。</td>
+            <td>先检查 <code>/proc/rkcif-mipi-lvds</code> 观察 <code>id0</code> 和 <code>id1</code> 的帧计数是否同步递增；若只有 <code>id0</code> 有帧、<code>id1</code> 为 0，说明传感器 VC 映射或寄存器表未生效；若报错 CRC/ECC，则先切到 1080p HDR_X2（891 Mbps，驱动 L1294）做二分隔离。</td>
+          </tr>
+          <tr>
+            <td><strong>卡点 2：HDR 模式下画面出现亮暗交替的周期性闪烁</strong></td>
+            <td>长/短帧曝光比例（Ratio）抖动过大，或 <code>Group Hold</code> 寄存器未生效导致 L/S 生效帧错位 1 帧。</td>
+            <td>检查驱动 <code>imx415_set_hdrae</code> 中 Group Hold 起止寄存器写入返回值，并在 IQ 的 <code>hdrAeCtrl</code> 中收紧曝光比平滑阻尼系数。</td>
+          </tr>
+          <tr>
+            <td><strong>卡点 3：强行把 RK3576 的 <code>.aiisp</code> 文件拷到 RV1126B 加载失败</strong></td>
+            <td>不同 SoC 的 AI ISP 硬件版本与算子指令集不同（RV1126B 为 <code>v00.01.01</code>），模型二进制格式与 <code>para size</code>（16384）严格绑定芯片架构。</td>
+            <td>务必核对原厂发布的 RV1126B 配套 SDK 模型包版本，并通过 <code>/proc/rkaiisp-vir0</code> 核查 <code>buserr cnt</code> 与 <code>frm_oversdtim_cnt</code> 是否为 0。</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2 id="sec-6">6. 本节复盘</h2>
+
+      <details class="qa">
+        <summary>Q1：为什么 DOL-HDR 必须依赖 MIPI CSI-2 的 Virtual Channel（虚拟通道）机制，而不是把长短帧拼成一张两倍高的图？</summary>
+        <div class="qa-body">
+          在 DOL-HDR 中，长曝光行和短曝光行是按行实时交错输出（例如 L0, S0, L1, S1...）以最小化两帧时间差、抑制运动鬼影。如果不用 MIPI CSI-2 协议包头里的 2-bit Virtual Channel ID（VC0/VC1/VC2）打标签，接收端 RKCIF 无法靠硬件直接把交错到达的数据行分流进各自独立的 DDR 帧缓冲区，软件二次拆包会耗尽 CPU 内存带宽。借助 VC 标识，RKCIF 的 <code>id0/id1/id2</code> 硬件 DMA 通道可零 CPU 干预完成多帧并行落盘。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：IMX415 驱动在 HDR 曝光更新中为什么要写入 <code>IMX415_GROUP_HOLD_REG</code>，且为什么对 <code>RHS1 / SHR0</code> 有 <code>6n+1 / 3n</code> 的取模约束？</summary>
+        <div class="qa-body">
+          写入 <code>GROUP_HOLD</code> 是为了实现<strong>事务级原子更新</strong>：多达十余个增益和快门寄存器通过慢速 I2C 逐字节下发，若中途撞上 VSYNC 帧同步，会导致同一帧内长曝光与短曝光参数错代、画面瞬间闪白。而 <code>FSC=6n</code>、<code>SHR0=3n</code>、<code>RHS1=6n+1</code> 等约束来源于 Sony 传感器内部行交错读出状态机的硬件时隙分配——每个有效读出周期按固定模数交错调度 L/M/S 三路行指针，违反约束会引发读出指针碰撞导致花屏或停流。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q3：RV1126B 的 AI ISP 和通用 RKNPU 有什么区别？为什么不直接用 RKNPU 做图像去噪？</summary>
+        <div class="qa-body">
+          从实机 <code>/proc/rkaiisp-vir0</code> 和 <code>/proc/rknpu</code> 可见，<code>rkaiisp_hw</code> 是独立挂载在 ISP 流水线旁的专用硬件加速核（775 MHz，独立 IOMMU Group 7），直接面向 <strong>Bayer RAW 域</strong>进行零拷贝低延迟降噪。如果把 4K RAW 拷贝到用户态再喂给通用 RKNPU 推理后再送回 ISP，不仅内存往返带宽与端到端延迟不可接受，而且会抢占业务侧目标检测/视觉识别所需的 NPU 算力。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="04-04-ISP35流水线与IQ调优实战.html">← 上一节：4.4 ISP35 流水线与 IQ 调优实战</a>
+        <a href="04-06-进阶-单路多流与动态照片.html">下一节：4.6 [进阶] 单路多流与动态照片架构 →</a>
+      </div>
+    </main>
+  </div>
+
+  <script src="../assets/app.js"></script>
+</body>
+</html>
