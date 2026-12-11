@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>9.3 Camera / ISP / 多媒体岗高频面试问答 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+    .tag-co { display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 99px; background: #fee2e2; color: #991b1b; font-weight: 600; margin-left: 6px; vertical-align: middle; }
+    .tag-co.blue { background: #dbeafe; color: #1e40af; }
+    .tag-co.green { background: #dcfce7; color: #166534; }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">面试八股</span>
+        </div>
+        <p class="brand-sub">大厂核心岗位高频问答 · 影石 / 大疆 / 拓竹 / 华为</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="../code-viewer.html"><span>自研源码与调优实验室</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第九篇 · 大厂岗位高频面试问答</div>
+        <a class="nav-link" href="09-01-Linux底软内核岗高频问答.html"><span>9.1 底软 / 内核岗（调度/内存/FS）</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-02-驱动开发与BSP岗高频问答.html"><span>9.2 驱动开发 / BSP 岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="09-03-Camera与多媒体岗高频问答.html"><span>9.3 Camera / ISP / 多媒体岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-04-嵌入式软件与调优岗高频问答.html"><span>9.4 嵌入式软件 / C / 调优岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-05-双摄全景项目深挖与场景题.html"><span>9.5 项目深挖与故障场景追问</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节考点导航</div>
+        <a class="nav-link" href="#sec-1"><span>1. V4L2 / Media Controller / VB2 与 DMA-BUF</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. Sensor、MIPI CSI-2 与无出图排错</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. ISP 流水线、3A 算法与双摄全景拼接</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 视频编解码、低延迟图传与音画同步</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第九篇：大厂核心岗位高频面试问答（影石 / 大疆 / 拓竹 / 华为） / <strong>9.3 Camera / ISP / 多媒体岗高频面试问答</strong>
+      </div>
+
+      <section class="hero">
+        <h1>9.3 Camera / ISP / 多媒体岗高频面试问答</h1>
+        <p>
+          <strong>影石 Insta360、大疆 DJI、海康/大华、小米/OPPO 影像团队</strong> 的绝对核心赛道。这类公司不满足于“会调现成 SDK”，而是要求候选人能从 <strong>Sensor 光电转换 → MIPI CSI-2 物理层 → V4L2/VB2/DMA-BUF → ISP 3A 与画质 → 多摄硬同步/全景拼接 → 低延迟 H.265/RTSP 推流</strong> 画出完整数据流，并在带宽、帧率、画质与端到端延迟之间做出量化权衡。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">王牌赛道：影石 / 大疆 / 安防 / 手机影像</span>
+          <span class="hero-tag">全链路：V4L2 · MIPI · ISP · 全景 · VENC</span>
+          <span class="hero-tag">直连本指南第 3~6 篇实机验证</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. V4L2 / Media Controller / VB2 与 DMA-BUF</h2>
+
+      <details class="qa" open>
+        <summary>Q1：请完整口述应用层使用 V4L2 采集视频帧的 9 步标准 <code>ioctl</code> 流程？VB2 内部有哪三条缓冲队列？ <span class="tag-co">影石/大疆必考</span></summary>
+        <div class="qa-body">
+          <p><strong>9 步标准流程（对照自研 <a href="../code-viewer.html?file=examples/dual_v4l2_cap.c"><code>dual_v4l2_cap.c</code></a>）</strong>：</p>
+          <ol>
+            <li><code>open("/dev/videoX")</code> → <code>VIDIOC_QUERYCAP</code> 查能力（确认 <code>V4L2_CAP_VIDEO_CAPTURE_MPLANE</code>）；</li>
+            <li><code>VIDIOC_S_FMT</code> 设分辨率与像素格式（如 <code>3840×2160 NV12</code>，注意驱动返回真实 <code>bytesperline</code>）；</li>
+            <li><code>VIDIOC_REQBUFS</code> 向内核 VB2 申请 <code>N</code> 块缓冲（如 4 块，<code>V4L2_MEMORY_MMAP / DMABUF</code>）；</li>
+            <li><code>VIDIOC_QUERYBUF</code> + <code>mmap()</code>（或 <code>VIDIOC_EXPBUF</code> 导出 DMABUF fd）；</li>
+            <li>循环 <code>VIDIOC_QBUF</code> 把空缓冲全部压入驱动；</li>
+            <li><code>VIDIOC_STREAMON</code> 启动 Sensor → D-PHY → VICAP → ISP 全链路；</li>
+            <li><code>poll() / epoll()</code> 阻塞等待帧就绪 → <code>VIDIOC_DQBUF</code> 取出满帧缓冲（读取内核 <code>buf.timestamp</code>）；</li>
+            <li>零拷贝消费完毕后立即 <code>VIDIOC_QBUF</code> 归还缓冲；</li>
+            <li>退出时 <code>VIDIOC_STREAMOFF</code> → <code>munmap</code> → <code>REQBUFS(count=0)</code> → <code>close()</code>。</li>
+          </ol>
+          <p><strong>VB2 内部三队列状态流转</strong>：<code>queued_list</code>（用户 <code>QBUF</code> 交进来的） → <code>buf_queue</code> 回调交给驱动硬件 DMA 写 → DMA 完成中断调用 <code>vb2_buffer_done()</code> 移入 <code>done_list</code> 并唤醒 <code>poll</code> → 用户 <code>DQBUF</code> 拿走。</p>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：为什么现代 SoC 必须引入 Media Controller + <code>v4l2_async</code>？传统单一 <code>/dev/video0</code> 哪里不够用？ <span class="tag-co">影石高频</span></summary>
+        <div class="qa-body">
+          <p>早期 UVC USB 摄像头只有一个节点，但嵌入式 SoC（如 RV1126B）的一条影像管线串联了 <strong>Sensor → D-PHY → CSI2-Host → VICAP → ISP → VPSS (6 路缩放)</strong> 多个独立硬件模块，且存在多摄复用一颗 ISP 的复杂拓扑。</p>
+          <ul>
+            <li><strong>Media Controller（<code>/dev/mediaX</code>）</strong>：把每个硬件模块抽象为 <code>entity</code>、输入输出口抽象为 <code>pad</code>、硬件连线抽象为 <code>link</code>，用户态可动态配置格式与路由拓扑；</li>
+            <li><strong><code>v4l2_async</code> 异步绑定</strong>：各个子设备（I2C Sensor、Platform D-PHY、VICAP）probe 顺序不可控；子设备注册时调用 <code>v4l2_async_register_subdev()</code>，主设备（如 <code>rkcif</code>）收集齐所有 <code>fwnode</code> 匹配的从设备后回调 <code>.complete()</code>，统一创建完整的 <code>/dev/videoX</code> 与拓扑图。</li>
+          </ul>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q3：什么是 DMA-BUF？在“ISP → AVS 拼接 → VENC 编码 → RKNPU 推理”链路中如何做到全链路零拷贝？ <span class="tag-co blue">全厂必考</span></summary>
+        <div class="qa-body">
+          <p><strong>DMA-BUF</strong> 是 Linux 内核跨驱动共享物理缓冲区的标准框架：生产者（Exporter，如 V4L2/VB2 或 DRM/Heap）把物理页/散列表（<code>sg_table</code>）封装成 <code>struct dma_buf</code> 并通过 <code>VIDIOC_EXPBUF</code> 暴露为一个普通整型 <strong>文件描述符 <code>fd</code></strong>；消费者（Importer，如 <code>rkavsp</code>、<code>rkvenc</code>、<code>rknpu</code>）拿到 <code>fd</code> 后在内核调用 <code>dma_buf_get() → dma_buf_attach() → dma_buf_map_attachment()</code>，通过各自 IOMMU 直接映射到硬件 IOVA 地址读取像素，<strong>全程 0 字节 CPU <code>memcpy</code></strong>，由内核引用计数保证最后一个消费端释放后才回收物理内存。</p>
+        </div>
+      </details>
+
+      <h2 id="sec-2">2. Sensor、MIPI CSI-2 与无出图排错</h2>
+
+      <details class="qa" open>
+        <summary>Q4：新点亮一颗 MIPI 摄像头，<code>STREAMON</code> 后一直 <code>poll</code> 超时无出图（黑屏/0 帧），你的分层排查顺序是什么？ <span class="tag-co">影石/大疆/海康必考</span></summary>
+        <div class="qa-body">
+          <p>按<strong>“物理供电 → I2C 控制面 → MIPI 物理/协议层 → 内核链路与中断”</strong>四层自底向上秒定位：</p>
+          <ol>
+            <li><strong>电与时钟</strong>：万用表测 AVDD/DOVDD/DVDD 电压与复位脚电平，示波器测 MCLK（如 IMX415 的 37.125 MHz 或 24 MHz）是否起振；</li>
+            <li><strong>I2C 控制面</strong>：确认 Chip ID 读对、<code>STREAMON</code> 确实把 Standby 寄存器清零（如 IMX415 <code>0x3000 = 0x00</code>）并退出等待态；</li>
+            <li><strong>MIPI D-PHY 与 CSI-2 协议层</strong>：查 <code>dmesg</code> 有无 <code>ECC / CRC / SotSync / Deskew</code> 报错；用示波器看 Clock/Data Lane 是否从 LP-11（1.2 V）切入 HS 差分摆幅（~200 mV）；核对设备树 <code>data-lanes</code> 数量、<code>link-frequencies</code>（必须和 Sensor 实际输出速率严丝合缝）以及像素格式（RAW10 vs RAW12）；</li>
+            <li><strong>Media 拓扑与中断</strong>：用 <code>media-ctl -p</code> 查所有 pad 分辨率/格式是否一致、link 是否 <code>ENABLED</code>；盯紧 <code>/proc/interrupts</code> 看 <code>rkcif</code> 帧中断有没有涨——<strong>CIF 有中断而 ISP 没中断</strong>说明卡在 CIF→ISP 路由或格式不匹配，<strong>CIF 都没中断</strong>说明卡在 Sensor/D-PHY/CSI-2 之前！</li>
+          </ol>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q5：解释一下 CMOS Sensor 的 <code>VTS (VMAX)</code>、<code>HTS (HMAX)</code>、<code>VBLANK</code>、曝光时间、模拟增益与果冻效应（Rolling Shutter）的关系。 <span class="tag-co">影石/大疆高频</span></summary>
+        <div class="qa-body">
+          <ul>
+            <li><strong>帧率公式</strong>：<code>FPS = Pixel_Clock / (HTS × VTS)</code>，其中 <code>VTS = 有效行数 Height + VBLANK</code>。因此 <strong>增大 <code>VBLANK</code> = 拉长帧周期 = 降低帧率</strong>（3.5 节实测暗光时 AE 拉长曝光超过 33.3 ms，会先自动拉大 <code>VBLANK</code> 降帧！）；</li>
+            <li><strong>曝光上限约束</strong>：单帧最大曝光时间不能超过 <code>VTS - margin</code>（通常 <code>VTS - 8</code> 行），否则下一帧已经开始读出而上一帧还没曝完；</li>
+            <li><strong>AGain vs DGain</strong>：模拟增益（AGain）在 ADC 之前放大信号，信噪比劣化较轻；数字增益（DGain）在 ADC 之后直接做乘法，会把量化噪声一并放大，因此 AE 策略永远是“先拉曝光 → 再拉 AGain → 最后迫不得已才拉 DGain”；</li>
+            <li><strong>果冻效应（Rolling Shutter）</strong>：常规 CMOS 是逐行曝光与逐行读出（第一行和最后一行存在 10~30 ms 的 Readout 时间差），高速运动或震动时竖直线会变歪斜；缓解手段包括缩短 Readout 时间（提 MIPI 速率）、用 IMU 陀螺仪时间戳做逐行网格 EIS 防抖（影石/大疆核心技术），或换用 Global Shutter 全局快门 Sensor。</li>
+          </ul>
+        </div>
+      </details>
+
+      <h2 id="sec-3">3. ISP 流水线、3A 算法与双摄全景拼接</h2>
+
+      <details class="qa" open>
+        <summary>Q6：简述典型硬件 ISP 流水线的关键处理模块顺序？为什么去马赛克（Demosaic）前要做 BLC、DPC 和 LSC？ <span class="tag-co">影石/手机影像必考</span></summary>
+        <div class="qa-body">
+          <p><strong>标准流水线顺序</strong>：<strong>RAW 域</strong>（<code>BLC 黑电平校正 → DPC 坏点校正 → LSC 镜头阴影校正 → Bayer 2D/3D 降噪 → AWB 白平衡增益 → Demosaic 去马赛克</code>） → <strong>RGB 域</strong>（<code>CCM 色彩校正矩阵 → Gamma 伽马映射 → DRC/WDR 宽动态压缩</code>） → <strong>YUV 域</strong>（<code>CSC RGB→YUV → YUV 3DNR → Sharpen 锐化 → 缩放输出 NV12</code>）。</p>
+          <p><strong>为什么 BLC/DPC/LSC 必须放在 Demosaic 之前？</strong></p>
+          <ul>
+            <li><strong>BLC（黑电平）</strong>：不先扣掉暗电流底噪（如 RAW10 下的 50），后续做 AWB 乘法和 CCM 矩阵时会把底噪放大导致暗部发紫/发绿；</li>
+            <li><strong>DPC（坏点）</strong>：如果在 Demosaic 之后才去坏点，单个死像素/亮点在双线性插值时已经扩散成 3×3 彩色十字斑，彻底修不干净；</li>
+            <li><strong>LSC（暗角补偿）</strong>：镜头的光学暗角（cos⁴ 衰减）是严格径向对称作用于原始线性光强的，在非线性 Gamma 之前做除法补偿最准确（且直接决定 5.4 节双摄接缝会不会出现竖直暗带！）。</li>
+          </ul>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q7：双摄/多摄全景拼接出现“接缝重影”和“左右阴阳脸”怎么排查与根治？ <span class="tag-co">影石/全景相机必考</span></summary>
+        <div class="qa-body">
+          <p><strong>直接亮出 5.2 / 5.4 / 5.5 节完整工程方法论 + 实机数据</strong>：</p>
+          <ul>
+            <li><strong>重影三因二分法</strong>：① <em>静动对比</em>：静止重合、仅运动撕裂 → <strong>帧不同步</strong>（本板无硬同步实测偏斜 <code>31.8 ms</code>，软件丢帧最多压至半帧，根治须靠 <strong>FSIN/XVS 硬件主从触发 + <code>rkcif</code> 编排 Slave 先流启</strong>）；② <em>远近对比</em>：远景齐、近景双影 → <strong>物理视差</strong>（缩基线 + 调 <code>fDistance</code> + 动态接缝线）；③ 任意距离均错位 → 外参标定失效或支架位移；</li>
+            <li><strong>色差三层治理</strong>：① <strong>ISP CamGroup</strong> 合并统计两路直方图统一下发 AE/AWB；② <strong>单路 LSC 标定</strong>抹平镜头边缘暗角；③ <strong>AVS 重叠带双向增益补偿 + 多频带（拉普拉斯金字塔）羽化</strong>（我们在 <code>dual_pano_stitch.c</code> 实测接缝亮度差由 <code>11.65 → 0.23</code>，降幅 98%）。</li>
+          </ul>
+        </div>
+      </details>
+
+      <h2 id="sec-4">4. 视频编解码、低延迟图传与音画同步</h2>
+
+      <details class="qa" open>
+        <summary>Q8：H.264/H.265 中 I/P/B 帧、IDR 帧、SPS/PPS、GOP 与码控（CBR/VBR）的区别？大疆图传/影石直播怎么压低端到端延迟？ <span class="tag-co blue">大疆/影石必考</span></summary>
+        <div class="qa-body">
+          <ul>
+            <li><strong>帧类型</strong>：<code>I 帧</code>帧内编码体积最大；<code>IDR 帧</code>是特殊的“刷新 I 帧”，其后任何帧不得跨越它参考前面的帧（中途接入 RTSP 或动态照片回溯必须从 IDR 起播，且前方需附带 <code>SPS/PPS</code>）；<code>P 帧</code>前向参考；<code>B 帧</code>双向参考压缩率最高但会引入至少 2~3 帧重排延迟（<strong>低延迟图传必须设 B 帧数 = 0！</strong>）。</li>
+            <li><strong>码控</strong>：<code>CBR</code>（恒定码率）适合窄带无线图传防突发拥塞，但复杂场景易出马赛克；<code>VBR</code>（可变码率）适合本地 TF 卡录像，静止省空间、运动保画质。</li>
+            <li><strong>端到端低延迟（Glass-to-Glass &lt; 80 ms）五大手段</strong>：① 关闭 B 帧、采用 <strong>Intra-Refresh（片内刷新）</strong>平滑 I 帧大包冲击；② 启用 <strong>Slice 切片编码 + 硬件行环回 <code>WrapBuf</code></strong>（见 4.6 节，VPSS 写 64 行 VENC 立刻追着编，省 75% 内存且砍掉整帧等待）；③ V4L2/AVS 缓冲深度收紧至 <code>3</code> 帧；④ 实时传输走 UDP/RTP + FEC 前向纠错而非阻塞式 TCP；⑤ 关键采编线程设 <code>SCHED_FIFO</code>。</li>
+          </ul>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q9：音画同步为什么优先选“音频为主时钟（Audio-Master）”？长时推流 10 小时后音画漂移怎么根治？ <span class="tag-co">影石/音视频高频</span></summary>
+        <div class="qa-body">
+          <p><strong>核心答法（直引 6.3 节实测数据）</strong>：人耳对丢音/变调极其敏感，而人眼几乎察觉不到偶尔重复/丢弃 1 帧视频（ITU-R BT.1359 允许 <code>±45 ms</code>），因此保持音频以硬件晶振匀速播放，视频通过比对 <code>Δ = V_PTS - A_PTS</code> 决定直通、等待还是丢弃滞后帧。打标必须统一采用 <strong><code>CLOCK_MONOTONIC</code></strong>（禁用受 NTP 影响的 <code>CLOCK_REALTIME</code>）。针对本板实测出的 SAI0 音频 PLL <code>+4.1 ppm</code> 漂移（10 小时累积 148 ms），采集端可调用 <code>rockchip_sai.c</code> 的硬件 <strong><code>rockchip_pll_clk_compensation(±ppm)</code></strong> 从物理源头锁相，推流端严格周期发 <strong>RTCP SR</strong> 映射 NTP↔RTP，录像端用 V4L2 真实 <code>buf.timestamp</code> 写变帧率 <code>stts</code>。</p>
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="09-02-驱动开发与BSP岗高频问答.html">← 上一节：9.2 Linux 驱动开发 / BSP 岗高频面试问答</a>
+        <a href="09-04-嵌入式软件与调优岗高频问答.html">下一节：9.4 嵌入式软件（C/RTOS/系统调优）岗高频面试问答 →</a>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>

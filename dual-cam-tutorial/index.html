@@ -24,12 +24,20 @@
           <span>文档首页与总览</span>
           <span class="status-dot done"></span>
         </a>
+        <a class="nav-link" href="code-viewer.html">
+          <span>自研源码与调优实验室</span>
+          <span class="status-dot done"></span>
+        </a>
         <a class="nav-link" href="#hardware-topo">
           <span>双摄硬件与软件总架构</span>
           <span class="status-dot done"></span>
         </a>
+        <a class="nav-link" href="#code-lab">
+          <span>全部自研代码索引</span>
+          <span class="status-dot done"></span>
+        </a>
         <a class="nav-link" href="#roadmap">
-          <span>八大专题技术目录</span>
+          <span>九大专题技术目录</span>
           <span class="status-dot done"></span>
         </a>
       </div>
@@ -103,6 +111,15 @@
         <a class="nav-link disabled" href="#part8"><span>8.2 FrameScope 裁剪量化账本</span><span class="status-dot todo"></span></a>
         <a class="nav-link disabled" href="#part8"><span>8.3 长稳压测与全栈排错手册</span><span class="status-dot todo"></span></a>
       </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第九篇 · 大厂岗位高频面试问答</div>
+        <a class="nav-link" href="chapters/09-01-Linux底软内核岗高频问答.html"><span>9.1 底软 / 内核岗（调度/内存/FS）</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/09-02-驱动开发与BSP岗高频问答.html"><span>9.2 驱动开发 / BSP 岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/09-03-Camera与多媒体岗高频问答.html"><span>9.3 Camera / ISP / 多媒体岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/09-04-嵌入式软件与调优岗高频问答.html"><span>9.4 嵌入式软件 / C / 调优岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/09-05-双摄全景项目深挖与场景题.html"><span>9.5 项目深挖与故障场景追问</span><span class="status-dot done"></span></a>
+      </div>
     </aside>
 
     <main class="main">
@@ -122,23 +139,23 @@
       <div class="stats-grid">
         <div class="stat-card">
           <div class="stat-label">文档结构</div>
-          <div class="stat-value">8 篇 / 38 节</div>
-          <div class="stat-sub">主线 34 节 + 进阶提高 4 节</div>
+          <div class="stat-value">9 篇 / 43 节</div>
+          <div class="stat-sub">主线 34 节 + 进阶 4 节 + 大厂岗位面试专题 5 节</div>
         </div>
         <div class="stat-card">
           <div class="stat-label">撰写进度</div>
-          <div class="stat-value">35 / 38 节</div>
-          <div class="stat-sub">第一至七篇（含 FrameScope v1.2）全部完成并实机验证，仅余第八篇内核裁剪</div>
+          <div class="stat-value">40 / 43 节</div>
+          <div class="stat-sub">第一至七篇 + 第九篇全部完成，仅余第八篇无屏内核裁剪</div>
         </div>
         <div class="stat-card">
-          <div class="stat-label">板端验证基线</div>
-          <div class="stat-value">双摄已识别</div>
-          <div class="stat-sub">i2c3 (3-001a) 与 i2c4 (4-001a) probe 通过</div>
+          <div class="stat-label">自研实战代码</div>
+          <div class="stat-value"><a href="code-viewer.html" style="color:inherit;text-decoration:none;">9 份源码 →</a></div>
+          <div class="stat-sub">全部交叉编译上板实跑，附完整踩坑与调优演进日志</div>
         </div>
         <div class="stat-card">
           <div class="stat-label">源码基线</div>
           <div class="stat-value">Linux 6.1 SDK</div>
-          <div class="stat-sub">代码摘录均核对自板级实际源码</div>
+          <div class="stat-sub">代码摘录均核对自 RV1126B 板级真实源码</div>
         </div>
       </div>
 
@@ -239,7 +256,27 @@
         </svg>
       </div>
 
-      <h2 id="roadmap">二、八大专题技术目录</h2>
+      <h2 id="code-lab">二、自研实战源码与调优演进实验室（点击直达带行号高亮源码）</h2>
+      <p>
+        每一章节正文的顶部均配有<strong>源码直达条</strong>；你也可以从下表一键进入 <a href="code-viewer.html" style="color:var(--accent);font-weight:600;">自研实战源码浏览器（code-viewer.html）</a>，查看完整代码、编译/板端运行命令以及每次实机调试踩坑与迭代过程：
+      </p>
+      <table>
+        <thead>
+          <tr><th>源码文件</th><th>对应章节</th><th>实机核心功能与关键优化迭代结果</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><a href="code-viewer.html?file=examples/my_char_demo/my_char_demo.c"><code>my_char_demo.c</code></a> + <a href="code-viewer.html?file=examples/my_char_demo/Kbuild"><code>Kbuild</code></a></td><td>2.1</td><td>Linux 6.1 外部 <code>.ko</code> 字符设备模块，实机 <code>insmod</code> 分配 major=510、自动建节点与读写闭环</td></tr>
+          <tr><td><a href="code-viewer.html?file=examples/i2c_sensor_bringup.c"><code>i2c_sensor_bringup.c</code></a></td><td>2.4 / 3.1</td><td>绕过 V4L2 裸测 <code>/dev/i2c-3 &amp; 4</code> 16-bit 寄存器（Chip ID / Standby / VMAX），硬件点亮排错利器</td></tr>
+          <tr><td><a href="code-viewer.html?file=examples/dual_v4l2_cap.c"><code>dual_v4l2_cap.c</code></a></td><td>3.6 / 1.4</td><td>双线程 V4L2 MPLANE + MMAP 并发抓双路 4K NV12，实测暴露 CAM1 掉帧并引出 7.5 节破案</td></tr>
+          <tr><td><a href="code-viewer.html?file=examples/isp_metrics_ab.c"><code>isp_metrics_ab.c</code></a></td><td>4.4</td><td>NV12 客观画质评测器（Luma/SNR/Tenengrad），配合 <code>mount --bind</code> 零刷盘完成 4 组 IQ 调优</td></tr>
+          <tr><td><a href="code-viewer.html?file=examples/rkvpss_multistream.c"><code>rkvpss_multistream.c</code></a></td><td>4.6</td><td>RKVPSS0 一源三流（4K+720p+360p）并发，实测 30.00 fps、0.000 ms 偏斜、2.35% CPU</td></tr>
+          <tr><td><a href="code-viewer.html?file=examples/dual_pano_stitch.c"><code>dual_pano_stitch.c</code></a></td><td>5.2 / 5.4</td><td>双摄 Q12.4 柱面畸变 LUT + 增益补偿羽化，接缝亮度差 <code>11.65 → 0.23 (-98%)</code>，实证 CPU 软拼瓶颈</td></tr>
+          <tr><td><a href="code-viewer.html?file=examples/av_pts_sync_lab.c"><code>av_pts_sync_lab.c</code></a></td><td>6.3 / 6.2</td><td><code>dlopen(libasound)</code> + V4L2 音画并发同步实测：<code>|V-A| P50=0.014 ms</code>、SAI0 漂移 <code>+4.1 ppm</code>、0 xruns</td></tr>
+          <tr><td><a href="code-viewer.html?file=examples/framescope/framescope.c"><code>framescope.c (v1.2)</code></a></td><td>7.4 / 7.5 / 6.1</td><td>39 KB 零依赖自研内核观测工具（0.55% CPU），覆盖 <code>monitor</code>、<code>boot-snap</code>、<code>diff</code>、DMC 驻留与 ALSA xrun</td></tr>
+        </tbody>
+      </table>
+
+      <h2 id="roadmap">三、九大专题技术目录</h2>
 
       <section class="part-card" id="part1">
         <div class="part-header">
@@ -559,7 +596,7 @@
       <section class="part-card" id="part8">
         <div class="part-header">
           <h3 class="part-title">第八篇：无屏内核裁剪、量化回归与全栈工程复盘</h3>
-          <span class="badge todo">待开始</span>
+          <span class="badge todo">待启动</span>
         </div>
         <p class="part-desc">使用 FrameScope 对无屏双摄内核裁剪做严格的 A/B/A 量化验证，完成长稳压测与全栈排错沉淀。</p>
         <ul class="lesson-list">
@@ -568,28 +605,73 @@
               <span class="lesson-name">8.1 面向无屏双摄的内核裁剪方法论与二分排错</span>
               <span class="lesson-meta">要点：剔除 MIPI-DSI/DRM 及冗余外设、Kconfig depends on/select、内建 vs 模块、可回退 diff 管理</span>
             </div>
-            <span class="badge todo">未开始</span>
+            <span class="badge todo">待启动</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
               <span class="lesson-name">8.2 用 FrameScope 产出内核裁剪量化账本</span>
               <span class="lesson-meta">对照指标：镜像体积、启动与首帧耗时、空闲内存/Slab/CMA、满载帧率抖动与工具自身开销</span>
             </div>
-            <span class="badge todo">未开始</span>
+            <span class="badge todo">待启动</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
               <span class="lesson-name">8.3 双摄全景长稳压测与全栈架构/故障排查手册</span>
               <span class="lesson-meta">输出：反复启停/异常退出/慢存储回归报告、端到端调用链速查与典型排错案例库</span>
             </div>
-            <span class="badge todo">未开始</span>
+            <span class="badge todo">待启动</span>
+          </li>
+        </ul>
+      </section>
+
+      <section class="part-card" id="part9">
+        <div class="part-header">
+          <h3 class="part-title">第九篇：大厂核心岗位高频面试问答（影石 / 大疆 / 拓竹 / 华为）</h3>
+          <span class="badge done">已完成</span>
+        </div>
+        <p class="part-desc">按真实求职目标岗位逐一开节，汇总影石 Insta360、大疆 DJI、拓竹 Bambu Lab、华为等一线硬件/芯片大厂高频技术八股、手撕代码与本项目连环深挖战法。</p>
+        <ul class="lesson-list">
+          <li class="lesson-item">
+            <div class="lesson-left">
+              <a class="lesson-name" href="chapters/09-01-Linux底软内核岗高频问答.html" style="text-decoration:none;color:var(--accent);">9.1 Linux 底软 / 内核岗高频面试问答（调度 · 内存 · 文件系统 · 并发） →</a>
+              <span class="lesson-meta">覆盖：CFS/EEVDF/RT/优先级反转、MMU/Buddy/SLUB/CMA/IOMMU/DMA Cache 一致性、VFS/PageCache、Spinlock/RCU/内存屏障</span>
+            </div>
+            <span class="badge done">已完成</span>
+          </li>
+          <li class="lesson-item">
+            <div class="lesson-left">
+              <a class="lesson-name" href="chapters/09-02-驱动开发与BSP岗高频问答.html" style="text-decoration:none;color:var(--accent);">9.2 Linux 驱动开发 / BSP 岗高频面试问答（启动 · DTS · 总线 · 中断 · DVFS） →</a>
+              <span class="lesson-meta">覆盖：BootROM→U-Boot→Kernel、设备模型与 EPROBE_DEFER、新外设 Bring-up、I2C 仲裁/锁死9脉冲恢复、SPI/MIPI/DMC</span>
+            </div>
+            <span class="badge done">已完成</span>
+          </li>
+          <li class="lesson-item">
+            <div class="lesson-left">
+              <a class="lesson-name" href="chapters/09-03-Camera与多媒体岗高频问答.html" style="text-decoration:none;color:var(--accent);">9.3 Camera / ISP / 多媒体岗高频面试问答（影石 / 大疆王牌赛道） →</a>
+              <span class="lesson-meta">覆盖：V4L2 9 步流程与 VB2/DMABUF、无出图 4 层排查、VBLANK/Rolling Shutter、ISP 3A 与双摄拼接重影色差、H.265 低延迟</span>
+            </div>
+            <span class="badge done">已完成</span>
+          </li>
+          <li class="lesson-item">
+            <div class="lesson-left">
+              <a class="lesson-name" href="chapters/09-04-嵌入式软件与调优岗高频问答.html" style="text-decoration:none;color:var(--accent);">9.4 嵌入式软件（C / RTOS / 系统调优）岗高频面试问答（拓竹 / 华为高频） →</a>
+              <span class="lesson-meta">覆盖：volatile/对齐/手撕无锁 SPSC RingBuffer &amp; container_of、ELF/PLT-GOT、epoll/IPC、FreeRTOS 异构双系统、Oops/KASAN/ftrace</span>
+            </div>
+            <span class="badge done">已完成</span>
+          </li>
+          <li class="lesson-item">
+            <div class="lesson-left">
+              <a class="lesson-name" href="chapters/09-05-双摄全景项目深挖与场景题.html" style="text-decoration:none;color:var(--accent);">9.5 项目深挖与故障场景追问（RV1126B 双摄全景 + FrameScope 战法） →</a>
+              <span class="lesson-meta">覆盖：3 分钟黄金项目陈述、6 大真实踩坑连环追问（直连实操源码与实机数据）与高温/4G/AI 并发开放式系统设计题</span>
+            </div>
+            <span class="badge done">已完成</span>
           </li>
         </ul>
       </section>
 
       <div class="footer">
         <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
-        <span>更新日期：2026-12-12（第一至七篇 + FrameScope v1.2 共 35/38 节实机验证完成）</span>
+        <span>更新日期：2026-12-12（9 篇 43 节 · 已完成 40 节 + 自研源码实验室）</span>
       </div>
     </main>
   </div>

@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>自研实战源码与调优演进实验室 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="assets/style.css" />
+  <style>
+    .cv-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 16px; background: #0f172a; color: #e2e8f0; border-radius: 10px 10px 0 0; font-size: 13px; }
+    .cv-path { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; color: #93c5fd; font-weight: 600; word-break: break-all; }
+    .cv-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .cv-btn { display: inline-flex; align-items: center; gap: 5px; padding: 6px 12px; border-radius: 6px; border: 1px solid #334155; background: #1e293b; color: #f8fafc; font-size: 12.5px; text-decoration: none; cursor: pointer; }
+    .cv-btn:hover { background: #334155; border-color: #60a5fa; }
+    .cv-btn.primary { background: #2563eb; border-color: #3b82f6; }
+    .cv-btn.primary:hover { background: #1d4ed8; }
+    .cv-code-wrap { background: #0b1120; border: 1px solid #1e293b; border-top: none; border-radius: 0 0 10px 10px; overflow-x: auto; max-height: 72vh; overflow-y: auto; }
+    .cv-table { width: 100%; border-collapse: collapse; margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12.5px; line-height: 1.55; }
+    .cv-table tr:hover td { background: rgba(59, 130, 246, 0.08); }
+    .cv-table tr.hl td { background: rgba(250, 204, 21, 0.16); }
+    .cv-ln { width: 52px; min-width: 48px; text-align: right; padding: 0 12px 0 8px; color: #64748b; user-select: none; border-right: 1px solid #1e293b; vertical-align: top; }
+    .cv-ln a { color: inherit; text-decoration: none; }
+    .cv-ln a:hover { color: #93c5fd; }
+    .cv-src { padding: 0 16px; color: #e2e8f0; white-space: pre; }
+    .tok-kw { color: #93c5fd; font-weight: 600; }
+    .tok-pp { color: #c084fc; }
+    .tok-str { color: #86efac; }
+    .tok-cm { color: #64748b; font-style: italic; }
+    .tok-num { color: #fcd34d; }
+    .cv-meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin: 16px 0 20px; }
+    .cv-card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+    .cv-card h4 { margin: 0 0 8px; font-size: 13.5px; color: var(--accent); }
+    .cv-card p, .cv-card li { margin: 4px 0; font-size: 13px; color: var(--text); }
+    .cv-card code { font-size: 12px; }
+    .cv-timeline { list-style: none; padding: 0; margin: 8px 0 0; }
+    .cv-timeline li { position: relative; padding-left: 16px; margin-bottom: 8px; font-size: 13px; line-height: 1.55; }
+    .cv-timeline li::before { content: ""; position: absolute; left: 0; top: 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+    .cv-file-item.active { background: #eff6ff; color: var(--accent); font-weight: 600; }
+    .cv-badge { font-size: 11px; padding: 1px 6px; border-radius: 99px; background: #e0f2fe; color: #0369a1; margin-left: 6px; }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">源码实验室</span>
+        </div>
+        <p class="brand-sub">全部自研代码 · 编译命令 · 调试踩坑与演进全记录</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">快速返回</div>
+        <a class="nav-link" href="index.html"><span>← 返回教程首页总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group" id="file-list-nav">
+        <div class="nav-group-title">自研实战源码清单（9 个文件）</div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb" style="font-size:13px;color:var(--text-muted);margin-bottom:14px;">
+        <a href="index.html" style="color:var(--accent);text-decoration:none;">首页</a> / <strong>自研实战源码与调优演进浏览器</strong>
+      </div>
+
+      <section class="hero" style="padding:22px 26px;">
+        <h1 id="cv-title" style="font-size:24px;">自研实战源码与调优演进实验室</h1>
+        <p id="cv-desc">
+          这里集中收录了本指南从第二篇到第七篇在 RV1126B 实机亲手编写、交叉编译、反复踩坑并迭代演进的全部核心代码。每一份代码都完整记录了<strong>编译指令、实机执行结果与关键调试过程</strong>，支持点击行号锚点定位与一键复制。
+        </p>
+        <div class="hero-tags" id="cv-tags"></div>
+      </section>
+
+      <div class="cv-meta-grid">
+        <div class="cv-card">
+          <h4>对应章节与编译运行命令</h4>
+          <p><strong>所属章节：</strong><a id="cv-chapter-link" href="index.html" style="color:var(--accent);font-weight:600;">—</a></p>
+          <p><strong>交叉编译：</strong><br/><code id="cv-build-cmd" style="display:inline-block;margin-top:4px;word-break:break-all;">—</code></p>
+          <p><strong>板端运行：</strong><br/><code id="cv-run-cmd" style="display:inline-block;margin-top:4px;word-break:break-all;">—</code></p>
+        </div>
+        <div class="cv-card">
+          <h4>调试踩坑与优化迭代日志（过程比结果更宝贵）</h4>
+          <ul class="cv-timeline" id="cv-evolution"></ul>
+        </div>
+      </div>
+
+      <div class="cv-toolbar">
+        <span class="cv-path" id="cv-path-label">examples/framescope/framescope.c</span>
+        <div class="cv-actions">
+          <button class="cv-btn" id="cv-copy-btn" type="button">复制全部源码</button>
+          <a class="cv-btn" id="cv-raw-link" href="examples/framescope/framescope.c" target="_blank">打开原始文件 ↗</a>
+          <a class="cv-btn primary" id="cv-back-chapter" href="index.html">回到对应章节 →</a>
+        </div>
+      </div>
+      <div class="cv-code-wrap">
+        <table class="cv-table" id="cv-code-table">
+          <tbody><tr><td class="cv-ln">1</td><td class="cv-src">正在加载源码...</td></tr></tbody>
+        </table>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    const LAB_FILES = [
+      {
+        file: "examples/framescope/framescope.c",
+        title: "FrameScope v1.2 — 自研嵌入式内核观测与裁剪审计工具",
+        short: "framescope.c (v1.2)",
+        tag: "第 6/7/8 篇核心工具",
+        chapterHref: "chapters/07-04-自研内核观测工具FrameScope.html",
+        chapterName: "7.4 自主研发可复用内核观测工具 FrameScope（联动 6.1 / 7.5 / 8.2）",
+        desc: "纯 C 零依赖（39 KB ELF，自身开销仅 0.55% 单核 CPU / 1.3 MiB RSS），覆盖实时多子系统监控（monitor）、内核裁剪静态+启动快照（boot-snap）与自动化 A/B 回归比对（diff）。",
+        tags: ["39 KB 零依赖 C", "monitor / boot-snap / diff", "DMC 驻留比 + ALSA xrun", "自身开销 0.55% CPU"],
+        build: "$CC -O2 -Wall -Wextra examples/framescope/framescope.c -o build/framescope",
+        run: "./framescope -i 250 -j sum.json -- <workload>  |  ./framescope boot-snap -j boot.json  |  ./framescope diff a.json b.json",
+        evolution: [
+          "v1.0 首版实机踩坑：rkisp 在 STREAMON 瞬间把 /proc/rkisp-vir0 的 Interrupt Cnt 清零重计，导致 uint64_t 差分下溢打出 73746956181622513664.0；立即增加 cur >= prev 单调性保护复测通过。",
+          "v1.0 破案双摄 4K 掉帧：配合 ftrace 证明 500 MHz 单 ISP 核单帧耗时 18.94 ms，双路串行天花板 51.43 fps（103.4 IRQ/s），给出第五篇 25 fps 零掉帧硬预算。",
+          "v1.1 面向内核裁剪与 AVS 扩展：新增 boot-snap（固化 32100 KiB 静态段 / 2539.1 ms 启动 / 99 kthreads / 74 IRQs 基线）、diff A/B 回归表及 rga/rkvenc/avsp/rkfec 媒体中断列。",
+          "v1.2 面向第六篇 DMC 与音频扩展：新增 trans_stat 频点驻留百分比（780M vs 1332M）、system_status 掩码（0x1→0x4101）及 ALSA pcm0c 状态/xrun/delay 实时监控。"
+        ]
+      },
+      {
+        file: "examples/my_char_demo/my_char_demo.c",
+        title: "my_char_demo.c — 从零手写 Linux 6.1 标准字符设备内核模块",
+        short: "my_char_demo.c (.ko)",
+        tag: "第 2.1 节实编驱动",
+        chapterHref: "chapters/02-01-VFS与字符设备驱动.html",
+        chapterName: "2.1 从用户态 open/ioctl/poll/mmap 到 VFS 与字符设备驱动",
+        desc: "完整实现 alloc_chrdev_region → cdev_init/add → class_create → device_create 自动建节点、mutex 并发保护与环形缓冲 read/write/ioctl，在 RV1126B 实机 insmod 加载验证。",
+        tags: ["Linux 6.1 .ko 模块", "major=510 自动建节点", "copy_from/to_user", "实机 insmod/rmmod"],
+        build: "nice -n 10 make -j2 -C output/kernel-baseline/normal M=$PWD/examples/my_char_demo ARCH=arm64 CROSS_COMPILE=... modules",
+        run: "insmod my_char_demo.ko && echo hello > /dev/my_char_demo && cat /dev/my_char_demo && rmmod my_char_demo",
+        evolution: [
+          "踩坑记录 1：交叉编译外部模块时 vermagic 必须与板端运行内核严格一致（6.1.141 SMP mod_unload aarch64），否则 insmod 报 Invalid module format。",
+          "踩坑记录 2：注意 Linux 6.1 与 6.4+ 中 class_create(THIS_MODULE, name) 参数差异，且清理路径必须严格按 device_destroy → class_destroy → cdev_del → unregister 逆序释放。",
+          "实机验证：成功分配主设备号 510，/dev/my_char_demo 自动由 devtmpfs 生成，echo/cat 闭环与 rmmod 零泄漏。"
+        ]
+      },
+      {
+        file: "examples/my_char_demo/Kbuild",
+        title: "my_char_demo/Kbuild — 外部内核模块 Kbuild 构建清单",
+        short: "my_char_demo/Kbuild",
+        tag: "第 2.1 节 Kbuild",
+        chapterHref: "chapters/02-01-VFS与字符设备驱动.html",
+        chapterName: "2.1 从用户态 open/ioctl/poll/mmap 到 VFS 与字符设备驱动",
+        desc: "配合内核顶层 Makefile M= 机制构建独立 .ko 驱动模块的最简 Kbuild 清单。",
+        tags: ["Kbuild", "obj-m 外部模块"],
+        build: "make -C <KOUT> M=$PWD/examples/my_char_demo modules",
+        run: "modinfo my_char_demo.ko",
+        evolution: [
+          "分离 Kbuild 文件使得模块构建无需污染 kernel-6.1 源码树，便于配合 O= 外部输出目录实现增量 2 秒快速编译。"
+        ]
+      },
+      {
+        file: "examples/i2c_sensor_bringup.c",
+        title: "i2c_sensor_bringup.c — 用户态 /dev/i2c-3 & 4 裸寄存器探针",
+        short: "i2c_sensor_bringup.c",
+        tag: "第 2.4 / 3.1 节",
+        chapterHref: "chapters/02-04-I2C核心与控制器全链路.html",
+        chapterName: "2.4 I2C 核心框架与控制器驱动全链路（联动 3.1 IMX415 驱动）",
+        desc: "绕过 V4L2，直接通过 Linux i2c-dev（I2C_RDWR 组合消息 + I2C_SLAVE_FORCE）读写两颗 IMX415 的 16-bit 寄存器（Chip ID 0x311A、Standby 0x3000、VMAX 0x3024..26），用于新传感器硬件点亮排错。",
+        tags: ["I2C_RDWR 组合读写", "16-bit 寄存器地址", "双摄 3-001a / 4-001a 实测"],
+        build: "$CC -O2 -Wall -Wextra examples/i2c_sensor_bringup.c -o build/i2c_sensor_bringup",
+        run: "./i2c_sensor_bringup 3 0x1a && ./i2c_sensor_bringup 4 0x1a",
+        evolution: [
+          "工程动机：新板移植未知摄像头时，先用裸 I2C 探针验证供电、MCLK、复位时序与 Chip ID，再写内核驱动，把硬件问题和软件问题彻底一刀切开。",
+          "踩坑记录：当内核 imx415 驱动已绑定 0x1a 时，普通 I2C_SLAVE 会返回 EBUSY；实测需用 I2C_SLAVE_FORCE 做只读寄存器诊断，且绝不干扰运行中 Sensor 状态。"
+        ]
+      },
+      {
+        file: "examples/dual_v4l2_cap.c",
+        title: "dual_v4l2_cap.c — 双线程 V4L2 MPLANE 双路 4K NV12 并发采帧器",
+        short: "dual_v4l2_cap.c",
+        tag: "第 3.6 / 1.4 节",
+        chapterHref: "chapters/03-06-C采帧验证双路4K出图.html",
+        chapterName: "3.6 独立编写 C 采帧程序验证双路 4K NV12 出图",
+        desc: "完全脱离 v4l2-ctl，纯手写 V4L2 多平面（VIDEO_CAPTURE_MPLANE）+ MMAP + poll 双线程并发抓取 /dev/video23 与 /dev/video31 4K NV12 图像并校验帧率与双摄时间戳差。",
+        tags: ["V4L2_BUF_TYPE_MPLANE", "双线程 MMAP 零拷贝", "实测双路 4K 并发"],
+        build: "$CC -O2 -Wall -Wextra examples/dual_v4l2_cap.c -lpthread -o build/dual_v4l2_cap",
+        run: "./dual_v4l2_cap /dev/video23 /dev/video31 3840 2160 60",
+        evolution: [
+          "踩坑记录 1：RV1126B rkisp 强制使用 MPLANE 多平面接口，若沿用传统 V4L2_BUF_TYPE_VIDEO_CAPTURE 会在 S_FMT 直接返回 EINVAL。",
+          "重大发现：实机双路 4K 并发压测暴露出 CAM0=30fps 而 CAM1 跌至 ~21fps，直接引出了第七篇 ftrace + FrameScope 破案 500 MHz 单 ISP 核 18.94 ms 瓶颈的完整闭环！"
+        ]
+      },
+      {
+        file: "examples/isp_metrics_ab.c",
+        title: "isp_metrics_ab.c — ISP35 IQ 调优客观画质定量评估器（A/B/C/D）",
+        short: "isp_metrics_ab.c",
+        tag: "第 4.4 节实测",
+        chapterHref: "chapters/04-04-ISP35流水线与IQ调优实战.html",
+        chapterName: "4.4 ISP35 流水线与 IQ JSON 实战调优",
+        desc: "实时采集 NV12 并计算均值亮度、对比度标准差、平坦区噪声/SNR、Tenengrad 梯度锐度与 Laplacian 能量，配合 mount --bind 零刷盘覆盖 /etc/iqfiles 完成 4 组真实 IQ 调优对照。",
+        tags: ["Luma / SNR / Tenengrad", "零刷盘 mount --bind", "4 组 IQ 实机闭环"],
+        build: "$CC -O2 -Wall -Wextra examples/isp_metrics_ab.c -lm -o build/isp_metrics_ab",
+        run: "./isp_metrics_ab /dev/video23 3840 2160 20",
+        evolution: [
+          "调优闭环：Group A（原厂基线）→ Group B（提锐化 Sharpness，Tenengrad 提升但噪声同步抬头）→ Group C（过强 3DNR，噪声降但纹理发糊）→ Group D（均衡 3DNR+锐化，兼顾清晰度与信噪比）。",
+          "安全实践：绝不直接覆盖根文件系统原厂 /etc/iqfiles，全部通过 /tmp 临时目录 mount --bind + EXIT trap 自动卸载还原，保证工厂基线零污染。"
+        ]
+      },
+      {
+        file: "examples/rkvpss_multistream.c",
+        title: "rkvpss_multistream.c — RKVPSS 单摄一源三流（4K+720p+360p）零偏斜并发",
+        short: "rkvpss_multistream.c",
+        tag: "第 4.6 节进阶",
+        chapterHref: "chapters/04-06-进阶-单路多流与动态照片.html",
+        chapterName: "4.6 [进阶] 单摄多路分流（预览/录像/拍照）与动态照片封装",
+        desc: "单线程 poll 并发驱动 rkvpss0 的 scale0 (4K) + scale1 (720p) + scale2 (360p) 三路硬件缩放输出，实证三路 30.00 fps 零帧偏斜（0.000 ms skew）与仅 2.35% CPU 占用。",
+        tags: ["一源三流硬件直连", "30.00 fps · 0.000 ms skew", "CPU 仅 2.35%"],
+        build: "$CC -O2 -Wall -Wextra examples/rkvpss_multistream.c -o build/rkvpss_multistream",
+        run: "./rkvpss_multistream 60",
+        evolution: [
+          "性能实证：相比用户态取 4K 再做 OpenCV/CPU 缩放，RKVPSS 与 rkisp-vir0-sditf 片内硬件直连，三路同步出图无需多趟 DDR 读写，CPU 负载低至 2.35%。"
+        ]
+      },
+      {
+        file: "examples/dual_pano_stitch.c",
+        title: "dual_pano_stitch.c — 双路 IMX415 柱面 Mesh LUT 畸变校正 + 增益补偿羽化拼接",
+        short: "dual_pano_stitch.c",
+        tag: "第 5.2 / 5.4 节",
+        chapterHref: "chapters/05-02-MeshLUT投影与接缝羽化.html",
+        chapterName: "5.2 几何校正 Mesh LUT、柱面投影与接缝羽化（联动 5.4 排错）",
+        desc: "同步抓取 rkvpss0/scale1 与 rkvpss1/scale1 (1280×720)，离线构建 Q12.4 定点柱面+径向畸变 LUT，执行双向增益补偿与余弦羽化输出 2240×720 NV12 全景，并用 FrameScope 量化软拼瓶颈。",
+        tags: ["Q12.4 柱面 Mesh LUT", "接缝色差 11.65→0.23", "CPU 48.76 ms 瓶颈实证"],
+        build: "$CC -O2 -Wall -Wextra examples/dual_pano_stitch.c -lm -o build/dual_pano_stitch",
+        run: "./dual_pano_stitch 30 /tmp/pano_2240x720.nv12",
+        evolution: [
+          "算法演进 1：初始硬切拼缝存在 11.65 灰阶亮度阶梯；加入重叠区 320px 双向均值增益补偿（×1.050 / ×0.950）+ 余弦权重羽化后，接缝亮度差骤降至 0.23（降幅 98.0%）。",
+          "架构倒逼：实测纯 CPU 软拼单帧高达 48.76 ms（20 fps、打满单核 A53），直接量化证明必须点亮 5.3 节 500 MHz 硬件 rkfec + rkavsp 引擎。",
+          "同步暴露：实测无硬件 FSIN 时双路时间戳偏斜达 31.8 ms（接近整帧），引出 5.4 节排错矩阵与 5.5 节 XVS/FSIN 硬件同步方案。"
+        ]
+      },
+      {
+        file: "examples/av_pts_sync_lab.c",
+        title: "av_pts_sync_lab.c — ALSA (ES8389/SAI0) + V4L2 音画同步与 PLL 漂移实测器",
+        short: "av_pts_sync_lab.c",
+        tag: "第 6.3 节实测",
+        chapterHref: "chapters/06-03-音频采集编码与PTS音画同步.html",
+        chapterName: "6.3 音频采集编码（AI/AENC）与全景视频 PTS 音视频同步",
+        desc: "通过 dlopen(\"libasound.so.2\") 零外部头文件依赖并发采集 hw:0,0 (48 kHz 20 ms period) 与 /dev/video41 (30 fps NV12)，以 Audio-Master 模型实测音画 PTS 同步误差与 SAI0 音频 PLL 漂移。",
+        tags: ["dlopen libasound 零依赖", "|V-A| P50=0.014 ms", "实测 PLL 漂移 +4.1 ppm", "0 xruns"],
+        build: "$CC -O2 -Wall -Wextra examples/av_pts_sync_lab.c -ldl -lpthread -lm -o build/av_pts_sync_lab",
+        run: "./framescope -i 250 -- ./av_pts_sync_lab 4.0 hw:0,0 /dev/video41",
+        evolution: [
+          "工程巧思：跨平台 sysroot 缺少 alsa-lib 开发头文件时，通过标准 dlopen/dlsym 直接绑定板端 /usr/lib/libasound.so.2，25 KB 零依赖编过即跑。",
+          "时间戳对齐：首周期完成时刻回推 epoch_mono_ms = now - 20.0 ms，剔除首帧起播固定偏置；视频侧严格采用内核硬件中断打标的 V4L2 buf.timestamp。",
+          "实机结论：4 秒实跑 200 音频周期 + 123 视频帧，0 xruns，SAI0 漂移 +4.1 ppm，|V_PTS - A_PTS| P50=0.014 ms / Max=0.034 ms，CPU P95 仅 2.0%。"
+        ]
+      }
+    ];
+
+    function escHtml(s) {
+      return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    function highlightCLine(line) {
+      const s = escHtml(line);
+      if (/^\s*#/.test(line)) return '<span class="tok-pp">' + s + '</span>';
+      if (/^\s*(\/\*|\*|\/\/)/.test(line)) return '<span class="tok-cm">' + s + '</span>';
+      // Inline comment split (simple, safe)
+      let codePart = s, cmPart = "";
+      const cmIdx = s.indexOf("//");
+      if (cmIdx >= 0 && !s.slice(0, cmIdx).includes('"')) {
+        codePart = s.slice(0, cmIdx);
+        cmPart = '<span class="tok-cm">' + s.slice(cmIdx) + '</span>';
+      }
+      codePart = codePart
+        .replace(/(&quot;|")([^"]*?)(&quot;|")/g, '<span class="tok-str">"$2"</span>')
+        .replace(/\b(static|const|struct|enum|typedef|unsigned|signed|void|int|long|short|char|double|float|uint8_t|uint16_t|uint32_t|uint64_t|int16_t|int32_t|int64_t|size_t|ssize_t|pid_t|volatile|return|if|else|for|while|switch|case|break|continue|goto|sizeof|do|default)\b/g, '<span class="tok-kw">$1</span>')
+        .replace(/\b(0x[0-9a-fA-F]+|\d+(\.\d+)?)\b/g, '<span class="tok-num">$1</span>');
+      return codePart + cmPart;
+    }
+
+    let currentRawText = "";
+
+    function renderNav(activeFile) {
+      const nav = document.getElementById("file-list-nav");
+      nav.innerHTML = '<div class="nav-group-title">自研实战源码清单（' + LAB_FILES.length + ' 个文件）</div>';
+      LAB_FILES.forEach(item => {
+        const a = document.createElement("a");
+        a.className = "nav-link cv-file-item" + (item.file === activeFile ? " active" : "");
+        a.href = "?file=" + encodeURIComponent(item.file);
+        a.innerHTML = '<span>' + escHtml(item.short) + '</span><span class="cv-badge">' + escHtml(item.tag) + '</span>';
+        nav.appendChild(a);
+      });
+    }
+
+    async function loadFile(targetFile) {
+      const item = LAB_FILES.find(x => x.file === targetFile) || LAB_FILES[0];
+      renderNav(item.file);
+      document.title = item.short + " · 源码实验室 · RV1126B 双摄开发指南";
+      document.getElementById("cv-title").textContent = item.title;
+      document.getElementById("cv-desc").textContent = item.desc;
+      document.getElementById("cv-tags").innerHTML = item.tags.map(t => '<span class="hero-tag">' + escHtml(t) + '</span>').join("");
+      const chLink = document.getElementById("cv-chapter-link");
+      chLink.href = item.chapterHref;
+      chLink.textContent = item.chapterName;
+      document.getElementById("cv-back-chapter").href = item.chapterHref;
+      document.getElementById("cv-build-cmd").textContent = item.build;
+      document.getElementById("cv-run-cmd").textContent = item.run;
+      document.getElementById("cv-evolution").innerHTML = item.evolution.map(e => '<li>' + escHtml(e) + '</li>').join("");
+      document.getElementById("cv-path-label").textContent = item.file;
+      document.getElementById("cv-raw-link").href = item.file;
+
+      const tbody = document.querySelector("#cv-code-table tbody");
+      tbody.innerHTML = '<tr><td class="cv-ln">…</td><td class="cv-src">正在读取 ' + escHtml(item.file) + ' ...</td></tr>';
+      try {
+        const res = await fetch(item.file, { cache: "no-cache" });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const text = await res.text();
+        currentRawText = text;
+        const lines = text.replace(/\r\n/g, "\n").split("\n");
+        const hlLine = parseInt((location.hash || "").replace(/^#L/, ""), 10) || 0;
+        const rows = lines.map((ln, idx) => {
+          const n = idx + 1;
+          const cls = (n === hlLine) ? ' class="hl"' : '';
+          return '<tr id="L' + n + '"' + cls + '><td class="cv-ln"><a href="#L' + n + '">' + n + '</a></td><td class="cv-src">' + highlightCLine(ln) + '</td></tr>';
+        });
+        tbody.innerHTML = rows.join("");
+        if (hlLine > 0) {
+          const el = document.getElementById("L" + hlLine);
+          if (el) el.scrollIntoView({ block: "center" });
+        }
+      } catch (err) {
+        tbody.innerHTML = '<tr><td class="cv-ln">!</td><td class="cv-src">无法通过 HTTP 读取源码（' + escHtml(String(err)) + '）。若是直接双击本地 file:// 打开，请点击右上角「打开原始文件」或通过 HTTP 站点访问。</td></tr>';
+      }
+    }
+
+    document.getElementById("cv-copy-btn").addEventListener("click", async () => {
+      if (!currentRawText) return;
+      try {
+        await navigator.clipboard.writeText(currentRawText);
+        const btn = document.getElementById("cv-copy-btn");
+        btn.textContent = "已复制 ✓";
+        setTimeout(() => { btn.textContent = "复制全部源码"; }, 1800);
+      } catch (_) {}
+    });
+
+    const params = new URLSearchParams(location.search);
+    loadFile(params.get("file") || "examples/framescope/framescope.c");
+  </script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

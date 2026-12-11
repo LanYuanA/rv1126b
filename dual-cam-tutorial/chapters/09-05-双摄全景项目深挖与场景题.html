@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>9.5 项目深挖与故障场景追问（RV1126B 双摄全景 + FrameScope） · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+    .tag-co { display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 99px; background: #fee2e2; color: #991b1b; font-weight: 600; margin-left: 6px; vertical-align: middle; }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">面试八股</span>
+        </div>
+        <p class="brand-sub">大厂核心岗位高频问答 · 影石 / 大疆 / 拓竹 / 华为</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="../code-viewer.html"><span>自研源码与调优实验室</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第九篇 · 大厂岗位高频面试问答</div>
+        <a class="nav-link" href="09-01-Linux底软内核岗高频问答.html"><span>9.1 底软 / 内核岗（调度/内存/FS）</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-02-驱动开发与BSP岗高频问答.html"><span>9.2 驱动开发 / BSP 岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-03-Camera与多媒体岗高频问答.html"><span>9.3 Camera / ISP / 多媒体岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-04-嵌入式软件与调优岗高频问答.html"><span>9.4 嵌入式软件 / C / 调优岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="09-05-双摄全景项目深挖与场景题.html"><span>9.5 项目深挖与故障场景追问</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节深挖目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. 3 分钟黄金项目自我陈述模板（STAR + 量化战果）</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 六大真实项目连环追问（附实机证据与源码直达）</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 开放式系统设计题（带宽/热节流/四摄演进权衡）</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第九篇：大厂核心岗位高频面试问答（影石 / 大疆 / 拓竹 / 华为） / <strong>9.5 项目深挖与故障场景追问</strong>
+      </div>
+
+      <section class="hero">
+        <h1>9.5 项目深挖与故障场景追问（RV1126B 双摄全景 + FrameScope）</h1>
+        <p>
+          大厂一面看八股基础，<strong>二面和主管面 70% 的时间都在深挖你的核心项目</strong>——尤其爱问<strong>“你遇到最棘手的 Bug 是什么？你怎么排查的？中间走过什么弯路？你用什么量化数据证明优化真的有效？”</strong>。本节把你在 RV1126B 上亲手踩过的真实卡点、编写的 8 份 C/驱动源码和实机测量数据，提炼成可直接上场应对连环追问的工程表达框架。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">二面/主管面通关战法</span>
+          <span class="hero-tag">真实踩坑过程 + 量化数据铁证</span>
+          <span class="hero-tag">全部回答直连本指南实操源码</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 3 分钟黄金项目陈述结构（背景 → 难点 → 过程 → 量化结果）</h2>
+      <div class="callout ok">
+        <strong>如何一句话抓住影石 / 大疆 / 拓竹 / 华为面试官的注意力？</strong>
+        <p style="margin-top:8px;">
+          “我在 <strong>Rockchip RV1126B (Linux 6.1.141)</strong> 上独立完成了<strong>无屏双路 4K IMX415 实时全景与音视频同步系统</strong>的底层 Bring-up、驱动排查与性能调优，并为了量化全链路瓶颈与内核裁剪收益，从零用纯 C 研发了轻量级内核观测工具 <strong><code>FrameScope (v1.2, 39 KB)</code></strong>。整个过程没有停留在调通官方 Demo，而是用实机测量与源码级排查解决了 5 个核心工程问题：
+          ① 用 <code>ftrace + FrameScope</code> 破案双摄 4K 并发 CAM1 掉帧（实证 500 MHz 单 ISP 核 18.94 ms 硬件天花板，制定 25 fps 零掉帧预算）；
+          ② 实编 <code>video_rkavsp.ko / video_rkfec.ko</code> 解决设备树已开却无硬件节点的移植卡点，配合自研柱面 Mesh LUT + 增益羽化将接缝亮度阶梯从 <code>11.65</code> 压至 <code>0.23</code>；
+          ③ 通过 <code>mount --bind</code> 零刷盘完成 4 组 ISP35 IQ 客观画质调优闭环；
+          ④ 实测 DMC 动态调频场景掩码（<code>0x1 → 0x4101</code>）与 ALSA ES8389/SAI0 音画同步（<code>|V-A| P50=0.014 ms</code>，测出 <code>+4.1 ppm</code> 音频 PLL 漂移）；
+          ⑤ 完成了自建内核与无屏 DTB 的 FIT/<code>resource.img</code> 打包、SHA256 校验刷机与全链路回归。”
+        </p>
+      </div>
+
+      <h2 id="sec-2">2. 六大真实项目连环追问（直接展示你的调试迭代过程！）</h2>
+
+      <details class="qa" open>
+        <summary>追问 1：“你简历上说破案了双摄 4K 并发时 CAM1 掉帧，具体怎么定位的？为什么不是 CPU 或 DDR 带宽不够？” <span class="tag-co">影石/大疆高频</span></summary>
+        <div class="qa-body">
+          <ul>
+            <li><strong>现象发现</strong>：跑自研双线程采帧程序 <a href="../code-viewer.html?file=examples/dual_v4l2_cap.c"><code>dual_v4l2_cap.c</code></a> 抓双路 4K@30fps NV12 时，CAM0 稳在 30 fps，但 CAM1 跌到 ~21 fps；</li>
+            <li><strong>排除假凶</strong>：用自研 <a href="../code-viewer.html?file=examples/framescope/framescope.c"><code>FrameScope</code></a> 采样发现 4 核 CPU 总占用不到 15%、DMC 已锁定最高频 1332 MHz、<code>rkisp</code> 中断速率两路合计被死死封顶在 <strong><code>103.4 IRQ/s</code></strong>（合 <code>51.43 fps</code>）；</li>
+            <li><strong>微秒级铁证</strong>：开启内核 <code>ftrace</code>（<code>v4l2 + irq + devfreq</code>）抓取单帧时间线（7.2 / 7.5 节），直接测出 500 MHz 单颗硬件 <code>rkisp_hw</code> 处理 1 帧 4K 的纯硬件耗时是 <strong><code>18.94 ms</code></strong>！两路时分复用串行耗时 <code>2 × 18.94 = 37.88 ms &gt; 33.33 ms (30 fps)</code>，在物理硬件上就不可能同时跑满 60 fps；</li>
+            <li><strong>工程落地</strong>：将双摄 4K 稳态规格定为 <strong><code>25 fps</code>（40 ms 周期 &gt; 37.88 ms）</strong> 或 2K@30fps，从架构根源杜绝随机丢帧抖动。</li>
+          </ul>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>追问 2：“Linux 现成有 <code>top / vmstat / perf / eBPF</code>，你为什么要自己从零写一个 <code>FrameScope</code>？” <span class="tag-co">华为/系统岗高频</span></summary>
+        <div class="qa-body">
+          <ul>
+            <li><strong>真实痛点</strong>：① 嵌入式 Buildroot 根文件系统没有 Python、没有 <code>perf</code>，且 7.3 节实核本板 <code>/proc/config.gz</code> 没开 <code>CONFIG_BPF_SYSCALL</code> 与 <code>CONFIG_DEBUG_INFO_BTF</code>（强开 BTF 会让内核膨胀十几 MB）；② 传统 <code>top/vmstat</code> 看不见 <code>/proc/rkisp-vir0/1</code>、<code>/proc/rk_dmabuf</code>、DMC <code>trans_stat</code> 频点驻留和 ALSA <code>pcm0c</code> 状态，无法把它们对齐到同一条 250 ms 时间轴；</li>
+            <li><strong>自研设计亮点（<a href="../code-viewer.html?file=examples/framescope/framescope.c"><code>framescope.c v1.2</code></a>）</strong>：纯 C 零外部依赖（39 KB ELF），用 <code>fork + execvp + waitpid(WNOHANG)</code> 包裹被测负载实现 1:1 生命周期对齐，用 <code>getrusage</code> 自报观察者开销（实测仅 <strong><code>0.55%</code> 单核 CPU / <code>1.3 MiB</code> RSS</strong>），并支持 <code>boot-snap</code> 裁剪快照与 <code>diff</code> 自动化回归表；</li>
+            <li><strong>真实迭代踩坑</strong>：v1.0 首跑实机遇到 <code>rkisp</code> 在 <code>STREAMON</code> 瞬间把 <code>Interrupt Cnt</code> 清零导致 <code>uint64_t</code> 减法下溢打出 <code>73746956181622513664.0</code>，现场加单调性保护修复——这正是自研工具必须实机验证的典型体现。</li>
+          </ul>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>追问 3：“你在做双摄全景拼接时，怎么知道必须用硬件 AVSP/FEC？而且设备树里明明开了节点为什么找不到设备？” <span class="tag-co">影石/驱动岗高频</span></summary>
+        <div class="qa-body">
+          <ul>
+            <li><strong>先软拼摸底</strong>：先手写了 <a href="../code-viewer.html?file=examples/dual_pano_stitch.c"><code>dual_pano_stitch.c</code></a> 跑 <code>1280×720 → 2240×720</code> 柱面畸变 Q12.4 Mesh LUT + 双向增益补偿羽化，虽然把接缝亮度差从 <code>11.65</code> 降到了 <code>0.23</code>（-98%），但 FrameScope 实测单帧 CPU 耗时高达 <strong><code>48.76 ms</code>（单核满载 100%）</strong>，彻底证明 4K 全景绝不能靠 A53 软拼；</li>
+            <li><strong>现场移植排坑（5.3 节）</strong>：排查硬件引擎时发现 <code>/sys/devices/platform/21f90000.rkavsp</code> 存在（DTS <code>&amp;rkavsp</code> 为 <code>okay</code>），但 <code>driver</code> 符号链接缺失、没有 <code>/dev/rockchip_avsp</code>！查 <code>/proc/config.gz</code> 定位到原厂 defconfig 漏开了 <code>CONFIG_VIDEO_ROCKCHIP_AVSP/FEC</code>；于是利用 <code>tristate</code> 增量编出 <code>video_rkavsp.ko</code> 与 <code>video_rkfec.ko</code> 动态 <code>insmod</code> 点亮了 IOMMU Group 5/6、500 MHz 时钟与 IRQ 128/129/130。</li>
+          </ul>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>追问 4：“你给板子换过自己编的无屏设备树并刷过 <code>boot.img</code>，中途踩过什么大坑？” <span class="tag-co">BSP 岗必考</span></summary>
+        <div class="qa-body">
+          <ul>
+            <li><strong>大坑 1（U-Boot 真实 DTB 来源）</strong>：一开始以为只替换 FIT 里的 <code>fdt</code> 段就能生效，核查 Alientek 打包结构后发现 U-Boot 实际优先读取 <code>resource.img</code> 里的 <code>rk-kernel.dtb</code> 及 3 份 <code>_saradc_ch5</code> 屏幕 DTB！必须用 <code>resource_tool</code> 把无屏 DTB 重打进 <code>resource.img</code> 并剔除屏幕 DTB，再打包 FIT；</li>
+            <li><strong>大坑 2（刷机安全与可回退）</strong>：刷写 <code>/dev/block/by-name/boot</code> 前先 <code>dd</code> 全量备份原厂 64 MiB 分区并校验双端 SHA256；刷完立刻回读核对 SHA256 比特级一致才敢 <code>reboot</code>，开机后检查 <code>/proc/version</code> 和 <code>/proc/device-tree/dsi@22120000/status == disabled</code> 确认一次点亮；</li>
+            <li><strong>大坑 3（构建环境内存治理）</strong>：遇到宿主 9.7 GiB 内存下全量重编内核触发内存飙升，通过保留既有 <code>O=</code> 产物、严格限制 <code>nice -n 10 make -j2</code> 彻底消除卡死风险。</li>
+          </ul>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>追问 5：“你在音频/视频同步里测到了 <code>+4.1 ppm</code> 漂移，这个数字是怎么算出来的？如果要在无头文件环境下调用 <code>libasound</code> 你怎么解决的？” <span class="tag-co">大疆/拓竹/多媒体高频</span></summary>
+        <div class="qa-body">
+          <p>在自研 <a href="../code-viewer.html?file=examples/av_pts_sync_lab.c"><code>av_pts_sync_lab.c</code></a> 中：利用 <code>dlopen("libasound.so.2")</code> 动态绑定标准 ALSA API，避免了交叉工具链 sysroot 缺失 <code>asoundlib.h</code> 的编译阻塞；48 kHz 录音以样本数累加的理想时间 <code>pts_ms = N / 48.0</code> 与 <code>CLOCK_MONOTONIC</code> 真实流逝时间求相对斜率 <code>(Δpts - Δwall) / Δwall × 10⁶</code>，4 秒 200 周期实测出 <code>+4.1 ppm</code>、<code>0 xruns</code>、<code>|V-A| P50 = 0.014 ms</code>；并结合 <code>rockchip_sai.c</code> 源码找到硬件 <code>rockchip_pll_clk_compensation()</code> 给出长时防漂移方案。</p>
+        </div>
+      </details>
+
+      <h2 id="sec-3">3. 开放式系统设计题（权衡 Trade-off 考察）</h2>
+
+      <details class="qa" open>
+        <summary>场景题：“产品现在要求把你的双摄全景改造成‘双摄 4K + AI 行人检测 + 4G 低码率推流 + 室外 60 ℃ 高温暴晒 24 小时不死机’，你怎么设计降级与保护策略？” <span class="tag-co">大疆/影石/华为压轴题</span></summary>
+        <div class="qa-body">
+          <p><strong>按“架构分工 → 带宽与算力预算 → 热节流分级降级 → 看门狗与背压隔离”四段式作答</strong>：</p>
+          <ol>
+            <li><strong>零拷贝一源多流架构（5.6 节）</strong>：双摄 4K 输入锁 <code>25 fps</code>（避开 18.94 ms ISP 瓶颈）→ 硬件 <code>rkfec + rkavsp</code> 拼接输出两路：<code>AVS_CHN0</code> 开 <code>AFBC_16x16</code> 零拷贝进 <code>VENC0 (H.265)</code> 本地录像；<code>AVS_CHN1 (1280×480)</code> 零拷贝同时送 <code>VENC1</code>（4G RTSP 推流）和 <code>RKNPU (800 MHz)</code> 做目标检测；</li>
+            <li><strong>慢消费者背压隔离（4.6 节）</strong>：4G 弱网 TCP 阻塞或 TF 卡老化抖动绝不反压 AVS/ISP——RTSP 侧用深度 3 的丢旧保新环形队列，录像侧把压缩后码流（~1 MB/s）缓存至 4 MB 异步写盘缓冲与硬件编码线程解耦；</li>
+            <li><strong>三级温控优雅降级（Thermal Policy）</strong>：
+              <ul>
+                <li><code>T &lt; 75 ℃</code>：全速双摄 4K@25fps + NPU 10 fps + DDR 1332 MHz；</li>
+                <li><code>75~85 ℃</code>：优先把 NPU 检测降频至 3 fps（保录像画质不降），VENC 适当切省电档；</li>
+                <li><code>T &gt; 85 ℃</code>：录像平滑降帧至 15 fps、暂停非关键 AI 推理并告警，绝不允许热失控直接宕机；</li>
+              </ul>
+            </li>
+            <li><strong>长稳与自愈</strong>：接入硬件 Watchdog、开启 <code>FrameScope</code> 定时巡检 <code>DMABUF / Slab</code> 增长斜率防内存泄漏、编码与采集模块异常可独立软重启恢复出图。</li>
+          </ol>
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="09-04-嵌入式软件与调优岗高频问答.html">← 上一节：9.4 嵌入式软件（C/RTOS/系统调优）岗高频面试问答</a>
+        <a href="../code-viewer.html">进入自研源码与调优实验室（查看全部 9 份代码） →</a>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>

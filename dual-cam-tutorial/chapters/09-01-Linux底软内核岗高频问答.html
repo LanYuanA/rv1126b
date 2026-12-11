@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>9.1 Linux 底软 / 内核岗高频面试问答 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+    .tag-co { display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 99px; background: #fee2e2; color: #991b1b; font-weight: 600; margin-left: 6px; vertical-align: middle; }
+    .tag-co.blue { background: #dbeafe; color: #1e40af; }
+    .tag-co.green { background: #dcfce7; color: #166534; }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">面试八股</span>
+        </div>
+        <p class="brand-sub">大厂核心岗位高频问答 · 影石 / 大疆 / 拓竹 / 华为</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="../code-viewer.html"><span>自研源码与调优实验室</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第九篇 · 大厂岗位高频面试问答</div>
+        <a class="nav-link active" href="09-01-Linux底软内核岗高频问答.html"><span>9.1 底软 / 内核岗（调度/内存/FS）</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-02-驱动开发与BSP岗高频问答.html"><span>9.2 驱动开发 / BSP 岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-03-Camera与多媒体岗高频问答.html"><span>9.3 Camera / ISP / 多媒体岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-04-嵌入式软件与调优岗高频问答.html"><span>9.4 嵌入式软件 / C / 调优岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-05-双摄全景项目深挖与场景题.html"><span>9.5 项目深挖与故障场景追问</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节考点导航</div>
+        <a class="nav-link" href="#sec-1"><span>1. 进程管理与调度器（CFS / RT / 实时性）</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 内存管理（MMU / Buddy / Slab / CMA / DMA）</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 文件系统（VFS / Page Cache / mmap）</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 内核并发、同步原语与内存屏障</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第九篇：大厂核心岗位高频面试问答（影石 / 大疆 / 拓竹 / 华为） / <strong>9.1 Linux 底软 / 内核岗高频面试问答</strong>
+      </div>
+
+      <section class="hero">
+        <h1>9.1 Linux 底软 / 内核岗高频面试问答</h1>
+        <p>
+          面向 <strong>华为（ICT / 终端 / 车 BU / 海思）、大疆（飞控/平台底软）、影石（系统内核）、拓竹（Linux 平台系统）</strong> 等企业的底层软件与内核工程师岗位。该类岗位面试最看重对 Linux 四大基石——<strong>进程调度、内存管理、文件系统、并发与 Cache 一致性</strong> 的原理级掌握，并要求能从“背定义”无缝切入“结合实际板卡现象与排错工具作答”。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">适用岗位：底软 / OS 内核 / 系统架构</span>
+          <span class="hero-tag">高频企业：华为 / 大疆 / 影石 / 拓竹</span>
+          <span class="hero-tag">四大基石：调度 · 内存 · VFS · 并发</span>
+        </div>
+      </section>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 900 175" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 11.5px;">
+          <rect x="14" y="16" width="205" height="142" rx="8" fill="#eff6ff" stroke="#3b82f6"/>
+          <text x="116" y="38" text-anchor="middle" font-weight="bold" fill="#1e3a8a">① 进程与调度</text>
+          <text x="116" y="62" text-anchor="middle" fill="#475569">task_struct / 进程 vs 线程</text>
+          <text x="116" y="84" text-anchor="middle" fill="#475569">CFS 红黑树 vruntime</text>
+          <text x="116" y="106" text-anchor="middle" fill="#475569">SCHED_FIFO/RR/DL · RT</text>
+          <text x="116" y="128" text-anchor="middle" fill="#475569">中断上下文 vs 进程上下文</text>
+          <text x="116" y="148" text-anchor="middle" fill="#1d4ed8">优先级反转与 PREEMPT_RT</text>
+
+          <rect x="236" y="16" width="205" height="142" rx="8" fill="#ecfdf5" stroke="#10b981"/>
+          <text x="338" y="38" text-anchor="middle" font-weight="bold" fill="#065f46">② 内存管理</text>
+          <text x="338" y="62" text-anchor="middle" fill="#475569">MMU 四级页表 · TLB · COW</text>
+          <text x="338" y="84" text-anchor="middle" fill="#475569">Buddy (外碎片) + SLUB (内碎片)</text>
+          <text x="338" y="106" text-anchor="middle" fill="#475569">kmalloc / vmalloc / CMA</text>
+          <text x="338" y="128" text-anchor="middle" fill="#475569">IOMMU 与 DMA-BUF 零拷贝</text>
+          <text x="338" y="148" text-anchor="middle" fill="#047857">DMA Cache 一致性与 OOM</text>
+
+          <rect x="458" y="16" width="205" height="142" rx="8" fill="#fef3c7" stroke="#f59e0b"/>
+          <text x="560" y="38" text-anchor="middle" font-weight="bold" fill="#92400e">③ 文件系统与 IO</text>
+          <text x="560" y="62" text-anchor="middle" fill="#475569">VFS 四对象 (sb/inode/dentry/file)</text>
+          <text x="560" y="84" text-anchor="middle" fill="#475569">Page Cache 与回写脏页</text>
+          <text x="560" y="106" text-anchor="middle" fill="#475569">Buffered IO vs Direct IO</text>
+          <text x="560" y="128" text-anchor="middle" fill="#475569">mmap / sendfile 零拷贝</text>
+          <text x="560" y="148" text-anchor="middle" fill="#b45309">procfs / sysfs / debugfs 区别</text>
+
+          <rect x="680" y="16" width="205" height="142" rx="8" fill="#f5f3ff" stroke="#7c3aed"/>
+          <text x="782" y="38" text-anchor="middle" font-weight="bold" fill="#5b21b6">④ 并发与同步</text>
+          <text x="782" y="62" text-anchor="middle" fill="#475569">Spinlock vs Mutex vs Semaphore</text>
+          <text x="782" y="84" text-anchor="middle" fill="#475569">读写锁 rwsem 与 RCU 原理</text>
+          <text x="782" y="106" text-anchor="middle" fill="#475569">原子操作 (LDXR/STXR / LSE)</text>
+          <text x="782" y="128" text-anchor="middle" fill="#475569">乱序执行与内存屏障 (dmb/dsb)</text>
+          <text x="782" y="148" text-anchor="middle" fill="#6d28d9">死锁排查 (lockdep / ftrace)</text>
+        </svg>
+        <div class="diagram-caption">图 9.1-1 Linux 底软 / 内核工程师高频面试知识图谱（四维全覆盖）</div>
+      </div>
+
+      <h2 id="sec-1">1. 进程管理与调度器（CFS / RT / 实时性）</h2>
+
+      <details class="qa" open>
+        <summary>Q1：Linux 内核中进程和线程的本质区别是什么？<code>fork()</code>、<code>vfork()</code>、<code>clone()</code> 有什么关系？ <span class="tag-co">华为/大疆高频</span></summary>
+        <div class="qa-body">
+          <p><strong>核心答法</strong>：Linux 内核并不把“线程”当成单独对象，调度器眼里只有<strong>轻量级进程（LWP）</strong>，每个进程和线程在内核都对应一个独立的 <code>struct task_struct</code> 与独立的内核栈（ARM64 通常 16 KB）。区别仅在于资源是否共享：</p>
+          <ul>
+            <li><strong>进程</strong>：拥有独立的虚拟地址空间（<code>mm_struct</code>）、文件描述符表（<code>files_struct</code>）、信号处理表（<code>sighand_struct</code>）；切换进程需要切换页表基址（ARM64 <code>TTBR0_EL1</code>），导致 TLB 失效开销；</li>
+            <li><strong>线程</strong>：同属一个线程组（共享 <code>tgid</code>，各自拥有唯一 <code>pid</code>），通过 <code>clone(CLONE_VM | CLONE_FILES | CLONE_FS | CLONE_SIGHAND | CLONE_THREAD)</code> 创建，共享 <code>mm_struct</code> 与打开的 fd，切换时无需刷页表。</li>
+            <li><strong><code>fork()</code> vs <code>vfork()</code></strong>：二者底层均调用 <code>kernel_clone()</code>。现代 <code>fork()</code> 采用 <strong>写时复制（COW）</strong>，仅拷贝页表并将页面标为只读，直到父/子任一方写入才触发缺页分配新页；<code>vfork()</code> 连页表都不拷贝、挂起父进程直到子进程 <code>exec/exit</code>，现在多已被 <code>posix_spawn</code> 替代。</li>
+          </ul>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：详细讲讲 Linux CFS（完全公平调度器）的工作原理？Linux 6.6 之后演进成的 EEVDF 解决了什么痛点？ <span class="tag-co">华为必考</span></summary>
+        <div class="qa-body">
+          <ul>
+            <li><strong>调度类优先级顺序</strong>：<code>stop_sched_class &gt; dl_sched_class (Deadline) &gt; rt_sched_class (FIFO/RR, 0~99) &gt; fair_sched_class (CFS, nice -20~+19) &gt; idle_sched_class</code>。</li>
+            <li><strong>CFS 核心（Linux 6.1 本板在役）</strong>：给每个可运行实体维护虚拟运行时间 <code>vruntime</code>，权重越高（nice 值越小），<code>vruntime</code> 增长越慢（<code>Δvruntime = Δexec × (NICE_0_LOAD / weight)</code>）。所有就绪任务按 <code>vruntime</code> 挂入一棵 <strong>红黑树（rbtree）</strong>，调度器每次 O(1) 挑出最左节点（<code>rb_leftmost</code>，即欠账最多的任务）运行。</li>
+            <li><strong>演进加分点（EEVDF）</strong>：CFS 只追求吞吐公平，对交互/实时短任务的延迟不敏感（靠启发式 <code>wakeup_preemption</code> 补丁）；Linux 6.6 引入 <strong>EEVDF（Earliest Eligible Virtual Deadline First）</strong>，引入“资格（Eligible）”与“虚拟截止期（Virtual Deadline）”，让短时间片任务天然优先获得低延迟响应。</li>
+          </ul>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q3：什么是中断上下文与进程上下文？为什么中断上下文绝对不能睡眠？ <span class="tag-co">全厂必考</span></summary>
+        <div class="qa-body">
+          <ul>
+            <li><strong>进程上下文</strong>：用户态通过系统调用（<code>SVC</code>）或异常陷入内核，<code>current</code> 指针明确指向当前进程，拥有独立内核栈，允许调用 <code>schedule()</code> 主动让出 CPU 进入休眠，之后能被调度器重新唤醒继续执行。</li>
+            <li><strong>中断上下文</strong>：由硬件 IRQ 异步打断任意正在运行的进程进入，<strong>不属于任何进程</strong>（<code>current</code> 只是被无辜打断的倒霉进程），没有自己的调度实体。如果在中断上下文调用了 <code>mutex_lock()</code>、<code>msleep()</code> 或 <code>kmalloc(..., GFP_KERNEL)</code> 触发睡眠，调度器将无法保存/恢复中断状态，直接触发 <strong><code>BUG: scheduling while atomic</code></strong> 内核崩溃！</li>
+            <li><strong>项目实证</strong>：在 6.2 节剖析 <code>rockchip_sai_trigger()</code> 时，因为 ALSA 核心持有自旋锁关中断进入原子上下文，里面只能做寄存器启停，绝不能走 I2C 总线配 ES8389。</li>
+          </ul>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q4：什么是优先级反转（Priority Inversion）？如何解决？大疆/拓竹如何提升 Linux 实时性？ <span class="tag-co blue">大疆/拓竹高频</span></summary>
+        <div class="qa-body">
+          <p><strong>现象</strong>：低优先级任务 L 持有一把互斥锁；高优先级任务 H 抢占 L 并尝试加锁被阻塞；此时中优先级任务 M 抢占 L 长期运行，导致 H 被 M 间接饿死（火星探路者号经典故障）。</p>
+          <p><strong>解法</strong>：① <strong>优先级继承（PI, Priority Inheritance）</strong>：内核的 <code>rt_mutex</code> 或用户态 <code>PTHREAD_PRIO_INHERIT</code> 临时把持锁者 L 的优先级提升到与等待者 H 相同，直到释放锁恢复；② <strong>优先级天花板（Priority Ceiling）</strong>：申请锁即升到该锁关联的最高优先级。</p>
+          <p><strong>Linux 实时性改造四板斧</strong>：① 合入 <strong><code>PREEMPT_RT</code></strong> 补丁（强制中断线程化、自旋锁转可抢占 <code>rt_mutex</code>）；② 内核启动参数 <code>isolcpus=3 nohz_full=3 rcu_nocbs=3</code> 隔离专用物理核给实时采集/飞控线程；③ <code>chrt -f 80</code> 设 <code>SCHED_FIFO</code> + <code>mlockall()</code> 锁物理页杜绝缺页抖动；④ CPU/DMC 调频锁 <code>performance</code> 防止切频毛刺。</p>
+        </div>
+      </details>
+
+      <h2 id="sec-2">2. 内存管理（MMU / Buddy / Slab / CMA / DMA）</h2>
+
+      <details class="qa" open>
+        <summary>Q5：1 GB 物理内存的嵌入式 Linux 板子上，用户态 <code>malloc(1.5GB)</code> 会成功吗？写出从 <code>malloc</code> 到拿到真实物理页的完整过程。 <span class="tag-co">华为/影石必考</span></summary>
+        <div class="qa-body">
+          <p><strong>结论</strong>：在默认 <code>vm.overcommit_memory = 0</code>（启发式）或 <code>1</code>（允许超发）下，<strong>虚拟地址分配可能直接返回非空指针</strong>（超过物理内存+Swap太多时启发式会拒，但 1.2GB 在 64 位下常可成功）——因为 <code>malloc()</code>（大块走 <code>mmap()</code>，小块走 <code>brk()</code>）<strong>只分配虚拟地址区间 <code>vm_area_struct (VMA)</code>，并不分配物理页框！</strong></p>
+          <p><strong>真实落页流程（按需调页 Demand Paging）</strong>：当程序第一次读写该虚拟地址时，MMU 查页表发现 PTE 无效 → 触发 <strong>缺页异常（Page Fault）</strong> → 内核确认地址在合法 VMA 内 → 从 <strong>Buddy 伙伴系统</strong> 分配 4 KB 物理页清零并回填 PTE、刷新 TLB → 返回用户态重新执行访存指令。如果实际写入总量超出可用物理内存且回收失败，才会触发 <strong>OOM Killer</strong> 按 <code>oom_score</code> 杀进程。</p>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q6：Buddy（伙伴系统）和 SLUB/Slab 分配器各自解决什么碎片问题？<code>kmalloc</code>、<code>vmalloc</code>、<code>CMA</code>、<code>IOMMU</code> 有什么区别？ <span class="tag-co">全厂高频</span></summary>
+        <div class="qa-body">
+          <table>
+            <thead>
+              <tr><th>分配机制</th><th>虚拟地址</th><th>物理地址</th><th>核心定位与典型场景</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>Buddy 伙伴系统</strong></td><td>线性映射连续</td><td><strong>物理连续</strong>（2^order 页）</td><td>解决<strong>外部碎片</strong>：释放时合并相邻“伙伴”页块；最小粒度 4 KB</td></tr>
+              <tr><td><strong>SLUB / Slab</strong></td><td>连续</td><td><strong>物理连续</strong>（小对象）</td><td>解决<strong>内部碎片</strong>：向 Buddy 批发整页再切成 8B/64B/256B 对象池（如 <code>task_struct</code>、<code>inode</code>、<code>kmalloc-128</code>）</td></tr>
+              <tr><td><strong><code>kmalloc()</code></strong></td><td>连续</td><td><strong>物理连续</strong>（通常 ≤ 4 MB）</td><td>基于 SLUB/Buddy，速度快，适合小块内核结构与传统 DMA 缓冲</td></tr>
+              <tr><td><strong><code>vmalloc()</code></strong></td><td>连续</td><td><strong>物理可不连续</strong></td><td>需修改内核页表（开销较大），适合加载大模块或只需 CPU 访问的大缓冲</td></tr>
+              <tr><td><strong><code>CMA</code></strong></td><td>连续</td><td><strong>大块物理连续</strong></td><td>空闲时借给系统做 Page Cache（可迁移页），设备需要大块连续 DMA 时临时迁出页面腾出空间</td></tr>
+              <tr><td><strong><code>IOMMU</code></strong></td><td>设备 IOVA 连续</td><td><strong>物理可完全离散</strong></td><td>本板 RV1126B 实证（7.1/5.6 节）：<code>rkisp/rkavsp/rkvenc/rknpu</code> 全带 IOMMU，因此 <code>DMABUF_Peak = 97 MiB</code> 可以远超 <code>CMA = 48 MiB</code>！</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q7：DMA 传输为什么会产生 Cache 一致性问题？一致性 DMA 与流式 DMA 怎么选？ <span class="tag-co">华为/大疆/影石必考</span></summary>
+        <div class="qa-body">
+          <p><strong>根因</strong>：现代 ARM64 CPU 有多级 L1/L2 Cache，而外部 DMA 控制器（如 VICAP/SAI/网卡）往往直接读写物理 DDR 绕过 CPU Cache（除非硬件支持 CCI/CMN 硬件一致性）：</p>
+          <ul>
+            <li><strong>写外设（TO_DEVICE）脏数据丢失</strong>：CPU 写入缓冲的数据还停留在 Write-Back Cache 没刷进 DDR，DMA 却从 DDR 读走了旧数据 → DMA 启动前必须执行 <strong>Clean Cache（刷回 DDR）</strong>；</li>
+            <li><strong>读外设（FROM_DEVICE）读到旧缓存</strong>：DMA 把新摄像头帧写进了 DDR，但 CPU Cache 里还存着上一帧的旧副本，CPU 读到花屏/旧帧 → DMA 完成后 CPU 读之前必须执行 <strong>Invalidate Cache（作废缓存）</strong>。</li>
+          </ul>
+          <p><strong>两类内核 API 选型</strong>：① <strong>一致性映射（<code>dma_alloc_coherent</code>）</strong>：直接把该页映射为 Non-Cacheable / Write-Combine，每次访存直穿 DDR，适合小尺寸控制描述符（如网卡 BD 环）；② <strong>流式映射（<code>dma_map_single / dma_map_sg</code> + <code>dma_sync_single_for_cpu/device</code>）</strong>：保持 Cacheable 以保留 CPU 高速访问，只在 DMA 交接所有权时显式 Clean/Invalidate，适合摄像头大帧图。</p>
+        </div>
+      </details>
+
+      <h2 id="sec-3">3. 文件系统（VFS / Page Cache / mmap）</h2>
+
+      <details class="qa" open>
+        <summary>Q8：Linux VFS（虚拟文件系统）的四大核心对象是什么？打开同一个文件两次时，哪些对象共享、哪些独立？ <span class="tag-co">华为高频</span></summary>
+        <div class="qa-body">
+          <ul>
+            <li><strong><code>super_block</code>（超级块）</strong>：代表一个已挂载的文件系统实例（如整个 ext4 分区）；</li>
+            <li><strong><code>inode</code>（索引节点）</strong>：代表磁盘上一个唯一的文件实体（权限、大小、块指针、<code>f_op</code>），硬链接共享同一个 <code>inode</code>；</li>
+            <li><strong><code>dentry</code>（目录项缓存）</strong>：维护路径名到 <code>inode</code> 的映射，加速路径查找（构成 dcache）；</li>
+            <li><strong><code>file</code>（打开文件对象）</strong>：代表进程一次 <code>open()</code> 产生的会话，记录当前读写偏移 <code>f_pos</code>、打开标志与驱动私有指针 <code>private_data</code>。</li>
+          </ul>
+          <p><strong>高频追问</strong>：同一进程或两个进程分别 <code>open("/dev/video23")</code> 两次，会创建 <strong>2 个独立的 <code>struct file</code></strong>（各自独立 <code>f_pos</code> 和 <code>private_data</code>），但它们指向 <strong>同一个 <code>dentry</code> 和同一个 <code>inode</code></strong>；而 <code>dup()/fork()</code> 继承的 fd 则共享同一个 <code>struct file</code>（共享读写偏移）。</p>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q9：<code>read/write</code>（Buffered IO）、<code>O_DIRECT</code>（Direct IO）与 <code>mmap</code> 有何区别？为什么录像写入 TF 卡时容易突发卡顿？ <span class="tag-co blue">影石/大疆高频</span></summary>
+        <div class="qa-body">
+          <ul>
+            <li><strong>Buffered IO</strong>：数据先拷贝到内核 <strong>Page Cache</strong> 即立刻返回（写合并+预读极快），后台由 <code>pdflush/bdi-writeback</code> 异步刷盘；但当脏页比例触及 <code>dirty_ratio</code> 时会突然阻塞写线程同步回写，造成几百毫秒卡顿（影石/大疆录像掉帧常见元凶！）。</li>
+            <li><strong><code>O_DIRECT</code></strong>：绕过 Page Cache 直接 DMA 落盘（需按 512B/4KB 块对齐），避免大视频文件把系统其他热缓存全挤出内存，且延迟可预测；</li>
+            <li><strong><code>mmap</code></strong>：将文件 Page Cache 或驱动 DMA 物理页直接映射到进程虚拟地址空间，省去内核态↔用户态一次 <code>copy_to_user</code> 拷贝（V4L2 <code>V4L2_MEMORY_MMAP</code> 就是靠驱动实现 <code>.mmap</code> 回调直接映射 VB2 物理页）。</li>
+          </ul>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q10：<code>procfs</code>、<code>sysfs</code>、<code>debugfs</code> 在内核设计上各自有什么定位？写驱动时该把调试节点放哪？ <span class="tag-co green">通用底软</span></summary>
+        <div class="qa-body">
+          <ul>
+            <li><strong><code>procfs (/proc)</code></strong>：最早用于暴露进程信息与全局系统统计（<code>/proc/stat</code>、<code>/proc/meminfo</code>、<code>/proc/interrupts</code>），Rockchip 部分老媒体驱动也挂了 <code>/proc/rkisp-vir0</code>；</li>
+            <li><strong><code>sysfs (/sys)</code></strong>：严格绑定 Linux 设备模型（kobject），遵循 <strong>“一文件一值”</strong> 规范，暴露稳定 ABI 给用户态控制硬件（如 <code>/sys/class/devfreq/dmc/governor</code>）；</li>
+            <li><strong><code>debugfs (/sys/kernel/debug)</code></strong>：专供开发者调试，<strong>不承诺 ABI 稳定</strong>、输出格式自由（如 <code>ftrace</code>、<code>clk_summary</code>、<code>asoc/dapm</code>），量产裁剪内核时可整体关闭。</li>
+          </ul>
+        </div>
+      </details>
+
+      <h2 id="sec-4">4. 内核并发、同步原语与内存屏障</h2>
+
+      <details class="qa" open>
+        <summary>Q11：<code>spinlock</code>、<code>mutex</code>、<code>semaphore</code>、<code>rwsem</code>、<code>RCU</code> 的底层区别与选型口诀是什么？ <span class="tag-co">全厂必考</span></summary>
+        <div class="qa-body">
+          <table>
+            <thead>
+              <tr><th>同步原语</th><th>拿不到锁的行为</th><th>能否用于中断上下文</th><th>最佳场景</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong><code>spinlock</code></strong></td><td>关抢占原地忙等（自旋）</td><td><strong>可以</strong>（若与中断共享数据必须用 <code>spin_lock_irqsave</code> 关本地中断防死锁！）</td><td>临界区极短（微秒级），如中断回调更新队列指针</td></tr>
+              <tr><td><strong><code>mutex</code></strong></td><td>进程睡眠让出 CPU（带乐观自旋 MCS + 优先级继承）</td><td><strong>严禁！</strong></td><td>临界区可能睡眠或耗时较长（如 I2C 读写、<code>my_char_demo</code> 驱动）</td></tr>
+              <tr><td><strong><code>rwsem</code></strong></td><td>读共享、写独占（可睡眠）</td><td>严禁</td><td>读多写少且允许睡眠（见 6.1 节 <code>rockchip_dmc.c</code> 避免嵌套死锁改用 <code>trylock</code>）</td></tr>
+              <tr><td><strong><code>RCU</code></strong></td><td><strong>读者完全无锁零开销</strong>；写者拷贝修改并等宽限期（Grace Period）后释放旧副本</td><td>读端完全支持</td><td>极端读多写少（路由表、内核链表遍历、系统模块列表）</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q12：为什么多核 ARM64 上需要内存屏障（<code>mb / rmb / wmb</code>）？<code>volatile</code> 能替代内存屏障吗？ <span class="tag-co">华为/大疆高频</span></summary>
+        <div class="qa-body">
+          <p><strong>不能！</strong>程序执行存在<strong>两层乱序</strong>：</p>
+          <ol>
+            <li><strong>编译器乱序</strong>：GCC `-O2` 优化可能重排互无数据依赖的访存指令（`volatile` 和 `barrier()` 只能阻止这一层，无法阻止 CPU 硬件乱序！）；</li>
+            <li><strong>CPU 硬件乱序（ARM64 弱内存序模型）</strong>：现代处理器拥有 Store Buffer 和乱序发射流水线，核心 0 先写 <code>data = 42; flag = 1;</code>，核心 1 却可能先看到 <code>flag == 1</code> 再读到旧的 <code>data == 0</code>！</li>
+          </ol>
+          <p><strong>正解</strong>：必须使用 ARM64 硬件屏障指令——<code>smp_wmb()</code>（<code>dmb ishst</code>，确保写数据先于写标志对其他核可见）、<code>smp_rmb()</code>（<code>dmb ishld</code>，确保读标志先于读数据）或 C11 <code>atomic_store_explicit(..., memory_order_release)</code> / <code>acquire</code>，而配置外设 MMIO 寄存器与 DMA 启动前还需用 <code>dma_wmb() / dsb sy</code> 确保数据真正抵达物理总线。</p>
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="../index.html">← 返回教程总览</a>
+        <a href="09-02-驱动开发与BSP岗高频问答.html">下一节：9.2 Linux 驱动开发 / BSP 岗高频面试问答 →</a>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>

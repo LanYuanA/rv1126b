@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>9.2 Linux 驱动开发 / BSP 岗高频面试问答 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+    .tag-co { display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 99px; background: #fee2e2; color: #991b1b; font-weight: 600; margin-left: 6px; vertical-align: middle; }
+    .tag-co.blue { background: #dbeafe; color: #1e40af; }
+    .tag-co.green { background: #dcfce7; color: #166534; }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">面试八股</span>
+        </div>
+        <p class="brand-sub">大厂核心岗位高频问答 · 影石 / 大疆 / 拓竹 / 华为</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="../code-viewer.html"><span>自研源码与调优实验室</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第九篇 · 大厂岗位高频面试问答</div>
+        <a class="nav-link" href="09-01-Linux底软内核岗高频问答.html"><span>9.1 底软 / 内核岗（调度/内存/FS）</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="09-02-驱动开发与BSP岗高频问答.html"><span>9.2 驱动开发 / BSP 岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-03-Camera与多媒体岗高频问答.html"><span>9.3 Camera / ISP / 多媒体岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-04-嵌入式软件与调优岗高频问答.html"><span>9.4 嵌入式软件 / C / 调优岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-05-双摄全景项目深挖与场景题.html"><span>9.5 项目深挖与故障场景追问</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节考点导航</div>
+        <a class="nav-link" href="#sec-1"><span>1. 系统启动链路（BootROM → U-Boot → Kernel → PID 1）</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 设备模型、设备树与板级 Bring-up 全链路</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 中断底半部、字符设备与硬件总线（I2C/SPI/UART/MIPI）</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 功耗管理、时钟/电源子系统与 DVFS / DMC</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第九篇：大厂核心岗位高频面试问答（影石 / 大疆 / 拓竹 / 华为） / <strong>9.2 Linux 驱动开发 / BSP 岗高频面试问答</strong>
+      </div>
+
+      <section class="hero">
+        <h1>9.2 Linux 驱动开发 / BSP 岗高频面试问答</h1>
+        <p>
+          面向 <strong>影石、大疆、拓竹、华为、小米、芯片原厂（瑞芯微/全志/地平线）</strong> 的 Linux 驱动开发与 BSP Bring-up 工程师岗位。面试官最爱问的问题可以浓缩成一句话：<strong>“给你一块刚贴片回来的新板子和一份原理图/Datasheet，从上电启动到把陌生外设点亮、过压测、控功耗，你每一步怎么做、出问题怎么抓波形？”</strong>
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">适用岗位：Linux 驱动 / BSP Bring-up</span>
+          <span class="hero-tag">高频考点：启动 · DTS · 总线 · 中断 · DVFS</span>
+          <span class="hero-tag">强联动：第 1~3、6 篇实机验证</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 系统启动链路（BootROM → U-Boot → Kernel → PID 1）</h2>
+
+      <details class="qa" open>
+        <summary>Q1：ARM64 嵌入式 Linux 从上电到进入用户态 Shell 的完整启动流程是什么？U-Boot 为什么要做重定位（Relocation）？ <span class="tag-co">全厂必考</span></summary>
+        <div class="qa-body">
+          <ol>
+            <li><strong>BootROM（片内只读 ROM）</strong>：芯片上电从复位向量执行，按启动介质顺序（eMMC/SPI-Flash/USB MaskROM）加载第一阶段引导 <strong>SPL / TPL</strong> 到片内 SRAM；</li>
+            <li><strong>TPL/SPL + TF-A (BL31)</strong>：初始化 DDR 控制器与时钟 PLL（DDR 可用后），加载 <strong>TF-A（EL3 安全固件，负责 PSCI 核启停与 SMC 切频）</strong> 与主 <strong>U-Boot</strong>；</li>
+            <li><strong>U-Boot（EL2/EL1）</strong>：初始化串口/eMMC/网卡，解析 FIT 镜像（<code>boot.img</code> 中的 <code>Image</code> + <code>DTB</code>，本板 U-Boot 还从 <code>resource.img</code> 选 DTB），把 DTB 物理地址存入寄存器 <strong><code>x0</code></strong> 并关闭 MMU/D-Cache 后跳转内核入口；</li>
+            <li><strong>Linux Kernel</strong>：<code>head.S</code> 建临时页表开 MMU → <code>start_kernel()</code> 初始化调度/内存/中断/解析 DTB（<code>unflatten_device_tree</code>）→ <code>rest_init()</code> 创建 PID 1（<code>kernel_init</code>）与 PID 2（<code>kthreadd</code>）→ 按 <code>initcall</code> 级别依次加载驱动 → 挂载 rootfs 并执行 <code>/sbin/init</code>！</li>
+          </ol>
+          <p><strong>U-Boot 为什么要重定位？</strong>：为了把 DDR 低端一大片连续空间空出来留给即将解压/加载的 Linux Kernel <code>Image</code>，U-Boot 会把自己复制到 DDR 高端顶部运行，避免加载大内核时覆盖自身代码段。</p>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：内核启动很慢（例如 5 秒），作为 BSP 工程师你怎么系统性优化开机时间？ <span class="tag-co blue">影石/大疆高频</span></summary>
+        <div class="qa-body">
+          <p><strong>先测量再动手</strong>：打开内核参数 <code>initcall_debug printk.time=1</code>（或用本指南自研 <code>framescope boot-snap</code> 抓取各阶段毫秒打点），绘制启动火焰图定位 Top-5 耗时大户，再分层砍：</p>
+          <ul>
+            <li><strong>Bootloader 层</strong>：删减 U-Boot <code>bootdelay</code>、关闭多余外设扫描（USB/网口）、用 <code>Falcon Mode</code> 让 SPL 直接拉起内核跳过 U-Boot；</li>
+            <li><strong>Kernel 层</strong>：裁剪无用驱动缩小 <code>Image</code> 体积（减少 eMMC 读耗时与解压耗时）、用 <code>deferred_probe</code> 或异步探测（<code>PROBE_PREFER_ASYNCHRONOUS</code>）让摄像头/屏幕/存储并行 probe、用 <code>quiet</code> 降低串口 1.5M 波特率打印阻塞；</li>
+            <li><strong>Rootfs 层</strong>：只读 SquashFS/EROFS + 并行启动核心业务进程（如先拉起 <code>rkaiq_3A_server</code> 和出图线程，再延迟加载网络/SSH 等非关键服务）。</li>
+          </ul>
+        </div>
+      </details>
+
+      <h2 id="sec-2">2. 设备模型、设备树与板级 Bring-up 全链路</h2>
+
+      <details class="qa" open>
+        <summary>Q3：设备树（DTS）里的节点是如何与驱动 <code>probe()</code> 匹配上的？如果遇到 <code>-EPROBE_DEFER</code> 是怎么回事？ <span class="tag-co">全厂必考</span></summary>
+        <div class="qa-body">
+          <ul>
+            <li><strong>匹配链路</strong>：内核启动解析 DTB，为带 <code>compatible</code> 且 <code>status = "okay"</code> 的节点自动创建 <code>platform_device</code>（挂在 <code>platform_bus_type</code> 上，或 I2C 控制器扫子节点创建 <code>i2c_client</code>）。当驱动注册时，总线回调 <code>.match()</code>，按优先级依次比对 <strong>① <code>of_match_table</code>（设备树 <code>compatible</code> 最优先）→ ② ACPI → ③ <code>id_table</code> → ④ 名称字符串</strong>；匹配成功后调用驱动 <code>probe()</code>。</li>
+            <li><strong><code>-EPROBE_DEFER</code>（延迟探测）</strong>：驱动 A 的 <code>probe()</code> 依赖的电源（Regulator）、时钟（Clock）、GPIO 或物理 PHY 驱动 B 还没初始化完时，A 返回 <code>-EPROBE_DEFER</code>。驱动核心把 A 挂入 <code>deferred_probe_pending_list</code>，每当有任意新驱动注册成功就重新触发一轮尝试——既解决驱动加载顺序依赖，又能避免把初始化顺序写死。</li>
+            <li><strong>真题细节：64 位地址的 <code>reg = &lt;0x0 0x21f90000 0x0 0x1000&gt;</code> 四个数分别代表什么？</strong>由父节点 <code>#address-cells = &lt;2&gt;</code> 与 <code>#size-cells = &lt;2&gt;</code> 决定：前两个 32 位数组合为 64 位物理基地址，后两个 32 位数组合为 64 位寄存器映射长度。</li>
+          </ul>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q4：新板子贴了一颗全新的 I2C 传感器（或摄像头/音频 Codec），写出完整的 Bring-up 步骤与排错顺序。 <span class="tag-co">影石/拓竹/大疆必考</span></summary>
+        <div class="qa-body">
+          <ol>
+            <li><strong>看原理图与时序图</strong>：确认几路供电电压（AVDD/DOVDD/DVDD）与上电顺序、MCLK 时钟频率、RESET/PWDN 有效电平、I2C 总线号与 7-bit 从机地址（注意读写位右移 1 位！）；</li>
+            <li><strong>写设备树三件套</strong>：配 <code>pinctrl</code>（复用到 I2C/MCLK/GPIO）、配 <code>clock / regulator / gpios</code>、在对应 <code>&amp;i2cX</code> 下添加子节点并核对 <code>status = "okay"</code>（双摄还需隔离独立总线/地址/reset 脚，见 2.2 &amp; 3.1 节）；</li>
+            <li><strong>硬件先于软件验证</strong>：先量供电电压和 MCLK 波形，再用用户态 <code>i2cdetect</code> 或自研 <code>i2c_sensor_bringup</code> 裸读 Chip ID 寄存器——确认 ACK 与 ID 正确后再调内核驱动，避免“硬件没焊好却死查驱动代码”；</li>
+            <li><strong>注册驱动与标准接口</strong>：使用托管 API（<code>devm_gpiod_get</code>、<code>devm_clk_get</code>、<code>devm_regulator_get</code>、<code>devm_request_threaded_irq</code>）严禁直接硬写寄存器破坏子系统状态机，向上接入标准框架（V4L2 / IIO / ASoC / Input）。</li>
+          </ol>
+        </div>
+      </details>
+
+      <h2 id="sec-3">3. 中断底半部、字符设备与硬件总线（I2C / SPI / UART / MIPI）</h2>
+
+      <details class="qa" open>
+        <summary>Q5：中断上半部和下半部（<code>softirq</code> / <code>tasklet</code> / <code>workqueue</code> / <code>threaded_irq</code>）的区别与选型？ <span class="tag-co">全厂必考</span></summary>
+        <div class="qa-body">
+          <table>
+            <thead>
+              <tr><th>机制</th><th>运行上下文</th><th>能否睡眠</th><th>特点与工程选型</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>上半部 (Hard IRQ)</strong></td><td>硬中断上下文</td><td>严禁</td><td>快进快出：清硬件中断标志、读紧急状态寄存器、调度底半部</td></tr>
+              <tr><td><strong><code>softirq</code></strong></td><td>软中断上下文</td><td>严禁</td><td>静态编译进内核（如 <code>NET_RX</code>、<code>TIMER</code>、<code>TASKLET</code>），可多核并发执行，驱动一般不直接新增</td></tr>
+              <tr><td><strong><code>tasklet</code></strong></td><td>软中断上下文</td><td>严禁</td><td>基于 <code>TASKLET_SOFTIRQ</code>，同一 tasklet 串行不重入；Linux 6.x 已逐步建议用 <code>workqueue</code> 或 <code>threaded_irq</code> 替代</td></tr>
+              <tr><td><strong><code>workqueue</code></strong></td><td>内核线程（进程上下文）</td><td><strong>可以</strong></td><td>允许睡眠、I2C 读写、申请 <code>GFP_KERNEL</code> 内存（如 <code>es8389_state_delay_work</code>）</td></tr>
+              <tr><td><strong><code>request_threaded_irq</code></strong></td><td>专属 IRQ 线程</td><td><strong>可以</strong></td><td>现代 I2C/SPI 外设中断首选！上半部返回 <code>IRQ_WAKE_THREAD</code>，下半部直接在线程中安全读写总线</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q6：I2C 总线为什么必须接上拉电阻？多主机仲裁、时钟延展（Clock Stretching）与总线锁死（SDA 被拉死）怎么处理？ <span class="tag-co blue">拓竹/大疆/华为高频</span></summary>
+        <div class="qa-body">
+          <ul>
+            <li><strong>为什么开漏 + 上拉电阻？</strong>：开漏输出（Open-Drain）配合上拉电阻天然实现 <strong>“线与”逻辑</strong>——任意设备拉低就是低电平，所有设备释放才是高电平，既避免推挽短路烧管，又支撑多主仲裁和不同电压域电平匹配（阻值过小功耗大且低电平拉不下去，过大则上升沿 RC 变缓导致 400 kHz 通信误码）。</li>
+            <li><strong>多主仲裁</strong>：主设备发数据的同时回读 SDA，谁发 <code>1</code> 却读到 <code>0</code> 就立刻主动退出仲裁让出总线，获胜方无损继续。</li>
+            <li><strong>时钟延展</strong>：慢速从机来不及处理数据时主动把 <strong>SCL 拉低</strong>，主控检测到 SCL 没变高就暂停发下一个时钟，等从机松手再继续。</li>
+            <li><strong>总线锁死恢复（高频实战题）</strong>：如果通信中途主控复位，从机停在发 <code>0</code> 的状态把 SDA 死死拉低导致永远发不出 START。恢复标准法：把 SCL 引脚切回 GPIO 模式，手动打 <strong>9 个时钟脉冲（9-clock recovery）</strong> 逼迫从机移完当前字节并释放 SDA，再发一个 STOP 条件（Linux <code>i2c_bus_recovery_info</code> 已原生支持）。</li>
+          </ul>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q7：对比 UART、I2C、SPI、MIPI CSI-2 四种总线的时钟、全双工能力、典型速率与适用场景。 <span class="tag-co green">BSP 基础必考</span></summary>
+        <div class="qa-body">
+          <table>
+            <thead>
+              <tr><th>总线</th><th>线数与同步方式</th><th>双工与速率</th><th>典型硬件用途</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>UART</strong></td><td>TX/RX 2 线异步（无时钟线，靠约定波特率）</td><td>全双工 · 115200 ~ 4 Mbps</td><td>调试控制台（本板 1.5 Mbps）、蓝牙/GPS/MCU 通信</td></tr>
+              <tr><td><strong>I2C</strong></td><td>SCL/SDA 2 线同步（带地址与 ACK）</td><td>半双工 · 100k / 400k / 1MHz</td><td>低速寄存器配置（IMX415、ES8389、PMIC、IMU）</td></tr>
+              <tr><td><strong>SPI</strong></td><td>SCLK/MOSI/MISO/CS 4 线同步（无 ACK）</td><td>全双工 · 10 ~ 80+ MHz</td><td>NOR Flash、高速 IMU（大疆/影石 8 kHz 陀螺仪）、小屏</td></tr>
+              <tr><td><strong>MIPI CSI-2 (D-PHY)</strong></td><td>1 对差分时钟 + 1/2/4 对差分数据（LP/HS 双态切换）</td><td>单向高速 · 1.5~2.5 Gbps/lane</td><td>摄像头高带宽 RAW 像素流（本板双路 4-lane IMX415）</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
+
+      <h2 id="sec-4">4. 功耗管理、时钟/电源子系统与 DVFS / DMC</h2>
+
+      <details class="qa" open>
+        <summary>Q8：Linux 驱动如何规范使用 <code>Common Clock</code>、<code>Regulator</code> 与 <code>Runtime PM</code>？为什么不能用全局变量手动管理？ <span class="tag-co">华为/影石高频</span></summary>
+        <div class="qa-body">
+          <p>同一颗 PLL、LDO 电源轨或电源域（Power Domain）往往同时挂着多个外设（例如 <code>vdd_logic</code> 同时给 DMC 和逻辑核供电）。内核用 <strong>引用计数树</strong> 统一管理：</p>
+          <ul>
+            <li><code>clk_prepare_enable()</code> / <code>clk_disable_unprepare()</code>：只有所有消费者引用计数全部归零时才真正关门控时钟（注意 <code>prepare</code> 可能睡眠，<code>enable</code> 原子操作）；</li>
+            <li><code>regulator_enable()</code> / <code>regulator_disable()</code>：同源多消费者安全共享供电，防止驱动 A 关机把正在工作的驱动 B 断电；</li>
+            <li><code>pm_runtime_get_sync()</code> / <code>pm_runtime_put()</code>：按需自动打开电源域与外设时钟，空闲超时自动进入低功耗挂起（本板 <code>imx415</code>、<code>rkisp</code>、<code>rkavsp</code> 全部基于 Runtime PM 实现“开流上电、停流断电”）。</li>
+          </ul>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q9：简述 <code>cpufreq / devfreq</code> 与 DDR 动态调频（DMC）的关键难点和防崩溃机制。 <span class="tag-co">华为/大疆高频</span></summary>
+        <div class="qa-body">
+          <p><strong>核心答法（直接引用 6.1 节实机源码！）</strong>：</p>
+          <ul>
+            <li><strong>DVFS 铁律</strong>：<strong>升频先升压，降频先降频</strong>，且必须校验目标频点与回滚逻辑（如 <code>rockchip_dmcfreq_opp_set_rate()</code>）；</li>
+            <li><strong>DDR 切频独有难点</strong>：内核自身跑在 DDR 上，切频必须经 <code>SMC</code> 陷入 EL3 TF-A 在 <strong>片内 SRAM</strong> 中令颗粒进入自刷新 → 重配 DPLL/PHY → 退出自刷新；</li>
+            <li><strong>防花屏与防丢帧</strong>：有屏场景需等待 VOP VBLANK 消隐期，无屏相机场景则通过 <code>system_status</code> 场景锁频（本板实证开双摄掩码从 <code>0x1 → 0x4101</code> 自动锁定 <code>1332 MHz</code>）+ 双门限滞回（<code>upthreshold=40, downdiff=20</code>）杜绝乒乓切频抖动。</li>
+          </ul>
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="09-01-Linux底软内核岗高频问答.html">← 上一节：9.1 Linux 底软 / 内核岗高频面试问答</a>
+        <a href="09-03-Camera与多媒体岗高频问答.html">下一节：9.3 Camera / ISP / 多媒体岗高频面试问答 →</a>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>
