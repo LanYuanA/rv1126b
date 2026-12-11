@@ -65,8 +65,8 @@
         <div class="hero-tags">
           <span class="hero-tag">ISP35 30 大模块</span>
           <span class="hero-tag">RAW → RGB → YUV 严格因果链</span>
-          <span class="hero-tag">实证：imx415_default_default.json</span>
-          <span class="hero-tag">揭秘：暗室 30→12.44 fps 根因字段</span>
+          <span class="hero-tag">实测：A/B/C/D 四组控制变量调优</span>
+          <span class="hero-tag">实证：BLC 误配暗部泛紫 &amp; Sharp 噪点权衡</span>
         </div>
       </section>
 
@@ -304,23 +304,100 @@
         <li><strong>第四步：双摄一致性专项校准</strong>——开启 <code>CamGroup</code> 联动后，把双摄对准同一块大面积灰卡/白墙，分别抓图对比拼接重叠区的 Y/U/V 均值；若仍有轻微偏色，优先检查两颗镜头的 <code>LSC</code> 边缘色偏与模组个体差异，而不是去暴力改全局 AWB。</li>
       </ol>
 
-      <h3>本地快速检查板端 IQ 配置的只读命令</h3>
-      <pre><code># 1. 查看板端当前所有可选 IQ 文件与大小
-ls -lh /etc/iqfiles/
+      <h3>4.1 上板实操：零闪存写入的 A/B/C/D 四组控制变量 IQ 调优闭环实验</h3>
+      <p>
+        光背调优顺序没有手感，我们在当前 RV1126B 实机上设计并跑通了一套<strong>零风险、可瞬时回滚</strong>的四组单变量对照实验：将 <code>/etc/iqfiles</code> 完整拷贝到内存盘 <code>/tmp/iqfiles_ov</code>，通过 <code>mount --bind /tmp/iqfiles_ov /etc/iqfiles</code> 覆盖挂载（<strong>不写 1 字节闪存</strong>），每次只修改 <strong>1 个 ISP 模块字段</strong>，通过 <code>/etc/init.d/S40rkaiq_3A stop &amp;&amp; start</code> 热加载，再用升级后的解耦定量工具 <a href="../examples/isp_metrics_ab.c"><code>examples/isp_metrics_ab.c</code></a>（第一阶段纯收帧测真实硬件 FPS，第二阶段停流后离线算亮度分位/平坦区噪声标准差/拉普拉斯清晰度/暗部 UV 色偏）打分，全部测完后 <code>umount</code> 恢复原厂文件并核对 <code>sha256</code> 归零。
+      </p>
+      <div class="code-header">
+        <span>四组单变量实验命令框架（零闪存写入 + EXIT trap 自动恢复原厂 3A）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code># 四组单变量修改点（基准：/etc/iqfiles/imx415_default_default.json，其余 29 个模块 100% 不动）
+# Group A (原厂基线)  : sharp.bypass=1, ae.frmRate=auto, ae.evBias=0,  blc.obcPreTnr=200
+# Group B (仅开 Sharp): scene_isp35.sharp.bypass = 0
+# Group C (仅调 AE)   : ae.frmRate=fix 30, linAeCtrl.evBias_strg=+50, dynSetpoint += 15
+# Group D (故意调低BLC): blc.stAuto.dyn[*].obcPreTnr.{R,Gr,Gb,B} = 200 -&gt; 60（验证暗部泛紫物理预言）
 
-# 2. 确认 rkaiq_3A_server 启动参数中指定的 IQ 目录
-tr '\0' ' ' &lt; /proc/$(pidof rkaiq_3A_server)/cmdline; echo
-
-# 3. 实时查看 ISP35 硬件状态、当前曝光/增益与帧率统计
-cat /proc/rkisp-vir0 | head -n 35
-v4l2-ctl -d /dev/v4l-subdev5 --get-ctrl=exposure,analogue_gain,vertical_blanking</code></pre>
+# 板端安全热替换与自动恢复框架（核心片段）
+mkdir -p /tmp/iqfiles_ov &amp;&amp; cp -a /etc/iqfiles/* /tmp/iqfiles_ov/
+restore() {
+  umount /etc/iqfiles 2&gt;/dev/null || true
+  /etc/init.d/S40rkaiq_3A stop 2&gt;/dev/null || true; sleep 1
+  /etc/init.d/S40rkaiq_3A start; sleep 2
+  rm -rf /tmp/iq-ab /tmp/iqfiles_ov
+}
+trap restore EXIT
+mount --bind /tmp/iqfiles_ov /etc/iqfiles
+# 每组替换 /tmp/iqfiles_ov/imx415_default_default.json -&gt; 重启 S40rkaiq_3A -&gt; 跑 isp_metrics_ab 35 30 &lt;TAG&gt;</code></pre>
       <div class="callout info">
-        <strong>命令用途、基线定量实测与调优 A/B 验收边界</strong>
+        <strong>为什么用 <code>mount --bind</code> + <code>trap restore EXIT</code>？</strong>
         <ul>
-          <li><code>/proc/&lt;pid&gt;/cmdline</code> 确认 3A 服务实际加载的 IQ 目录（本板默认 <code>/etc/iqfiles</code>），防止“改了 A 目录的 JSON，服务读的却是 B 目录”的低级乌龙；</li>
-          <li><strong>基线画质定量工具已实编上板验证</strong>：使用自编交叉编译工具 <a href="../examples/isp_metrics_ab.c"><code>examples/isp_metrics_ab.c</code></a> 已在实机采集并测得默认 <code>imx415_default_default.json</code> 下的基线指标（CAM0: <code>Y_mean=127.09, Noise_MAD=1.00, Sharpness_Lap=4.56, U=125.95, V=128.89, ClipHi/Lo=0.00%</code>；完整实机日志见第 4.3 节）。</li>
-          <li><strong>[待授权重启 3A 执行 IQ JSON A/B 实测]</strong>：向板端写入修改后的副本 IQ（例如放开 <code>sharp.bypass=0</code>、锁死 <code>ae_frmRate_fix_mode=30</code>）并重启 <code>rkaiq_3A_server</code> 跑 Before→After 数值对比涉及中断运行中的系统 3A 守护进程，将在获得明确重启授权后补充实测对照表（所有改动仅放 <code>/tmp/iqfiles_ab/</code>，不覆盖 <code>/etc/iqfiles/</code>，随时可一键回滚）。</li>
+          <li><strong>不污染原厂根文件系统</strong>：即使实验改出极端花屏或异常中断，断电重启或脚本退出都会自动卸载并恢复原厂 <code>/etc/iqfiles/imx415_default_default.json</code>（实测结束核对 <code>UNMOUNTED_CLEAN</code> 且 <code>sha256 = 10bb8e47...b4f18</code> 与实验前一字不差）；</li>
+          <li><strong>解耦测量避免假降帧</strong>：<code>isp_metrics_ab.c</code> 在收帧循环中不做任何像素遍历，等 35 帧 3A 彻底收敛后连测 30 帧精确硬件帧率，再把最后 1 帧拷贝到用户态并停流后离线算画质指标，确保 FPS 与画质指标互不干扰。</li>
         </ul>
+      </div>
+
+      <h3>4.2 RV1126B 实机跑出的 A/B/C/D 四组定量对照总表（CAM0 <code>/dev/video23</code> 为主，CAM1 同步复验）</h3>
+      <table>
+        <thead>
+          <tr>
+            <th>实验组别（单变量变更）</th>
+            <th>曝光 / 增益<br/>(CAM0)</th>
+            <th>亮度均值 &amp; 分位<br/>Y_mean (P5 / P50 / P95)</th>
+            <th>清晰度<br/>Lap / P95_Edge</th>
+            <th>平坦区噪点<br/>Noise_FlatStd</th>
+            <th>全局 UV / WB 偏差</th>
+            <th>暗部 20% 区域<br/>Shadow_UV (U, V)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>A · 原厂基线</strong><br/><code>sharp.bypass=1, blc=200</code></td>
+            <td><code>exp=1350</code><br/><code>gain=5 (1.5dB)</code></td>
+            <td><strong>112.19</strong><br/>(39 / 120 / 151)</td>
+            <td><strong>3.98</strong> / 10</td>
+            <td><strong>1.282</strong></td>
+            <td>(128.37, 126.27)<br/>dev=<strong>2.10</strong></td>
+            <td>(124.84, 128.78)<br/>暗部中性</td>
+          </tr>
+          <tr>
+            <td><strong>B · 仅开启 Sharp</strong><br/><code>sharp.bypass: 1 → 0</code></td>
+            <td><code>exp=1350</code><br/><code>gain=5 (1.5dB)</code></td>
+            <td>113.43<br/>(40 / 121 / 155)</td>
+            <td><strong>10.84 (+172%)</strong><br/>P95: <strong>33 (+230%)</strong></td>
+            <td><strong>2.199 (+71.5%)</strong><br/>噪点同步放大</td>
+            <td>(128.66, 126.19)<br/>dev=2.47</td>
+            <td>(125.36, 129.03)<br/>无色偏</td>
+          </tr>
+          <tr>
+            <td><strong>C · 仅调 AE 提亮+锁30</strong><br/><code>fix30, evBias=+50, +15</code></td>
+            <td><code>exp=2025 (+50%)</code><br/><code>gain=15 (4.5dB)</code></td>
+            <td><strong>143.67 (+28.1%)</strong><br/>(62 / 154 / 193)<br/>ClipHi=0.00%</td>
+            <td>3.96 / 11</td>
+            <td>1.394 (+8.7%)</td>
+            <td>(125.33, 129.10)<br/>dev=3.76</td>
+            <td>(123.07, 131.31)<br/>轻微偏移</td>
+          </tr>
+          <tr>
+            <td><strong>D · 故意调低 BLC</strong><br/><code>obcPreTnr: 200 → 60</code></td>
+            <td><code>exp=675 (-50%!)</code><br/><code>gain=10 (3.0dB)</code></td>
+            <td>116.05<br/><strong>P5=79 (发灰!)</strong><br/>P95=142 (动态塌缩)</td>
+            <td>3.94 / 10</td>
+            <td>1.078</td>
+            <td>(143.64, 141.70)<br/>dev=<strong>29.34 (×14!)</strong></td>
+            <td><strong>(147.91, 150.07)</strong><br/><strong>典型暗部泛紫!</strong></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="callout tip">
+        <strong>四条硬核物理结论——每一条都被实机硬件数字铁证如山</strong>
+        <ol>
+          <li><strong>B 组定量验证“锐化与噪声的铁律权衡”</strong>：在曝光、增益、白平衡纹丝不动的前提下，仅把 <code>sharp.bypass</code> 设为 <code>0</code>，边缘拉普拉斯清晰度从 <code>3.98 → 10.84</code>（<strong>+172%</strong>，强边缘 P95 从 <code>10 → 33</code>），但平坦区噪声标准差同步从 <code>1.282 → 2.199</code>（<strong>+71.5%</strong>，CAM1 同趋势 <code>1.224 → 2.015</code>）！这直接证明实战中开启 Sharp 后必须同步拉高 <code>hw_shpT_flatRegion_maxThred</code> 保护平坦区，并在高 ISO 档位衰减锐化强度；</li>
+          <li><strong>C 组验证 AE 抗闪烁量化步进与动态提亮</strong>：目标亮度上调后，AE 并非把曝光时间随便拉到 1712 行，而是精准对齐 50 Hz 抗闪烁整倍步长从 <code>1350 → 2025</code>（+50%），再辅以 <code>+3.0 dB</code> 模拟增益，把画面平均亮度稳定推高到 <code>143.67</code> 且高光过曝率保持 <code>0.00%</code>，平坦区噪点仅增 <code>8.7%</code>；</li>
+          <li><strong>D 组完美复现“BLC 偏小导致暗部发灰 + 严重泛紫 + 欺骗 AE”三重连锁灾难</strong>：故意将 <code>obcPreTnr</code> 从 IMX415 真实的 <code>200</code> 降到 <code>60</code> 后，残余的 <code>+140</code> 直流底噪穿过 AWB 被 R/B 增益不等倍放大，在实机上直接炸出三大铁证：① 暗部底线 <code>P5</code> 从 <code>39</code> 暴涨到 <strong><code>79</code></strong>（暗部发灰发雾，有效对比度 <code>P95−P5</code> 从 112 塌缩到 63）；② 暗部 20% 区域色度 <code>Shadow_UV</code> 从中性 <code>(124.8, 128.8)</code> 飙升至 <strong><code>(147.91, 150.07)</code></strong>（CAM1 更达 <code>(151.71, 149.18)</code>）——在 YUV 空间里 <code>U &gt; 128</code>（偏蓝）且 <code>V &gt; 128</code>（偏红）就是<strong>肉眼可见的暗部泛品红/泛紫</strong>，全局 <code>WB_dev</code> 恶化 14 倍！③ 连带副作用：未减掉的直流偏置骗过了 AE 测光器，让 AE 误以为环境太亮而把真实曝光时间直接腰斩（<code>1350 → 675</code>）；</li>
+          <li><strong>额外捕获的双摄硬件瓶颈线索</strong>：四组实验中，即便收帧线程零 CPU 像素计算，双摄并发 4K 时 CAM0 跑 <code>29.00 fps (drop=1)</code>，而 CAM1（<code>rkisp-vir1</code>）持续在 <code>21.2~23.5 fps (drop=8~12)</code>——这正是单颗物理 ISP 时分复用双路 4K 在默认频率下的真实算力/带宽竞争现象，我们将在第七篇用自研内核观测工具 <strong>FrameScope</strong> 深入剖析 <code>clk_isp_core</code> 与 DDR 带宽根因！</li>
+        </ol>
       </div>
 
       <h2 id="sec-5">5. 工程实战卡点、排查思路与解决记录</h2>
