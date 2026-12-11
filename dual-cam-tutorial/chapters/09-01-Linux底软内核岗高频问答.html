@@ -40,15 +40,17 @@
         <a class="nav-link active" href="09-01-Linux底软内核岗高频问答.html"><span>9.1 底软 / 内核岗（调度/内存/FS）</span><span class="status-dot done"></span></a>
         <a class="nav-link" href="09-02-驱动开发与BSP岗高频问答.html"><span>9.2 驱动开发 / BSP 岗</span><span class="status-dot done"></span></a>
         <a class="nav-link" href="09-03-Camera与多媒体岗高频问答.html"><span>9.3 Camera / ISP / 多媒体岗</span><span class="status-dot done"></span></a>
-        <a class="nav-link" href="09-04-嵌入式软件与调优岗高频问答.html"><span>9.4 嵌入式软件 / C / 调优岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-04-嵌入式软件与调优岗高频问答.html"><span>9.4 嵌入式软件 / C++ / RTOS 岗</span><span class="status-dot done"></span></a>
         <a class="nav-link" href="09-05-双摄全景项目深挖与场景题.html"><span>9.5 项目深挖与故障场景追问</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-06-车规芯片机器人与安全OTA岗.html"><span>9.6 车规 / 芯片 / 机器人 / OTA 岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-07-大厂现场手撕代码与排错压轴题库.html"><span>9.7 大厂手撕代码与排错压轴库</span><span class="status-dot done"></span></a>
       </div>
 
       <div class="nav-group">
         <div class="nav-group-title">本节考点导航</div>
-        <a class="nav-link" href="#sec-1"><span>1. 进程管理与调度器（CFS / RT / 实时性）</span></a>
-        <a class="nav-link" href="#sec-2"><span>2. 内存管理（MMU / Buddy / Slab / CMA / DMA）</span></a>
-        <a class="nav-link" href="#sec-3"><span>3. 文件系统（VFS / Page Cache / mmap）</span></a>
+        <a class="nav-link" href="#sec-1"><span>1. 进程管理、状态机与调度器（CFS / EAS / RT）</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 内存管理、缺页调用链、MESI 与回收</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 文件系统、系统调用链与闪存掉电保护</span></a>
         <a class="nav-link" href="#sec-4"><span>4. 内核并发、同步原语与内存屏障</span></a>
       </div>
     </aside>
@@ -152,6 +154,17 @@
         </div>
       </details>
 
+      <details class="qa">
+        <summary>Q4-B：Linux 进程状态机（<code>R / S / D / Z / T</code>）是什么？为什么 <code>D</code> 状态进程连 <code>kill -9</code> 都杀不掉？异构大小核 EAS（能效感知调度）如何工作？ <span class="tag-co">华为/小米/OPPO高频</span></summary>
+        <div class="qa-body">
+          <ul>
+            <li><strong>五大核心状态</strong>：<code>TASK_RUNNING (R)</code>（运行或就绪队列中）、<code>TASK_INTERRUPTIBLE (S)</code>（可中断睡眠，收到信号可唤醒）、<code>TASK_UNINTERRUPTIBLE (D)</code>（不可中断睡眠，多用于等待磁盘/I2C/DMA 关键硬件 I/O）、<code>EXIT_ZOMBIE (Z)</code>（僵尸态：进程已退出但父进程未调 <code>waitpid()</code> 回收其 <code>task_struct</code> 与退出码）、<code>TASK_STOPPED (T)</code>（暂停/调试态）。</li>
+            <li><strong>为什么 <code>D</code> 状态 <code>kill -9</code> 杀不掉？</strong>：<code>SIGKILL</code> 只是在目标进程的 <code>pending</code> 信号位图里置位，进程必须从内核态返回用户态（或响应可中断唤醒）时才检查信号。<code>D</code> 状态故意屏蔽了所有信号唤醒（防止硬件 DMA/I2C 事务做到一半被强行打断破坏状态机）；一旦底层驱动死锁或存储卡挂死永不回调，进程就永久卡在 <code>D</code> 状态（可用 <code>cat /proc/&lt;pid&gt;/stack</code> 或 <code>echo w &gt; /proc/sysrq-trigger</code> 秒抓卡死函数栈！）。</li>
+            <li><strong>移动端 EAS（Energy Aware Scheduling，小米/OPPO/海思必考）</strong>：针对 ARM big.LITTLE / DynamIQ 大小核芯片，CFS 结合每个核的 <strong>PELT（实体负载追踪）</strong> 与设备树里的 <strong>Energy Model（动态功耗系数）</strong>，估算把当前唤醒任务放到“小核升频”还是“大核低频”哪一种总能耗更低，在满足帧率流畅度前提下实现极致省电。</li>
+          </ul>
+        </div>
+      </details>
+
       <h2 id="sec-2">2. 内存管理（MMU / Buddy / Slab / CMA / DMA）</h2>
 
       <details class="qa" open>
@@ -193,6 +206,41 @@
         </div>
       </details>
 
+      <details class="qa">
+        <summary>Q7-B：完整写出 ARM64 下一次缺页异常（Page Fault）的内核函数调用链？Minor Fault、Major Fault 与内存回收（<code>kswapd</code> / LRU / OOM）怎么协同？ <span class="tag-co">华为/海思/小米必考</span></summary>
+        <div class="qa-body">
+          <pre><code>/* ARM64 Linux 6.1 缺页异常完整调用链（从 MMU 硬件异常到建立页表项） */
+用户态访存虚拟地址 va（PTE 无效或只读 COW）
+  └─▶ CPU 触发 Data Abort 异常（硬件将故障地址写入 FAR_EL1，原因写入 ESR_EL1）
+       └─▶ arch/arm64/kernel/entry.S : el0t_64_sync() -&gt; el0_da()
+            └─▶ arch/arm64/mm/fault.c : do_mem_abort() -&gt; do_translation_fault() -&gt; do_page_fault()
+                 ├─▶ mmap_read_lock(mm) + find_vma(mm, addr)  /* 不在合法 VMA 或权限越界 -&gt; 发 SIGSEGV 段错误! */
+                 └─▶ mm/memory.c : handle_mm_fault() -&gt; __handle_mm_fault() -&gt; handle_pte_fault()
+                      ├─▶ 匿名页首次访问 (pte_none)   -&gt; do_anonymous_page()  /* Minor Fault: 零页/Buddy 分配 4KB 页 */
+                      ├─▶ 文件映射页不在内存          -&gt; do_fault() -&gt; filemap_fault() /* Major Fault: 触发磁盘 I/O 读入 Page Cache */
+                      └─▶ 写只读共享页 (fork COW)     -&gt; do_wp_page()         /* 分配新物理页拷贝旧内容，解除只读 */
+                           └─▶ set_pte_at() + update_mmu_cache() -&gt; eret 返回用户态重新执行访存指令!</code></pre>
+          <div class="callout info">
+            <strong>内存水位线与回收链（<code>min / low / high</code>）</strong>
+            <ul>
+              <li><strong>异步回收（<code>kswapd</code>）</strong>：剩余空闲页跌破 <strong><code>low</code> 水位线</strong> 时唤醒后台内核线程 <code>kswapd</code>，扫描 <strong>Active/Inactive LRU 链表</strong>，优先回收干净的 File Page Cache，必要时把脏页回写或换出匿名页，直到恢复到 <code>high</code> 水位线；</li>
+              <li><strong>直接回收（Direct Reclaim，卡顿元凶！）</strong>：如果内存分配太猛跌破 <strong><code>min</code> 水位线</strong>，当前申请内存的业务线程被迫同步阻塞自己干回收（延迟瞬间飙到几十毫秒！）；若回收完依然分配失败，触发 <strong><code>out_of_memory()</code> OOM Killer</strong>，按 <code>oom_score</code>（内存占比 + <code>oom_score_adj</code>）杀掉得分最高的进程保命。</li>
+            </ul>
+          </div>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q7-C：多核 CPU 的 MESI 缓存一致性协议是什么？什么是伪共享（False Sharing）以及在嵌入式多线程里如何规避？ <span class="tag-co">华为/海思/大疆必考</span></summary>
+        <div class="qa-body">
+          <ul>
+            <li><strong>MESI 四态（每个 Cache Line 通常 64 字节）</strong>：<strong>M (Modified)</strong> 仅本核有且已改脏（与 DDR 不一致）、<strong>E (Exclusive)</strong> 仅本核有且干净、<strong>S (Shared)</strong> 多核共有且干净、<strong>I (Invalid)</strong> 无效。当核 0 要写一个处于 <code>S</code> 状态的缓存行时，必须通过总线嗅探（Snoop）向其他核发 <strong>Invalidate 广播</strong>，等所有核置为 <code>I</code> 后才能切到 <code>M</code> 写入。</li>
+            <li><strong>伪共享（False Sharing）</strong>：两个逻辑上完全独立的变量（例如线程 0 频繁写的 <code>cam0_cnt</code> 和线程 1 频繁写的 <code>cam1_cnt</code>），恰好落在<strong>同一个 64 字节 Cache Line</strong> 中。两核交替写入会导致该缓存行在核 0 与核 1 之间疯狂 Ping-Pong 失效重传，性能暴跌数倍！</li>
+            <li><strong>规避方法</strong>：使用 <code>__attribute__((aligned(64)))</code>（内核宏 <code>____cacheline_aligned_in_smp</code>）将高频跨核写变量强制填充隔离到不同 Cache Line，或使用内核 <strong>Per-CPU 变量（<code>DEFINE_PER_CPU</code>）</strong>。</li>
+          </ul>
+        </div>
+      </details>
+
       <h2 id="sec-3">3. 文件系统（VFS / Page Cache / mmap）</h2>
 
       <details class="qa" open>
@@ -227,6 +275,28 @@
             <li><strong><code>sysfs (/sys)</code></strong>：严格绑定 Linux 设备模型（kobject），遵循 <strong>“一文件一值”</strong> 规范，暴露稳定 ABI 给用户态控制硬件（如 <code>/sys/class/devfreq/dmc/governor</code>）；</li>
             <li><strong><code>debugfs (/sys/kernel/debug)</code></strong>：专供开发者调试，<strong>不承诺 ABI 稳定</strong>、输出格式自由（如 <code>ftrace</code>、<code>clk_summary</code>、<code>asoc/dapm</code>），量产裁剪内核时可整体关闭。</li>
           </ul>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q10-B：完整写出用户态一次 <code>read(fd, buf, len)</code> 陷入 ARM64 Linux 6.1 内核到驱动回调的全链路；嵌入式闪存文件系统（ext4 / SquashFS / EROFS / OverlayFS / UBIFS）怎么选型与防掉电损坏？ <span class="tag-co blue">影石/大疆/拓竹高频</span></summary>
+        <div class="qa-body">
+          <pre><code>/* ARM64 Linux 6.1 系统调用完整调用链（EL0 -&gt; EL1 -&gt; VFS -&gt; 驱动/文件系统） */
+用户态 (EL0): read(fd, buf, len) -&gt; glibc 将系统调用号 __NR_read (63) 装入 x8，参数装入 x0~x2，执行 SVC #0
+  └─▶ CPU 硬件切换至 EL1，跳入 VBAR_EL1 异常向量表 (arch/arm64/kernel/entry.S : vectors -&gt; el0t_64_sync)
+       └─▶ el0_svc() -&gt; do_el0_svc() -&gt; invoke_syscall(sys_call_table[63])
+            └─▶ fs/read_write.c : __arm64_sys_read() -&gt; ksys_read()
+                 ├─▶ fdget_pos(fd)   /* 从 current-&gt;files-&gt;fdt 按 fd 下标查出 struct file * */
+                 └─▶ vfs_read() -&gt; file-&gt;f_op-&gt;read() / read_iter()
+                      ├─▶ 普通文件：generic_file_read_iter() -&gt; 查 Page Cache -&gt; 缺页则调 ext4/squashfs 读块设备
+                      └─▶ 字符设备：直接跳入驱动注册的 file_operations.read（如 2.1 节 my_char_demo_read）</code></pre>
+          <div class="callout info">
+            <strong>嵌入式文件系统选型与突然断电防变砖（运动相机/无人机/3D打印机核心考点）</strong>
+            <ul>
+              <li><strong>根文件系统（只读抗掉电）</strong>：首选 <strong><code>SquashFS</code></strong> 或华为开源合入主线的 <strong><code>EROFS</code></strong>（定长输出压缩，随机读性能与内存占用显著优于 SquashFS），搭配 <strong><code>OverlayFS</code></strong>（下层只读 rootfs + 上层可写 <code>userdata</code> 分区），无论怎么强拔电池，系统底包永不损坏；</li>
+              <li><strong>录像/用户数据分区</strong>：eMMC/SD 卡常用 <strong><code>ext4</code></strong>（靠 <strong>JBD2 日志</strong> 保证元数据一致性，注意 <code>data=ordered</code> 默认只保元数据不保最后几秒数据块，关键配置落盘须走“写临时文件 → <code>fsync()</code> → <code>rename()</code> 原子替换”）；或面向闪存擦写特性优化的 <strong><code>F2FS</code></strong>；裸 NAND Flash 则必须使用带磨损均衡与坏块管理的 <strong><code>UBIFS</code></strong>。</li>
+            </ul>
+          </div>
         </div>
       </details>
 

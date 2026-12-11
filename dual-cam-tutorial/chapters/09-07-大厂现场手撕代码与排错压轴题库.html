@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>9.7 大厂现场手撕代码与排错压轴题库 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+    .tag-co { display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 99px; background: #fee2e2; color: #991b1b; font-weight: 600; margin-left: 6px; vertical-align: middle; }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">面试八股</span>
+        </div>
+        <p class="brand-sub">大厂核心岗位高频问答 · 影石 / 大疆 / 拓竹 / 华为</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="../code-viewer.html"><span>自研源码与调优实验室</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第九篇 · 大厂岗位高频面试问答</div>
+        <a class="nav-link" href="09-01-Linux底软内核岗高频问答.html"><span>9.1 底软 / 内核岗（调度/内存/FS）</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-02-驱动开发与BSP岗高频问答.html"><span>9.2 驱动开发 / BSP 岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-03-Camera与多媒体岗高频问答.html"><span>9.3 Camera / ISP / 多媒体岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-04-嵌入式软件与调优岗高频问答.html"><span>9.4 嵌入式软件 / C++ / RTOS 岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-05-双摄全景项目深挖与场景题.html"><span>9.5 项目深挖与故障场景追问</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-06-车规芯片机器人与安全OTA岗.html"><span>9.6 车规 / 芯片 / 机器人 / OTA 岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="09-07-大厂现场手撕代码与排错压轴题库.html"><span>9.7 大厂手撕代码与排错压轴库</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节手撕清单</div>
+        <a class="nav-link" href="#sec-1"><span>手撕 1：任意 2^k 对齐分配器 aligned_malloc</span></a>
+        <a class="nav-link" href="#sec-2"><span>手撕 2：工业级 memmove（重叠 + 64-bit 优化）</span></a>
+        <a class="nav-link" href="#sec-3"><span>手撕 3：嵌入式 O(1) 定长内存池（侵入式链表）</span></a>
+        <a class="nav-link" href="#sec-4"><span>手撕 4：线程安全原子引用计数 SharedPtr&lt;T&gt;</span></a>
+        <a class="nav-link" href="#sec-5"><span>手撕 5：多线程 Drop-Oldest 视频帧背压队列</span></a>
+        <a class="nav-link" href="#sec-6"><span>压轴速查：位操作必背与 10 大现场故障秒查表</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第九篇：大厂核心岗位高频面试问答（影石 / 大疆 / 拓竹 / 华为） / <strong>9.7 大厂现场手撕代码与排错压轴题库</strong>
+      </div>
+
+      <section class="hero">
+        <h1>9.7 大厂现场手撕代码与排错压轴题库</h1>
+        <p>
+          嵌入式/驱动/底软岗的现场手撕代码与互联网纯刷 LeetCode 不同——<strong>华为、大疆、影石、拓竹</strong>更爱在 15 分钟白板环节直接让你手写<strong>内存对齐分配、防重叠 <code>memmove</code>、无碎片定长内存池、线程安全智能指针、视频背压队列与无锁环形缓冲（见 9.4 节）</strong>。每一道题下面都标明了面试官必抓的边界坑点与追问方向，背熟理解后足以横扫绝大部分一面/二面手撕关。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">白板高频 Top 6 嵌入式手撕</span>
+          <span class="hero-tag">边界条件 + 并发安全 + 复杂度</span>
+          <span class="hero-tag">附：10 大现场致命故障一页纸速查</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">手撕 1：实现任意 2 的幂对齐分配器 <code>aligned_malloc / aligned_free</code> <span class="tag-co">华为/大疆/影石高频</span></h2>
+      <pre><code>#include &lt;stdint.h&gt;
+#include &lt;stdlib.h&gt;
+
+/* 要求：返回地址必须是 alignment (2^k, 如 64B Cache Line 或 4096B DMA 页) 的整数倍 */
+void *aligned_malloc(size_t size, size_t alignment)
+{
+    if (alignment == 0 || (alignment &amp; (alignment - 1)) != 0)
+        return NULL;                                        /* 必须校验 alignment 为 2 的幂! */
+    if (alignment &lt; sizeof(void *))
+        alignment = sizeof(void *);
+
+    /* 额外多申请：(alignment - 1) 用于向上对齐 + sizeof(void *) 用于存放原始 malloc 指针 */
+    size_t total = size + alignment - 1 + sizeof(void *);
+    if (total &lt; size) return NULL;                          /* 防止 size_t 加法整数溢出! */
+
+    void *raw = malloc(total);
+    if (!raw) return NULL;
+
+    uintptr_t addr = (uintptr_t)raw + sizeof(void *);
+    uintptr_t aligned = (addr + alignment - 1) &amp; ~(uintptr_t)(alignment - 1);
+    ((void **)aligned)[-1] = raw;                           /* 在对齐地址前一个槽位藏好原始指针 */
+    return (void *)aligned;
+}
+
+void aligned_free(void *ptr)
+{
+    if (!ptr) return;
+    free(((void **)ptr)[-1]);                               /* 取出原始指针交给标准 free() */
+}</code></pre>
+      <div class="callout info">
+        <strong>边界坑点与面试官必查的 3 个细节</strong>
+        <ul>
+          <li><strong>为何要加 <code>sizeof(void *)</code>？</strong>：<code>free()</code> 只认当初 <code>malloc()</code> 返回的精确原始首地址；把它存放在 <code>aligned</code> 紧邻的前 8 字节（<code>((void **)aligned)[-1]</code>）即可在释放时 O(1) 找回。</li>
+          <li><strong>三大必写防坑校验</strong>：① <code>(alignment &amp; (alignment - 1)) != 0</code> 拦掉非 2 的幂；② <code>alignment &lt; sizeof(void *)</code> 时兜底对齐指针大小防非对齐写；③ <code>total &lt; size</code> 防超大 <code>size</code> 溢出绕过内存检查。</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-2">手撕 2：工业级 <code>my_memmove</code>（处理内存重叠 + 64-bit 字长加速） <span class="tag-co">华为/拓竹/大疆必考</span></h2>
+      <pre><code>#include &lt;stddef.h&gt;
+#include &lt;stdint.h&gt;
+
+void *my_memmove(void *dst, const void *src, size_t n)
+{
+    if (!dst || !src || dst == src || n == 0) return dst;
+    uint8_t *d = (uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+
+    /* 情况 A：dst 落在 [src, src+n) 重叠区间内 -&gt; 必须从高地址向低地址倒着拷，防止覆盖尚未读的尾部! */
+    if (d &gt; s &amp;&amp; d &lt; s + n) {
+        d += n;
+        s += n;
+        while (n &gt;= 8 &amp;&amp; (((uintptr_t)d &amp; 7) == 0) &amp;&amp; (((uintptr_t)s &amp; 7) == 0)) {
+            d -= 8; s -= 8;
+            *(uint64_t *)d = *(const uint64_t *)s;
+            n -= 8;
+        }
+        while (n--) *--d = *--s;
+    } else {
+        /* 情况 B：无重叠或 dst &lt; src -&gt; 正向拷贝，先处理未对齐前导字节，再 64-bit 批量拷 */
+        while (n &gt; 0 &amp;&amp; (((uintptr_t)d &amp; 7) != 0) &amp;&amp; (((uintptr_t)s &amp; 7) != 0)) {
+            *d++ = *s++; n--;
+        }
+        if ((((uintptr_t)d &amp; 7) == 0) &amp;&amp; (((uintptr_t)s &amp; 7) == 0)) {
+            while (n &gt;= 8) {
+                *(uint64_t *)d = *(const uint64_t *)s;
+                d += 8; s += 8; n -= 8;
+            }
+        }
+        while (n--) *d++ = *s++;
+    }
+    return dst;
+}</code></pre>
+      <div class="callout info">
+        <strong>为什么普通候选人只写 <code>while (n--) *d++ = *s++;</code> 会被扣分？</strong>
+        <p style="margin:6px 0 0;">面试官主要看两点：① 能否一眼写出重叠判定 <code>d &gt; s &amp;&amp; d &lt; s + n</code> 改逆向拷贝；② 能否体现嵌入式性能意识——在满足 8 字节对齐时升级为 <code>uint64_t</code> 逐字拷贝（甚至口述 ARM64 NEON <code>ldp/stp</code> 128-bit 批量加载存储指令进一步提速）。</p>
+      </div>
+
+      <h2 id="sec-3">手撕 3：嵌入式 O(1) 定长内存池（侵入式空闲链表，零动态碎片） <span class="tag-co">拓竹/大疆/华为高频</span></h2>
+      <pre><code>#include &lt;stddef.h&gt;
+#include &lt;stdint.h&gt;
+
+/* 侵入式技巧：空闲块内部直接复用来存指向下一空闲块的指针，零额外元数据开销! */
+struct pool_node { struct pool_node *next; };
+
+struct fixed_pool {
+    struct pool_node *free_list;
+    size_t block_size;
+    size_t free_count;
+};
+
+int fixed_pool_init(struct fixed_pool *p, void *mem, size_t block_size, size_t count)
+{
+    if (!p || !mem || count == 0) return -1;
+    if (block_size &lt; sizeof(struct pool_node)) block_size = sizeof(struct pool_node);
+    block_size = (block_size + 7) &amp; ~(size_t)7;             /* 8 字节对齐 */
+
+    p-&gt;block_size = block_size;
+    p-&gt;free_count = count;
+    p-&gt;free_list = NULL;
+
+    uint8_t *base = (uint8_t *)mem;
+    for (size_t i = 0; i &lt; count; i++) {
+        struct pool_node *node = (struct pool_node *)(base + i * block_size);
+        node-&gt;next = p-&gt;free_list;
+        p-&gt;free_list = node;                                /* 头插法串起全部空闲块 */
+    }
+    return 0;
+}
+
+void *fixed_pool_alloc(struct fixed_pool *p)                /* O(1) 确定性耗时，适合硬实时任务! */
+{
+    if (!p || !p-&gt;free_list) return NULL;
+    struct pool_node *node = p-&gt;free_list;
+    p-&gt;free_list = node-&gt;next;
+    p-&gt;free_count--;
+    return (void *)node;
+}
+
+void fixed_pool_free(struct fixed_pool *p, void *ptr)       /* O(1) 归还 */
+{
+    if (!p || !ptr) return;
+    struct pool_node *node = (struct pool_node *)ptr;
+    node-&gt;next = p-&gt;free_list;
+    p-&gt;free_list = node;
+    p-&gt;free_count++;
+}</code></pre>
+      <div class="callout info">
+        <strong>为什么工业嵌入式/Linux SLUB 分配器都钟爱“侵入式 Free-List”？</strong>
+        <ul>
+          <li><strong>零外部碎片 + O(1) 硬实时耗时</strong>：不存在标准 <code>malloc</code> 合并/遍历堆块带来的不可预测抖动，且多线程场景只需加一把极短临界区自旋锁/互斥锁，或给每核配私有池；</li>
+          <li><strong>追问防呆</strong>：生产级内存池还会额外校验 <code>ptr</code> 是否落在 <code>[base, base + count * block_size)</code> 合法范围及对齐边界，并可用位图防 <strong>Double-Free（重复释放导致空闲链表成环死循环！）</strong>。</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-4">手撕 4：线程安全原子引用计数 <code>SharedPtr&lt;T&gt;</code> <span class="tag-co">拓竹/华为/车厂 C++ 必考</span></h2>
+      <pre><code>#include &lt;atomic&gt;
+#include &lt;utility&gt;
+
+template &lt;typename T&gt;
+class SharedPtr {
+    T *ptr_ = nullptr;
+    std::atomic&lt;int&gt; *ref_ = nullptr;
+
+    void release() {
+        if (ref_ &amp;&amp; ref_-&gt;fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            delete ptr_;
+            delete ref_;
+        }
+        ptr_ = nullptr;
+        ref_ = nullptr;
+    }
+
+public:
+    explicit SharedPtr(T *p = nullptr) : ptr_(p), ref_(p ? new std::atomic&lt;int&gt;(1) : nullptr) {}
+    ~SharedPtr() { release(); }
+
+    SharedPtr(const SharedPtr &amp;o) : ptr_(o.ptr_), ref_(o.ref_) {
+        if (ref_) ref_-&gt;fetch_add(1, std::memory_order_relaxed);
+    }
+    SharedPtr(SharedPtr &amp;&amp;o) noexcept : ptr_(o.ptr_), ref_(o.ref_) {
+        o.ptr_ = nullptr; o.ref_ = nullptr;
+    }
+    SharedPtr &amp;operator=(const SharedPtr &amp;o) {
+        if (this != &amp;o) {                                   /* 严防自赋值误删! */
+            release();
+            ptr_ = o.ptr_;
+            ref_ = o.ref_;
+            if (ref_) ref_-&gt;fetch_add(1, std::memory_order_relaxed);
+        }
+        return *this;
+    }
+    T *get() const { return ptr_; }
+    T &amp;operator*() const { return *ptr_; }
+    T *operator-&gt;() const { return ptr_; }
+    int use_count() const { return ref_ ? ref_-&gt;load(std::memory_order_relaxed) : 0; }
+};</code></pre>
+      <div class="callout info">
+        <strong>代码里的 3 个高分 C++ 内存序细节</strong>
+        <ul>
+          <li><code>fetch_add(1, memory_order_relaxed)</code>：引用计数递增只需保证原子性，不需要额外屏障；</li>
+          <li><code>fetch_sub(1, memory_order_acq_rel) == 1</code>：必须用 <code>acq_rel</code>，保证所有其他线程对 <code>*ptr_</code> 的最后一次访问都在最后一个线程执行 <code>delete ptr_</code> 之前彻底完成，杜绝乱序 UAF 崩溃；</li>
+          <li><strong>追问</strong>：标准库 <code>std::make_shared&lt;T&gt;()</code> 相比 <code>SharedPtr(new T)</code> 强在哪？——把控制块和对象合并为 <strong>一次堆分配</strong>，既减少一次 <code>new</code> 又提升 Cache 局部性。</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-5">手撕 5：多线程 Drop-Oldest 视频帧背压隔离队列 <span class="tag-co">影石/大疆高频</span></h2>
+      <pre><code>/* 生产多媒体实时预览/AI 推理标配：队列满时自动丢弃最老帧保最新实时帧，绝不阻塞上游 ISP/VENC! */
+#include &lt;pthread.h&gt;
+#include &lt;stdbool.h&gt;
+
+#define Q_CAP 4
+struct frame_q {
+    void *items[Q_CAP];
+    int head, tail, count;
+    bool quit;
+    pthread_mutex_t mtx;
+    pthread_cond_t  not_empty;
+};
+
+/* 生产者调用：永不阻塞，若队列满返回被挤出的最老帧由调用方立刻归还缓冲池 */
+void *frame_q_push_drop_oldest(struct frame_q *q, void *new_frame)
+{
+    void *dropped = NULL;
+    pthread_mutex_lock(&amp;q-&gt;mtx);
+    if (q-&gt;count == Q_CAP) {
+        dropped = q-&gt;items[q-&gt;head];                        /* 挤出最老的一帧 */
+        q-&gt;head = (q-&gt;head + 1) % Q_CAP;
+        q-&gt;count--;
+    }
+    q-&gt;items[q-&gt;tail] = new_frame;
+    q-&gt;tail = (q-&gt;tail + 1) % Q_CAP;
+    q-&gt;count++;
+    pthread_cond_signal(&amp;q-&gt;not_empty);
+    pthread_mutex_unlock(&amp;q-&gt;mtx);
+    return dropped;
+}
+
+/* 消费者调用：while 防止虚假唤醒 (Spurious Wakeup) */
+void *frame_q_pop(struct frame_q *q)
+{
+    pthread_mutex_lock(&amp;q-&gt;mtx);
+    while (q-&gt;count == 0 &amp;&amp; !q-&gt;quit)
+        pthread_cond_wait(&amp;q-&gt;not_empty, &amp;q-&gt;mtx);
+    void *f = NULL;
+    if (q-&gt;count &gt; 0) {
+        f = q-&gt;items[q-&gt;head];
+        q-&gt;head = (q-&gt;head + 1) % Q_CAP;
+        q-&gt;count--;
+    }
+    pthread_mutex_unlock(&amp;q-&gt;mtx);
+    return f;
+}</code></pre>
+      <div class="callout info">
+        <strong>这道题为什么最受影石/大疆面试官欢迎？</strong>
+        <p style="margin:6px 0 0;">它既考了 <code>pthread_cond_wait</code> 必须套 <strong><code>while</code>（防虚假唤醒）</strong> 和退出通知 <code>quit + pthread_cond_broadcast</code>，又直接落地了 4.6 / 5.6 节的<strong>慢消费者背压隔离</strong>工程架构——把被挤出的老帧指针 <code>dropped</code> 返回给上游立即 <code>Release / QBUF</code>，彻底防止 DMABUF 泄漏和全链路雪崩！</p>
+      </div>
+
+      <h2 id="sec-6">压轴速查：位操作必背与 10 大现场故障秒查表</h2>
+      <pre><code>/* 嵌入式一面高频位操作四连（10 秒必写出） */
+static inline int is_little_endian(void) { uint16_t x = 1; return *(uint8_t *)&amp;x == 1; }
+static inline int is_pow2(uint32_t x)    { return x != 0 &amp;&amp; (x &amp; (x - 1)) == 0; }
+static inline int popcount32(uint32_t x) { int c = 0; while (x) { x &amp;= (x - 1); c++; } return c; }
+static inline uint32_t align_up(uint32_t v, uint32_t a) { return (v + a - 1) &amp; ~(a - 1); }</code></pre>
+      <div class="callout info">
+        <strong>位操作核心原理</strong>：<code>x &amp; (x - 1)</code> 每次精准清零最低位的 <code>1</code>（既可用于 O(1) 判断 2 的幂，又可用于统计 1 的个数）；<code>(v + a - 1) &amp; ~(a - 1)</code> 是所有内核页对齐、16px VPU stride 对齐与 DMA 64B 对齐的通用公式。
+      </div>
+
+      <h3>一页纸：嵌入式 Linux 10 大致命现场故障“第一条排查命令”</h3>
+      <table>
+        <thead>
+          <tr><th>现场故障现象</th><th>第一条黄金排查命令 / 手段</th><th>核心归因方向</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>1. 驱动写了 DTS 却没生成 <code>/dev/*</code></strong></td><td><code>ls -l /sys/devices/platform/&lt;dev&gt;/driver</code> + <code>zgrep CONFIG_ /proc/config.gz</code></td><td>Kconfig 漏开（见 5.3 节 AVSP/FEC）、<code>compatible</code> 拼错或 <code>-EPROBE_DEFER</code></td></tr>
+          <tr><td><strong>2. 摄像头开流 <code>poll</code> 超时无出图</strong></td><td><code>media-ctl -p</code> + <code>watch -n 0.5 "grep -E 'cif|isp' /proc/interrupts"</code></td><td>CIF 无中断查电/I2C/MIPI；CIF 有而 ISP 无查 pad 格式与路由</td></tr>
+          <tr><td><strong>3. 双摄满载掉帧/抖动</strong></td><td><code>framescope -i 250 -- &lt;app&gt;</code> + <code>ftrace (v4l2/irq/devfreq)</code></td><td>单 ISP 核耗时越界（7.5 节 18.94 ms）、DMC 切频或慢消费者反压</td></tr>
+          <tr><td><strong>4. 画面底部绿边 / 斜切错行</strong></td><td><code>v4l2-ctl --get-fmt-video-mplane</code> 核对 <code>Bytes per Line</code></td><td>16px <code>hor/ver_stride</code> 未对齐或 UV 平面偏移读全零（5.4 节）</td></tr>
+          <tr><td><strong>5. 音频爆音 / XRUN / 静音</strong></td><td><code>cat /proc/asound/card0/pcm0c/sub0/status</code> + <code>amixer -c 0 contents</code></td><td><code>hw_ptr</code> 不动查 MCLK/I2S；有 XRUN 查 <code>period_size</code> 与线程优先级</td></tr>
+          <tr><td><strong>6. 进程 <code>D</code> 状态 <code>kill -9</code> 杀不掉</strong></td><td><code>cat /proc/&lt;pid&gt;/stack</code> 或 <code>echo w &gt; /proc/sysrq-trigger</code></td><td>不可中断等待存储/I2C/DMA 锁死，看内核栈秒抓卡点驱动</td></tr>
+          <tr><td><strong>7. 系统偶发 Oops / Kernel Panic</strong></td><td><code>addr2line -e vmlinux -f &lt;PC_addr&gt;</code> + 开启 <code>KASAN</code></td><td>空指针、中断上下文睡眠、UAF 或 DMA 越界踩内核栈</td></tr>
+          <tr><td><strong>8. 长期运行内存缓慢上涨 OOM</strong></td><td>定期抓 <code>/proc/meminfo</code> + <code>/proc/slabinfo</code> + <code>/proc/rk_dmabuf/size</code></td><td>区分用户态 RSS 泄漏、内核 Slab 泄漏还是 DMABUF 未 <code>Release</code></td></tr>
+          <tr><td><strong>9. 待机息屏睡不下去 / 漏电</strong></td><td><code>cat /sys/kernel/debug/wakeup_sources</code> + <code>clk_summary</code></td><td>活跃 Wakelock 未释放、外设中断脚误触发或时钟/LDO 计数未归零</td></tr>
+          <tr><td><strong>10. I2C 通信超时 SDA 永久低电平</strong></td><td>示波器看 SCL/SDA + 切 GPIO 打 <strong>9 个 SCL 脉冲</strong> + STOP</td><td>从机中途复位卡死总线，需 9-clock recovery 与核查上拉阻值</td></tr>
+        </tbody>
+      </table>
+
+      <div class="chapter-nav">
+        <a href="09-06-车规芯片机器人与安全OTA岗.html">← 上一节：9.6 车规 / 芯片 / 机器人与安全 OTA 岗专项问答</a>
+        <a href="../code-viewer.html">进入自研源码与调优实验室（对照全部 9 份实机代码） →</a>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>

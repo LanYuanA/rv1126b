@@ -40,16 +40,18 @@
         <a class="nav-link" href="09-01-Linux底软内核岗高频问答.html"><span>9.1 底软 / 内核岗（调度/内存/FS）</span><span class="status-dot done"></span></a>
         <a class="nav-link active" href="09-02-驱动开发与BSP岗高频问答.html"><span>9.2 驱动开发 / BSP 岗</span><span class="status-dot done"></span></a>
         <a class="nav-link" href="09-03-Camera与多媒体岗高频问答.html"><span>9.3 Camera / ISP / 多媒体岗</span><span class="status-dot done"></span></a>
-        <a class="nav-link" href="09-04-嵌入式软件与调优岗高频问答.html"><span>9.4 嵌入式软件 / C / 调优岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-04-嵌入式软件与调优岗高频问答.html"><span>9.4 嵌入式软件 / C++ / RTOS 岗</span><span class="status-dot done"></span></a>
         <a class="nav-link" href="09-05-双摄全景项目深挖与场景题.html"><span>9.5 项目深挖与故障场景追问</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-06-车规芯片机器人与安全OTA岗.html"><span>9.6 车规 / 芯片 / 机器人 / OTA 岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-07-大厂现场手撕代码与排错压轴题库.html"><span>9.7 大厂手撕代码与排错压轴库</span><span class="status-dot done"></span></a>
       </div>
 
       <div class="nav-group">
         <div class="nav-group-title">本节考点导航</div>
-        <a class="nav-link" href="#sec-1"><span>1. 系统启动链路（BootROM → U-Boot → Kernel → PID 1）</span></a>
-        <a class="nav-link" href="#sec-2"><span>2. 设备模型、设备树与板级 Bring-up 全链路</span></a>
-        <a class="nav-link" href="#sec-3"><span>3. 中断底半部、字符设备与硬件总线（I2C/SPI/UART/MIPI）</span></a>
-        <a class="nav-link" href="#sec-4"><span>4. 功耗管理、时钟/电源子系统与 DVFS / DMC</span></a>
+        <a class="nav-link" href="#sec-1"><span>1. 系统启动链路（BootROM → U-Boot → Kernel）</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 设备模型、DTS 匹配调用链与 Bring-up</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. GIC 中断调用链与总线（I2C/SPI/PCIe/USB）</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 电源管理（STR/Wakelock）、Thermal 与 DMC</span></a>
       </div>
     </aside>
 
@@ -122,6 +124,33 @@
         </div>
       </details>
 
+      <details class="qa">
+        <summary>Q4-B：完整画出 Linux 6.1 中 <code>platform_driver_register()</code> 与设备树节点从解析、匹配到执行 <code>probe()</code> 的内核函数调用链。 <span class="tag-co">华为/大疆/小米必考</span></summary>
+        <div class="qa-body">
+          <pre><code>/* ① 设备侧（Device）：启动期解析 DTB 批量生成 platform_device */
+start_kernel() -&gt; setup_arch() -&gt; unflatten_device_tree()    /* FDT 扁平树转为 struct device_node 树 */
+  └─▶ arch_initcall_sync(of_platform_default_populate_init)
+       └─▶ of_platform_default_populate() -&gt; of_platform_bus_create()
+            └─▶ of_platform_device_create_pdata() -&gt; platform_device_add()
+                 └─▶ device_add() -&gt; bus_add_device() -&gt; bus_probe_device()
+
+/* ② 驱动侧（Driver）：模块加载或 initcall 注册 platform_driver */
+module_platform_driver() -&gt; platform_driver_register()
+  └─▶ driver_register() -&gt; bus_add_driver() -&gt; driver_attach()
+       └─▶ bus_for_each_dev(&amp;platform_bus_type, ..., __driver_attach)
+            ├─▶ driver_match_device() -&gt; platform_match()     /* 按顺序比对：of_match_table &gt; acpi &gt; id_table &gt; name */
+            └─▶ driver_probe_device() -&gt; really_probe()
+                 ├─▶ pinctrl_bind_pins(dev)                   /* 自动绑定 DTS 中 pinctrl-0 默认引脚复用! */
+                 ├─▶ dev_pm_domain_attach(dev)                /* 挂载芯片 Power Domain */
+                 ├─▶ bus-&gt;probe() / drv-&gt;probe(dev)           /* 真正执行你的驱动 probe() 函数! */
+                 └─▶ 若返回 -EPROBE_DEFER -&gt; driver_deferred_probe_add(dev) 挂入延迟队列等待重试</code></pre>
+          <div class="callout info">
+            <strong>面试高频追问：为什么很多驱动 <code>probe()</code> 里根本没调 <code>pinctrl_select_state()</code>，引脚复用却自动生效了？</strong>
+            <p style="margin:6px 0 0;">答案就在上面调用链的 <code>really_probe() → pinctrl_bind_pins(dev)</code>！驱动核心在调用具体驱动的 <code>probe()</code> 之前，就已经自动把设备树里 <code>pinctrl-names = "default"</code> 对应的 <code>pinctrl-0</code> 配置下发到硬件寄存器了。所以只要你的 DTS 节点 <code>status = "okay"</code> 且有驱动匹配成功，默认 pinmux 就会自动生效。</p>
+          </div>
+        </div>
+      </details>
+
       <h2 id="sec-3">3. 中断底半部、字符设备与硬件总线（I2C / SPI / UART / MIPI）</h2>
 
       <details class="qa" open>
@@ -171,6 +200,38 @@
         </div>
       </details>
 
+      <details class="qa">
+        <summary>Q7-B：ARM64 Linux GIC 中断子系统完整调用链是什么？硬件中断号 <code>hwirq</code> 与 Linux 虚拟中断号 <code>virq</code> 怎么映射？ <span class="tag-co">华为/海思/BSP必考</span></summary>
+        <div class="qa-body">
+          <pre><code>/* ARM64 GICv2/GICv3 硬件中断触发到驱动 ISR 执行的完整调用链 */
+外设拉高中断线（如 RV1126B rkisp GIC SPI 118）
+  └─▶ GIC Distributor (GICD) 仲裁优先级并路由至目标 CPU Core -&gt; GIC CPU Interface (GICC) 拉低 CPU IRQ 线
+       └─▶ CPU 保存现场跳入异常向量表 (entry.S : el1h_64_irq / el0t_64_irq)
+            └─▶ drivers/irqchip/irq-gic.c : gic_handle_irq()
+                 ├─▶ 读 GICC_IAR 寄存器拿到硬件中断号 hwirq（并向 GIC 应答 Ack）
+                 └─▶ generic_handle_domain_irq(gic_data.domain, hwirq)
+                      ├─▶ irq_resolve_mapping(domain, hwirq)  /* 通过 irq_domain 线性表/基数树将 hwirq -&gt; virq */
+                      └─▶ irq_to_desc(virq)-&gt;handle_irq()     /* GIC SPI 默认为 handle_fasteoi_irq() */
+                           ├─▶ handle_irq_event_percpu() -&gt; 依次执行 action-&gt;handler()（驱动注册的 ISR!）
+                           ├─▶ 若返回 IRQ_WAKE_THREAD -&gt; 唤醒专属中断线程 irq_thread() 执行底半部
+                           └─▶ chip-&gt;irq_eoi()                /* 写 GICC_EOIR 通知 GIC 中断处理结束 */</code></pre>
+          <div class="callout info">
+            <strong>为什么 Linux 要把 <code>hwirq</code> 和 <code>virq</code> 分开？</strong>
+            <p style="margin:6px 0 0;">现代 SoC 存在级联中断控制器（GIC → GPIO 中断控制器 → PMIC I2C 中断控制器），每颗控制器自己的硬件编号都从 0 开始，直接用必然冲突。<code>struct irq_domain</code> 为每个中断控制器维护独立的 <code>hwirq → 全局唯一 virq</code> 映射表；设备树解析 <code>interrupts = &lt;GIC_SPI 118 ...&gt;</code> 时通过 <code>irq_of_parse_and_map()</code> 动态分配全局 <code>virq</code>，驱动无需关心级联细节。</p>
+          </div>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q7-C：PCIe 枚举、BAR 空间映射与 INTx / MSI / MSI-X 中断区别？USB 三层架构、四种传输类型与 URB 机制？ <span class="tag-co">华为/小米/地平线必考</span></summary>
+        <div class="qa-body">
+          <ul>
+            <li><strong>PCIe 核心三问</strong>：① <strong>枚举</strong>：Root Complex 按深度优先遍历 Bus/Device/Function (BDF) 配置空间（读 <code>VendorID/DeviceID</code>），往各设备 <code>BAR</code>（Base Address Register）写全 <code>1</code> 再回读以探测所需地址窗口大小并分配物理 MMIO 基址；② <strong>中断演进</strong>：老式 <code>INTx</code> 共享电平中断有风暴与软件轮询开销；<strong><code>MSI</code></strong> 改为设备直接向特定地址做一次 Memory Write 触发中断（最多 32 向量）；<strong><code>MSI-X</code></strong> 将向量表移出配置空间放到 BAR 内存里，支持高达 <strong>2048 个独立向量</strong> 并可绑定不同 CPU 核（NVMe / 万兆网卡 / AI 加速卡标配）；③ <strong>驱动 <code>probe</code> 标配五步</strong>：<code>pci_enable_device() → pci_request_regions() → pci_set_master() → pci_iomap(BAR) → pci_alloc_irq_vectors(MSI_X) + request_irq()</code>。</li>
+            <li><strong>USB 核心三问</strong>：① <strong>三层架构</strong>：底层 <strong>HCD</strong>（xHCI/DWC3 控制器）↔ 中间 <strong>USB Core</strong>（枚举、读设备/配置/接口/端点描述符、分配地址）↔ 上层 <strong>Class/Gadget 驱动</strong>（如 UVC 摄像头、ADB、Mass Storage）；② <strong>四种传输</strong>：<strong>Control</strong>（枚举可靠）、<strong>Bulk</strong>（U盘大容量可靠非实时）、<strong>Interrupt</strong>（键鼠低延迟周期小包）、<strong>Isochronous</strong>（USB 摄像头/声卡高带宽实时允许丢包不重传）；③ <strong>URB（USB Request Block）</strong>：内核 USB 异步传输载体，驱动填充端点、DMA 缓冲与 <code>complete</code> 回调后调 <code>usb_submit_urb()</code> 提交，传输结束由 HCD 中断回调 <code>complete()</code>。</li>
+          </ul>
+        </div>
+      </details>
+
       <h2 id="sec-4">4. 功耗管理、时钟/电源子系统与 DVFS / DMC</h2>
 
       <details class="qa" open>
@@ -194,6 +255,29 @@
             <li><strong>DDR 切频独有难点</strong>：内核自身跑在 DDR 上，切频必须经 <code>SMC</code> 陷入 EL3 TF-A 在 <strong>片内 SRAM</strong> 中令颗粒进入自刷新 → 重配 DPLL/PHY → 退出自刷新；</li>
             <li><strong>防花屏与防丢帧</strong>：有屏场景需等待 VOP VBLANK 消隐期，无屏相机场景则通过 <code>system_status</code> 场景锁频（本板实证开双摄掩码从 <code>0x1 → 0x4101</code> 自动锁定 <code>1332 MHz</code>）+ 双门限滞回（<code>upthreshold=40, downdiff=20</code>）杜绝乒乓切频抖动。</li>
           </ul>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q10：Linux 系统休眠唤醒（STR / Freeze）完整调用链是什么？设备息屏“睡不下去”或待机漏电怎么排查？Thermal 温控框架如何组成？ <span class="tag-co blue">影石/小米/OPPO必考</span></summary>
+        <div class="qa-body">
+          <pre><code>/* Linux Suspend-to-RAM (echo mem &gt; /sys/power/state) 完整调用链 */
+state_store() -&gt; pm_suspend(PM_SUSPEND_MEM) -&gt; enter_state()
+  ├─▶ 1. suspend_prepare() -&gt; freeze_processes()       /* 冻结所有用户态进程与可冻结内核线程 */
+  ├─▶ 2. suspend_devices_and_enter()
+  │    ├─▶ dpm_suspend() -&gt; 各驱动 dev_pm_ops.suspend() /* 停 DMA、关外设时钟、保存寄存器 */
+  │    ├─▶ suspend_disable_secondary_cpus()            /* 通过 PSCI 关闭除 CPU0 外的从核 */
+  │    ├─▶ syscore_suspend()                           /* 关闭 GIC、定时器等核心子系统 */
+  │    └─▶ suspend_enter() -&gt; PSCI CPU_SUSPEND (SMC)   /* 陷入 TF-A：DDR 进自刷新，主核断电仅留唤醒源! */
+  └─▶ 3. 唤醒中断（RTC/按键/Wi-Fi WoW）到来 -&gt; 严格逆序 resume -&gt; thaw_processes() 恢复用户态!</code></pre>
+          <div class="callout info">
+            <strong>“睡不下去 / 待机漏电”排查三板斧 &amp; Thermal 框架</strong>
+            <ul>
+              <li><strong>谁阻止了系统休眠？</strong>：查 <code>cat /sys/kernel/debug/wakeup_sources</code>，找出 <code>active_since != 0</code>（长期持有 Wakeup Source/Wakelock 未释放）或 <code>wakeup_count</code> 狂涨的罪魁驱动（常见于 USB/Wi-Fi/Sensor 中断脚悬空误触发）；</li>
+              <li><strong>睡下去但底电流偏高</strong>：逐一排查 <code>/sys/kernel/debug/clk/clk_summary</code> 与 <code>/sys/kernel/debug/regulator/regulator_summary</code>，确认哪些时钟/LDO 在 suspend 后引用计数仍 &gt; 0，以及 GPIO 悬空/上下拉配置冲突造成的漏电流；</li>
+              <li><strong>Thermal 温控三要素</strong>：<strong>Thermal Sensor</strong>（片内 TSADC 温度传感器，如 <code>/sys/class/thermal/thermal_zone0/temp</code>）→ <strong>Thermal Governor</strong>（如 <code>step_wise</code> / <code>power_allocator (IPA)</code> 按温度拐点 trip point 决策）→ <strong>Cooling Device</strong>（CPU/DMC/NPU 降频或风扇调速，本板 <code>rockchip_dmc.c</code> 设 <code>.is_cooling_device = true</code> 即接入此框架）。</li>
+            </ul>
+          </div>
         </div>
       </details>
 

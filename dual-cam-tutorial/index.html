@@ -117,8 +117,10 @@
         <a class="nav-link" href="chapters/09-01-Linux底软内核岗高频问答.html"><span>9.1 底软 / 内核岗（调度/内存/FS）</span><span class="status-dot done"></span></a>
         <a class="nav-link" href="chapters/09-02-驱动开发与BSP岗高频问答.html"><span>9.2 驱动开发 / BSP 岗</span><span class="status-dot done"></span></a>
         <a class="nav-link" href="chapters/09-03-Camera与多媒体岗高频问答.html"><span>9.3 Camera / ISP / 多媒体岗</span><span class="status-dot done"></span></a>
-        <a class="nav-link" href="chapters/09-04-嵌入式软件与调优岗高频问答.html"><span>9.4 嵌入式软件 / C / 调优岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/09-04-嵌入式软件与调优岗高频问答.html"><span>9.4 嵌入式软件 / C++ / RTOS 岗</span><span class="status-dot done"></span></a>
         <a class="nav-link" href="chapters/09-05-双摄全景项目深挖与场景题.html"><span>9.5 项目深挖与故障场景追问</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/09-06-车规芯片机器人与安全OTA岗.html"><span>9.6 车规 / 芯片 / 机器人 / OTA 岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/09-07-大厂现场手撕代码与排错压轴题库.html"><span>9.7 大厂手撕代码与排错压轴库</span><span class="status-dot done"></span></a>
       </div>
     </aside>
 
@@ -139,13 +141,13 @@
       <div class="stats-grid">
         <div class="stat-card">
           <div class="stat-label">文档结构</div>
-          <div class="stat-value">9 篇 / 43 节</div>
-          <div class="stat-sub">主线 34 节 + 进阶 4 节 + 大厂岗位面试专题 5 节</div>
+          <div class="stat-value">9 篇 / 45 节</div>
+          <div class="stat-sub">主线 34 节 + 进阶 4 节 + 大厂全岗位面试专题 7 节</div>
         </div>
         <div class="stat-card">
           <div class="stat-label">撰写进度</div>
-          <div class="stat-value">40 / 43 节</div>
-          <div class="stat-sub">第一至七篇 + 第九篇全部完成，仅余第八篇无屏内核裁剪</div>
+          <div class="stat-value">42 / 45 节</div>
+          <div class="stat-sub">第一至七篇 + 第九篇（全 7 节深度调用链）全部完成，仅余第八篇内核裁剪</div>
         </div>
         <div class="stat-card">
           <div class="stat-label">自研实战代码</div>
@@ -626,36 +628,36 @@
 
       <section class="part-card" id="part9">
         <div class="part-header">
-          <h3 class="part-title">第九篇：大厂核心岗位高频面试问答（影石 / 大疆 / 拓竹 / 华为）</h3>
-          <span class="badge done">已完成</span>
+          <h3 class="part-title">第九篇：大厂核心岗位高频面试问答与调用链精讲（影石 / 大疆 / 拓竹 / 华为 / 小米 / 地平线）</h3>
+          <span class="badge done">已完成 · 7 节深度版</span>
         </div>
-        <p class="part-desc">按真实求职目标岗位逐一开节，汇总影石 Insta360、大疆 DJI、拓竹 Bambu Lab、华为等一线硬件/芯片大厂高频技术八股、手撕代码与本项目连环深挖战法。</p>
+        <p class="part-desc">按真实求职岗位逐一开节，汇聚影石 Insta360、大疆 DJI、拓竹 Bambu Lab、华为/海思、小米/OPPO、地平线与车厂高频真题，逐题给出 Linux 6.1 函数级调用链、手撕代码与本项目实证战法。</p>
         <ul class="lesson-list">
           <li class="lesson-item">
             <div class="lesson-left">
               <a class="lesson-name" href="chapters/09-01-Linux底软内核岗高频问答.html" style="text-decoration:none;color:var(--accent);">9.1 Linux 底软 / 内核岗高频面试问答（调度 · 内存 · 文件系统 · 并发） →</a>
-              <span class="lesson-meta">覆盖：CFS/EEVDF/RT/优先级反转、MMU/Buddy/SLUB/CMA/IOMMU/DMA Cache 一致性、VFS/PageCache、Spinlock/RCU/内存屏障</span>
+              <span class="lesson-meta">深度调用链：SVC 系统调用链、缺页异常链、CFS/EEVDF/EAS、D 状态、MESI 伪共享、kswapd/OOM、EROFS/ext4 掉电保护</span>
             </div>
             <span class="badge done">已完成</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <a class="lesson-name" href="chapters/09-02-驱动开发与BSP岗高频问答.html" style="text-decoration:none;color:var(--accent);">9.2 Linux 驱动开发 / BSP 岗高频面试问答（启动 · DTS · 总线 · 中断 · DVFS） →</a>
-              <span class="lesson-meta">覆盖：BootROM→U-Boot→Kernel、设备模型与 EPROBE_DEFER、新外设 Bring-up、I2C 仲裁/锁死9脉冲恢复、SPI/MIPI/DMC</span>
+              <a class="lesson-name" href="chapters/09-02-驱动开发与BSP岗高频问答.html" style="text-decoration:none;color:var(--accent);">9.2 Linux 驱动开发 / BSP 岗高频面试问答（启动 · DTS · 总线 · 中断 · 功耗） →</a>
+              <span class="lesson-meta">深度调用链：platform 匹配与 really_probe 链、GIC irq_domain 派发链、PCIe MSI-X、USB URB、STR 休眠唤醒与 Wakelock 漏电排查</span>
             </div>
             <span class="badge done">已完成</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <a class="lesson-name" href="chapters/09-03-Camera与多媒体岗高频问答.html" style="text-decoration:none;color:var(--accent);">9.3 Camera / ISP / 多媒体岗高频面试问答（影石 / 大疆王牌赛道） →</a>
-              <span class="lesson-meta">覆盖：V4L2 9 步流程与 VB2/DMABUF、无出图 4 层排查、VBLANK/Rolling Shutter、ISP 3A 与双摄拼接重影色差、H.265 低延迟</span>
+              <a class="lesson-name" href="chapters/09-03-Camera与多媒体岗高频问答.html" style="text-decoration:none;color:var(--accent);">9.3 Camera / ISP / 多媒体岗高频面试问答（影石 / 大疆 / 地平线核心赛道） →</a>
+              <span class="lesson-meta">深度调用链：V4L2/VB2/DMABUF 链、ALSA/ASoC 录音链、MIPI CSI-2 帧结构与 SerDes VC 复用、DOL/DCG HDR、陀螺仪 EIS 与低延迟图传</span>
             </div>
             <span class="badge done">已完成</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <a class="lesson-name" href="chapters/09-04-嵌入式软件与调优岗高频问答.html" style="text-decoration:none;color:var(--accent);">9.4 嵌入式软件（C / RTOS / 系统调优）岗高频面试问答（拓竹 / 华为高频） →</a>
-              <span class="lesson-meta">覆盖：volatile/对齐/手撕无锁 SPSC RingBuffer &amp; container_of、ELF/PLT-GOT、epoll/IPC、FreeRTOS 异构双系统、Oops/KASAN/ftrace</span>
+              <a class="lesson-name" href="chapters/09-04-嵌入式软件与调优岗高频问答.html" style="text-decoration:none;color:var(--accent);">9.4 嵌入式软件（C / C++ / RTOS / 网络协议栈）岗高频面试问答 →</a>
+              <span class="lesson-meta">深度调用链：网卡 DMA + NAPI + sk_buff 收包链、C++ 虚表与智能指针开销、FreeRTOS PendSV/BASEPRI/任务通知、无锁 SPSC 队列</span>
             </div>
             <span class="badge done">已完成</span>
           </li>
@@ -666,12 +668,26 @@
             </div>
             <span class="badge done">已完成</span>
           </li>
+          <li class="lesson-item">
+            <div class="lesson-left">
+              <a class="lesson-name" href="chapters/09-06-车规芯片机器人与安全OTA岗.html" style="text-decoration:none;color:var(--accent);">9.6 车规 / 芯片 / 机器人与安全 OTA 岗专项高频问答 →</a>
+              <span class="lesson-meta">深度调用链：OpenAMP/RPMsg/Mailbox 异构核间通信链、ARMv8 EL0~EL3 与 Device-nGnRnE、CAN-FD/gPTP、TrustZone 安全启动与 A/B OTA</span>
+            </div>
+            <span class="badge done">已完成</span>
+          </li>
+          <li class="lesson-item">
+            <div class="lesson-left">
+              <a class="lesson-name" href="chapters/09-07-大厂现场手撕代码与排错压轴题库.html" style="text-decoration:none;color:var(--accent);">9.7 大厂现场手撕代码与排错压轴题库（全岗位必背 Top 6 + 10 大故障速查） →</a>
+              <span class="lesson-meta">完整代码与坑点：aligned_malloc、64-bit 重叠 memmove、O(1) 定长内存池、原子 SharedPtr、Drop-Oldest 背压队列与现场 10 大故障首条命令</span>
+            </div>
+            <span class="badge done">已完成</span>
+          </li>
         </ul>
       </section>
 
       <div class="footer">
         <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
-        <span>更新日期：2026-12-12（9 篇 43 节 · 已完成 40 节 + 自研源码实验室）</span>
+        <span>更新日期：2026-12-12（9 篇 45 节 · 已完成 42 节 + 自研源码实验室）</span>
       </div>
     </main>
   </div>

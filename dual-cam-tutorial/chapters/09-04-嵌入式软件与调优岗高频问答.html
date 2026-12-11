@@ -40,15 +40,17 @@
         <a class="nav-link" href="09-01-Linux底软内核岗高频问答.html"><span>9.1 底软 / 内核岗（调度/内存/FS）</span><span class="status-dot done"></span></a>
         <a class="nav-link" href="09-02-驱动开发与BSP岗高频问答.html"><span>9.2 驱动开发 / BSP 岗</span><span class="status-dot done"></span></a>
         <a class="nav-link" href="09-03-Camera与多媒体岗高频问答.html"><span>9.3 Camera / ISP / 多媒体岗</span><span class="status-dot done"></span></a>
-        <a class="nav-link active" href="09-04-嵌入式软件与调优岗高频问答.html"><span>9.4 嵌入式软件 / C / 调优岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="09-04-嵌入式软件与调优岗高频问答.html"><span>9.4 嵌入式软件 / C++ / RTOS 岗</span><span class="status-dot done"></span></a>
         <a class="nav-link" href="09-05-双摄全景项目深挖与场景题.html"><span>9.5 项目深挖与故障场景追问</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-06-车规芯片机器人与安全OTA岗.html"><span>9.6 车规 / 芯片 / 机器人 / OTA 岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-07-大厂现场手撕代码与排错压轴题库.html"><span>9.7 大厂手撕代码与排错压轴库</span><span class="status-dot done"></span></a>
       </div>
 
       <div class="nav-group">
         <div class="nav-group-title">本节考点导航</div>
-        <a class="nav-link" href="#sec-1"><span>1. C 语言底层内功与手撕高频题（无锁环形队列 / container_of）</span></a>
+        <a class="nav-link" href="#sec-1"><span>1. C / C++ 底层内功（虚函数 / 智能指针 / 无锁队列）</span></a>
         <a class="nav-link" href="#sec-2"><span>2. 编译链接、ELF 与动态库（PLT / GOT）</span></a>
-        <a class="nav-link" href="#sec-3"><span>3. Linux 多线程、IPC 与 RTOS 异构双系统</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. Linux 网络收包 NAPI 调用链、IPC 与 FreeRTOS</span></a>
         <a class="nav-link" href="#sec-4"><span>4. 嵌入式疑难排错方法论（Crash / 内存泄漏 / 性能剖析）</span></a>
       </div>
     </aside>
@@ -137,6 +139,23 @@ static inline uint32_t spsc_push(struct spsc_ring *r, const uint8_t *src, uint32
         </div>
       </details>
 
+      <details class="qa">
+        <summary>Q3-B：【C++ 必考】虚函数表（<code>vtable / vptr</code>）的对象内存布局是怎样的？为什么构造函数不能调用虚函数、而基类析构函数必须设为虚函数？嵌入式为什么慎用 <code>std::shared_ptr</code> 与 C++ 异常？ <span class="tag-co">拓竹/大疆/华为/车厂必考</span></summary>
+        <div class="qa-body">
+          <ul>
+            <li><strong>虚函数底层实现</strong>：每个含虚函数的类在编译期于 <code>.rodata</code> 生成一张全局唯一的 <strong>虚函数表（<code>vtable</code>，存放函数指针数组）</strong>；每个对象实例头部隐式插入一个 8 字节（64位）<strong>虚表指针（<code>vptr</code>）</strong>，在构造函数初始化列表阶段指向本类 <code>vtable</code>。动态多态调用 <code>base-&gt;foo()</code> 实际编译为两次间接寻址 <code>(*base-&gt;vptr[idx])(base)</code>。</li>
+            <li><strong>构造 vs 析构</strong>：① <strong>构造函数期间不能依赖虚多态</strong>：构造派生类时先跑基类构造，此时对象的 <code>vptr</code> 还指着基类 <code>vtable</code>、派生类成员尚未初始化，强行调虚函数只会静态落到基类版本（且极易访问未初始化成员）；② <strong>基类析构必须为 <code>virtual</code></strong>：否则执行 <code>delete base_ptr</code> 时只会静态调用基类析构，派生类申请的缓冲区/fd 全部泄漏！</li>
+            <li><strong>智能指针（<code>unique_ptr / shared_ptr / weak_ptr</code>）与嵌入式取舍</strong>：
+              <ul>
+                <li><code>std::unique_ptr</code>：独占所有权，<strong>零运行时开销（与裸指针同体积）</strong>，嵌入式 C++ 强烈推荐用它配 RAII 管理 fd/buffer；</li>
+                <li><code>std::shared_ptr</code>：额外在堆上分配 <strong>控制块（强引用计数 + 弱引用计数）</strong>，每次拷贝/析构都要做跨核 <strong>原子加减（<code>atomic fetch_add/sub</code>，锁总线/Cache 抖动）</strong>，高频帧循环里滥用既耗 CPU 又造内存碎片；配合 <code>std::weak_ptr</code> 打破环形引用（注意：<code>shared_ptr</code> 仅保证引用计数增减线程安全，<strong>不保证指向对象本身的并发读写安全！</strong>）；</li>
+                <li>嵌入式固件通常开启 <code>-fno-exceptions -fno-rtti</code> 关闭异常与 RTTI，消除不可预测的栈展开延迟与 <code>.eh_frame</code> 体积膨胀。</li>
+              </ul>
+            </li>
+          </ul>
+        </div>
+      </details>
+
       <h2 id="sec-2">2. 编译链接、ELF 与动态库（PLT / GOT）</h2>
 
       <details class="qa" open>
@@ -181,6 +200,40 @@ static inline uint32_t spsc_push(struct spsc_ring *r, const uint8_t *src, uint32
             <li><strong>任务独立栈与上下文切换</strong>：每个任务的局部变量、函数调用链和被抢占时的现场（<code>R0-R12, LR, PC, xPSR</code>）全压在自己私有栈里，切换只需把当前寄存器入栈 → 更新任务控制块 <code>TCB-&gt;pxTopOfStack</code> → 切到新任务 TCB 的栈顶弹出寄存器即可；</li>
             <li><strong>栈溢出检测三法</strong>：① 启动时用魔数（如 <code>0xA5A5A5A5</code>）填满任务栈，运行时用 <code>uxTaskGetStackHighWaterMark()</code> 扫描水位线；② 开启 <code>configCHECK_FOR_STACK_OVERFLOW = 2</code> 在切换时校验栈底魔数；③ Cortex-M 硬件 <strong>MPU</strong> 在栈底划一块 32 B 不可访问警戒区，越界瞬间触发 MemManage 精准定位现场；</li>
             <li><strong>Linux + RTOS/MCU 异构分工</strong>：像拓竹 3D 打印机与大疆无人机，微秒级硬实时环路（步进脉冲、FOC 电机控制、8 kHz IMU 姿态解算）放 MCU/RTOS 核；视觉 AI、全景拼接、Wi-Fi/RTSP、文件系统与 UI 放 Linux 多核，二者通过 <strong>RPMsg / 共享内存 / 高速 SPI</strong> 通信，各扬所长。</li>
+          </ul>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q6-B：完整画出 Linux 网卡收到一个数据包到用户态 <code>recv()</code> 读出的内核调用链（DMA + NAPI + <code>sk_buff</code>）；TCP <code>TIME_WAIT</code>、粘包拆包与嵌入式图传协议怎么选？ <span class="tag-co">大疆/拓竹/华为必考</span></summary>
+        <div class="qa-body">
+          <pre><code>/* Linux 6.1 网络协议栈收包完整调用链（从 PHY 线缆到用户态 socket） */
+网口收到以太网帧 -&gt; MAC 经 DMA 直接写入预分配的 RX Ring Buffer (sk_buff)
+  └─▶ 触发网卡硬中断 -&gt; 驱动 ISR 极速关网卡中断并调 napi_schedule(&amp;napi) -&gt; 触发 NET_RX_SOFTIRQ 软中断
+       └─▶ net/core/dev.c : net_rx_action() -&gt; 回调驱动 napi_poll(budget=64) /* NAPI 合并轮询防高吞吐中断风暴! */
+            └─▶ napi_gro_receive() -&gt; __netif_receive_skb() -&gt; 拆以太网头按协议分发:
+                 └─▶ ip_rcv() -&gt; ip_local_deliver() -&gt; tcp_v4_rcv() / udp_rcv()
+                      ├─▶ 校验序号/窗口/ACK -&gt; 挂入 sk-&gt;sk_receive_queue 接收队列
+                      └─▶ sk-&gt;sk_data_ready() -&gt; 唤醒阻塞在 epoll_wait()/recv() 的业务线程 -&gt; copy_to_user()!</code></pre>
+          <div class="callout info">
+            <strong>网络面试四大高频追问</strong>
+            <ul>
+              <li><strong>为什么要有 NAPI？</strong>：千兆/万兆口每秒百万包，若每包都触发硬中断 CPU 会 100% 死在中断上下文（中断风暴）；NAPI 在第一包到来时关硬中断、切软中断批量轮询收最多 <code>budget=64</code> 包，收空再重新开硬中断，兼顾低负载低延迟与高负载高吞吐；</li>
+              <li><strong>为什么主动关闭方必须等 <code>2MSL</code> 的 <code>TIME_WAIT</code>？</strong>：① 确保发出的最后一个 ACK 丢包时能重传响应对端重发的 FIN；② 让网络中残存的旧连接迷途数据包自然消亡，避免立刻复用同四元组串包；嵌入式短连接压测遇端口耗尽可开 <code>tcp_tw_reuse</code> 或改长连接；</li>
+              <li><strong>TCP 粘包/拆包本质</strong>：TCP 是无边界字节流，应用层必须自定义帧界定（定长头 <code>magic + len + crc</code>、分隔符或 WebSocket/Protobuf 帧封装）；</li>
+              <li><strong>实时视频图传为何多选 UDP+RTP/FEC 而非纯 TCP？</strong>：弱网丢 1 个包时 TCP 会触发 <strong>队头阻塞（Head-of-Line Blocking）</strong> 重传并触发拥塞窗口折半，画面瞬间卡顿 1~2 秒；实时图传宁可丢弃过期帧也不让历史包卡死最新画面！</li>
+            </ul>
+          </div>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q7-B：【拓竹/大疆飞控深入】FreeRTOS 为什么用最低优先级的 <code>PendSV</code> 异常执行上下文切换？<code>xTaskNotify</code> 为什么比二值信号量快 45%？ <span class="tag-co blue">拓竹/大疆飞控必考</span></summary>
+        <div class="qa-body">
+          <ul>
+            <li><strong>为什么上下文切换放在 <code>PendSV</code>（而非直接在 <code>SysTick</code> 中断里切）？</strong>：如果 <code>SysTick</code> 抢占了某个正在执行的外设硬中断并在里面强行切任务，外设中断现场还没退完就被切走会直接触发 Cortex-M <code>UsageFault</code>！把 <code>PendSV</code> 设为 <strong>全芯片最低中断优先级</strong>，<code>SysTick</code> 或外设 ISR 只置位 <code>PendSV</code> 挂起位，等所有高优先级硬中断全部干净退栈后，CPU 才无缝进入 <code>PendSV_Handler</code> 安全完成寄存器压栈与任务切换；</li>
+            <li><strong><code>configMAX_SYSCALL_INTERRUPT_PRIORITY</code> 坑点</strong>：FreeRTOS 临界区通过写 <code>BASEPRI</code> 寄存器屏蔽优先级 ≤ 该阈值的中断。因此，任何调用 <code>xQueueSendFromISR()</code> 等 RTOS API 的外设中断优先级<strong>必须低于（数值 ≥）该阈值</strong>；而超高实时电机 PWM/FOC 中断优先级可高于该阈值（永不被 RTOS 关中断延迟），但绝对不能调用任何 FreeRTOS API！</li>
+            <li><strong><code>xTaskNotify</code>（任务通知）为什么更快？</strong>：信号量和队列需要独立分配内核对象与等待链表；任务通知直接把一个 32 位通知值内嵌在目标任务的 <strong>TCB 结构体</strong> 里，无需创建中间对象、无动态内存开销，直达单个任务提速约 45%。</li>
           </ul>
         </div>
       </details>

@@ -40,16 +40,18 @@
         <a class="nav-link" href="09-01-Linux底软内核岗高频问答.html"><span>9.1 底软 / 内核岗（调度/内存/FS）</span><span class="status-dot done"></span></a>
         <a class="nav-link" href="09-02-驱动开发与BSP岗高频问答.html"><span>9.2 驱动开发 / BSP 岗</span><span class="status-dot done"></span></a>
         <a class="nav-link active" href="09-03-Camera与多媒体岗高频问答.html"><span>9.3 Camera / ISP / 多媒体岗</span><span class="status-dot done"></span></a>
-        <a class="nav-link" href="09-04-嵌入式软件与调优岗高频问答.html"><span>9.4 嵌入式软件 / C / 调优岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-04-嵌入式软件与调优岗高频问答.html"><span>9.4 嵌入式软件 / C++ / RTOS 岗</span><span class="status-dot done"></span></a>
         <a class="nav-link" href="09-05-双摄全景项目深挖与场景题.html"><span>9.5 项目深挖与故障场景追问</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-06-车规芯片机器人与安全OTA岗.html"><span>9.6 车规 / 芯片 / 机器人 / OTA 岗</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="09-07-大厂现场手撕代码与排错压轴题库.html"><span>9.7 大厂手撕代码与排错压轴库</span><span class="status-dot done"></span></a>
       </div>
 
       <div class="nav-group">
         <div class="nav-group-title">本节考点导航</div>
-        <a class="nav-link" href="#sec-1"><span>1. V4L2 / Media Controller / VB2 与 DMA-BUF</span></a>
-        <a class="nav-link" href="#sec-2"><span>2. Sensor、MIPI CSI-2 与无出图排错</span></a>
-        <a class="nav-link" href="#sec-3"><span>3. ISP 流水线、3A 算法与双摄全景拼接</span></a>
-        <a class="nav-link" href="#sec-4"><span>4. 视频编解码、低延迟图传与音画同步</span></a>
+        <a class="nav-link" href="#sec-1"><span>1. V4L2 / VB2 / DMA-BUF 内核调用链</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. Sensor、MIPI CSI-2 帧协议与 SerDes</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. ISP 流水线、HDR / EIS 与全景拼接</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 视频编码、ALSA 调用链与音画同步</span></a>
       </div>
     </aside>
 
@@ -109,6 +111,35 @@
         </div>
       </details>
 
+      <details class="qa">
+        <summary>Q1-B：完整画出 V4L2 + VB2 + DMA-BUF 从用户态 <code>VIDIOC_QBUF</code> 入队到硬件中断写完唤醒 <code>VIDIOC_DQBUF</code> 的内核函数调用链。 <span class="tag-co">影石/大疆/海思必考</span></summary>
+        <div class="qa-body">
+          <pre><code>/* Linux 6.1 V4L2 + Videobuf2 (VB2) 帧采集完整内核调用链 */
+① 入队准备：ioctl(VIDIOC_QBUF) -&gt; v4l2_ioctl() -&gt; __video_do_ioctl() -&gt; vb2_ioctl_qbuf()
+   └─▶ vb2_core_qbuf()
+        ├─▶ __buf_prepare() -&gt; __prepare_dmabuf() -&gt; dma_buf_map_attachment() /* 仅 DMABUF 模式：IOMMU 映射 IOVA */
+        ├─▶ 挂入 q-&gt;queued_list，若已 STREAMON 则调用 __enqueue_in_driver(vb)
+        └─▶ 回调驱动 q-&gt;ops-&gt;buf_queue(vb)（如 rkisp_vb2_buf_queue）：将物理/IOVA 地址写入硬件 DMA 寄存器!
+
+② 硬件采集与中断回调：MIPI -&gt; VICAP -&gt; RKISP 写满一帧 NV12 -&gt; 触发帧结束硬中断 (GIC SPI)
+   └─▶ rkisp_mi_isr() -&gt; 填入 vb-&gt;vb2_buf.timestamp = ktime_get_ns() (CLOCK_MONOTONIC!)
+        └─▶ vb2_buffer_done(vb, VB2_BUF_STATE_DONE)
+             ├─▶ spin_lock_irqsave(&amp;q-&gt;done_lock) -&gt; 移入 q-&gt;done_list
+             └─▶ wake_up(&amp;q-&gt;done_wq)            /* 唤醒阻塞在 poll()/epoll_wait() 的采集线程! */
+
+③ 出队消费：poll() 返回 POLLIN -&gt; ioctl(VIDIOC_DQBUF) -&gt; vb2_core_dqbuf()
+   └─▶ 从 q-&gt;done_list 摘下 vb -&gt; __fill_v4l2_buffer()（把 timestamp/bytesused/index 回填给用户态）
+        └─▶ __vb2_buf_mem_finish()（流式 DMA 做 Cache Invalidate，若纯硬件消费则跳过）-&gt; 返回用户态!</code></pre>
+          <div class="callout info">
+            <strong>调用链里的两大面试高频考点</strong>
+            <ul>
+              <li><strong><code>vb2_buffer_done()</code> 跑在硬中断上下文里</strong>：所以内部保护 <code>done_list</code> 必须用 <code>spin_lock_irqsave</code>，唤醒等待队列用无阻塞的 <code>wake_up()</code>，绝对不会睡眠；</li>
+              <li><strong>时间戳精度来源</strong>：V4L2 驱动在 ISR 瞬间用 <code>ktime_get_ns()</code> 写入 <code>vb-&gt;vb2_buf.timestamp</code>，这就是为什么 6.3 节实测 <code>|V_PTS - A_PTS|</code> 能精准到 <code>0.014 ms</code> 而不受用户态线程调度延迟影响！</li>
+            </ul>
+          </div>
+        </div>
+      </details>
+
       <h2 id="sec-2">2. Sensor、MIPI CSI-2 与无出图排错</h2>
 
       <details class="qa" open>
@@ -132,6 +163,22 @@
             <li><strong>曝光上限约束</strong>：单帧最大曝光时间不能超过 <code>VTS - margin</code>（通常 <code>VTS - 8</code> 行），否则下一帧已经开始读出而上一帧还没曝完；</li>
             <li><strong>AGain vs DGain</strong>：模拟增益（AGain）在 ADC 之前放大信号，信噪比劣化较轻；数字增益（DGain）在 ADC 之后直接做乘法，会把量化噪声一并放大，因此 AE 策略永远是“先拉曝光 → 再拉 AGain → 最后迫不得已才拉 DGain”；</li>
             <li><strong>果冻效应（Rolling Shutter）</strong>：常规 CMOS 是逐行曝光与逐行读出（第一行和最后一行存在 10~30 ms 的 Readout 时间差），高速运动或震动时竖直线会变歪斜；缓解手段包括缩短 Readout 时间（提 MIPI 速率）、用 IMU 陀螺仪时间戳做逐行网格 EIS 防抖（影石/大疆核心技术），或换用 Global Shutter 全局快门 Sensor。</li>
+          </ul>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q4-B：详解 MIPI CSI-2 的 LP/HS 状态切换与数据包格式（Short / Long Packet）；车载智驾 7~8 路摄像头如何通过 SerDes + Virtual Channel 汇聚到一颗 SoC？ <span class="tag-co">地平线/车厂/大疆必考</span></summary>
+        <div class="qa-body">
+          <ul>
+            <li><strong>D-PHY LP→HS 切换序列</strong>：总线空闲停在 <strong><code>LP-11</code>（1.2 V）</strong> → <code>LP-01</code> → <code>LP-00</code> → <code>HS-0</code>（进入高速差分 200 mV 模式）→ <strong><code>SoT（Sync 00011101）</code></strong> 同步字 → 数据包 → <strong><code>EoT</code></strong> 回到 <code>LP-11</code>（这就是为什么无出图排错时用示波器先看有没有从 1.2 V 落到 200 mV 差分摆幅！）。</li>
+            <li><strong>CSI-2 两类数据包</strong>：
+              <ul>
+                <li><strong>短包（Short Packet，4 字节）</strong>：<code>[DI (2-bit VC + 6-bit DT)] + [16-bit Frame/Line Number] + [8-bit ECC]</code>，用于传输 <code>FS（帧开始）</code>、<code>FE（帧结束）</code>、<code>LS/LE</code> 同步标记；</li>
+                <li><strong>长包（Long Packet）</strong>：<code>4 字节 Packet Header (VC/DT/WC/ECC) + N 字节像素 Payload（RAW10=0x2B / RAW12=0x2C / YUV422）+ 2 字节 CRC16</code>（ECC 可纠 1 bit 错、检 2 bit 错；CRC 检整行 Payload 误码）。</li>
+              </ul>
+            </li>
+            <li><strong>车规 SerDes + Virtual Channel 多摄汇聚（地平线/蔚小理必考）</strong>：车载 7~8 路摄像头距离域控长达 5~10 米，MIPI 走线超 30 cm 就会严重衰减，必须经 <strong>GMSL2 (Maxim) / FPD-Link (TI) 串行解串器（SerDes）</strong> 转同轴线缆传输（同时单线供电 PoC + 反向透传 I2C 控制与 FSYNC 同步脉冲）；解串器把 4 路摄像头像素打上不同的 <strong>2-bit Virtual Channel ID（<code>VC0 / VC1 / VC2 / VC3</code>）</strong> 汇聚进 SoC 的同一组 4-lane MIPI CSI-2，由 SoC 的 VICAP 按 VC 通道硬件拆分到 4 路独立 DMA 缓冲！</li>
           </ul>
         </div>
       </details>
@@ -162,6 +209,16 @@
         </div>
       </details>
 
+      <details class="qa">
+        <summary>Q6-B：解释 DOL-HDR / Staggered HDR 与 DCG HDR 的区别及运动鬼影治理；运动相机 EIS（电子防抖）如何利用陀螺仪消除抖动与果冻效应？ <span class="tag-co">影石/大疆王牌必考</span></summary>
+        <div class="qa-body">
+          <ul>
+            <li><strong>HDR 技术对比</strong>：① <strong>DOL-HDR / Staggered HDR</strong>：同一帧内交错输出长曝光行（保暗部）和短曝光行（保高光），行间存在几毫秒时间差，遇到快速移动物体时直接叠加会产生 <strong>Motion Ghosting（HDR 鬼影）</strong>——ISP 必须通过长/短帧亮度归一化差分检测运动掩码，运动区域强制退回单曝光（通常取短帧或中帧）并做平滑融合；② <strong>DCG（Dual Conversion Gain）HDR</strong>：同一光电二极管在<strong>同一曝光瞬间</strong>同时走高/低两路转换增益读出，物理上 <strong>0 时间差、彻底无鬼影</strong>，已成为高端运动相机/车规 Sensor 首选。</li>
+            <li><strong>影石 / 大疆 EIS（电子防抖）全链路</strong>：① 通过 SPI 高频（1~8 kHz）采集 IMU 陀螺仪角速度，并用 <strong>Sensor VSYNC 硬件中断</strong> 与每一帧图像精确对齐时间轴（精确到亚毫秒，需先离线标定相机-IMU 外参与时间偏移）；② 积分得到连续四元数姿态曲线，经低通/样条平滑滤除高频手抖保留主动运镜；③ 针对 CMOS <strong>Rolling Shutter 逐行曝光</strong>，把一帧画面纵向切成 16~64 条带，按每条带对应的精确 IMU 旋转矩阵计算逆向单应性网格（Mesh LUT）送硬件 <strong>FEC / GPU</strong> 做实时扭曲校正与适度边缘裁剪（Margin 约 10%~20%），一举同时消除抖动与果冻歪斜！</li>
+          </ul>
+        </div>
+      </details>
+
       <h2 id="sec-4">4. 视频编解码、低延迟图传与音画同步</h2>
 
       <details class="qa" open>
@@ -179,6 +236,33 @@
         <summary>Q9：音画同步为什么优先选“音频为主时钟（Audio-Master）”？长时推流 10 小时后音画漂移怎么根治？ <span class="tag-co">影石/音视频高频</span></summary>
         <div class="qa-body">
           <p><strong>核心答法（直引 6.3 节实测数据）</strong>：人耳对丢音/变调极其敏感，而人眼几乎察觉不到偶尔重复/丢弃 1 帧视频（ITU-R BT.1359 允许 <code>±45 ms</code>），因此保持音频以硬件晶振匀速播放，视频通过比对 <code>Δ = V_PTS - A_PTS</code> 决定直通、等待还是丢弃滞后帧。打标必须统一采用 <strong><code>CLOCK_MONOTONIC</code></strong>（禁用受 NTP 影响的 <code>CLOCK_REALTIME</code>）。针对本板实测出的 SAI0 音频 PLL <code>+4.1 ppm</code> 漂移（10 小时累积 148 ms），采集端可调用 <code>rockchip_sai.c</code> 的硬件 <strong><code>rockchip_pll_clk_compensation(±ppm)</code></strong> 从物理源头锁相，推流端严格周期发 <strong>RTCP SR</strong> 映射 NTP↔RTP，录像端用 V4L2 真实 <code>buf.timestamp</code> 写变帧率 <code>stts</code>。</p>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q9-B：完整写出 ALSA / ASoC 录音从 <code>snd_pcm_open()</code> 到 DMA 中断唤醒用户态的内核调用链，以及 Pop/Click 爆音与 XRUN 排查法。 <span class="tag-co blue">影石/拓竹/音频高频</span></summary>
+        <div class="qa-body">
+          <pre><code>/* Linux 6.1 ALSA + ASoC (Machine + SAI + DMA + ES8389 Codec) 录音调用链 */
+① 打开与配参：snd_pcm_open("hw:0,0") -&gt; soc_pcm_open()（合并 CPU DAI + Codec DAI 能力约束）
+   └─▶ snd_pcm_hw_params() -&gt; soc_pcm_hw_params()
+        ├─▶ Machine rk_ops.hw_params()  -&gt; 计算 MCLK = 256 * 48000 = 12.288 MHz
+        ├─▶ Codec es8389_pcm_hw_params()-&gt; I2C5 regmap 写 ES8389 采样率/字长寄存器
+        ├─▶ CPU DAI rockchip_sai_hw_params() -&gt; 配置 SAI0 BCLK/LRCK 分频与 FIFO 阈值
+        └─▶ dmaengine_pcm_hw_params()   -&gt; 分配 4-period 物理连续 DMA 环形缓冲
+
+② 原子启流与中断推进：snd_pcm_readi() -&gt; snd_pcm_start() [持有自旋锁关中断!]
+   └─▶ soc_pcm_trigger(SNDRV_PCM_TRIGGER_START)
+        ├─▶ rockchip_sai_trigger()      -&gt; 使能 SAI0 RX FIFO 与 DMA 请求（绝不睡眠/不走 I2C!）
+        └─▶ dmaengine 提交周期循环 DMA (dmaengine_prep_dma_cyclic)
+   └─▶ 每录满 1 个 period (如 20 ms) -&gt; DMA 硬件中断 (IRQ 60) -&gt; dmaengine_pcm_dma_complete()
+        └─▶ snd_pcm_period_elapsed() -&gt; 更新 hw_ptr -&gt; 唤醒阻塞在 readi/poll 的用户线程!</code></pre>
+          <div class="callout info">
+            <strong>Pop 爆音 vs XRUN 现场定位</strong>
+            <ul>
+              <li><strong>Pop/Click 爆音</strong>：多因启停流瞬间功放/DAC 直流偏置突变；解法是在 DAPM 序列中严格遵守“开流：先上电稳定 → 解除 Mute → 开功放 GPIO；停流：先关功放 GPIO → 硬件软静音 Ramp → 断电”（见 6.2 节 <code>es8389_mute</code>）；</li>
+              <li><strong>XRUN（爆音/丢音）</strong>：盯紧 <code>/proc/asound/card0/pcm0c/sub0/status</code>（或用 <code>FrameScope v1.2</code> 监控 <code>alsa_xrun_hits</code> 与 <code>delay_max</code>），常见根因是 <code>period_size</code> 过小、录音线程未提 <code>SCHED_FIFO</code> 实时优先级，或同线程内做了同步磁盘 <code>fsync</code> / 网络阻塞！</li>
+            </ul>
+          </div>
         </div>
       </details>
 
