@@ -20,7 +20,7 @@ import sqlite3
 import threading
 
 HOST = os.environ.get("NOTES_HOST", "0.0.0.0")
-PORT = int(os.environ.get("NOTES_PORT", "8080"))
+PORT = int(os.environ.get("NOTES_PORT", "18889"))
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SITE_DIR = os.path.abspath(os.environ.get("SITE_DIR", os.path.join(BASE_DIR, "site")))
 DATA_DIR = os.path.abspath(os.environ.get("DATA_DIR", os.path.join(BASE_DIR, "data")))

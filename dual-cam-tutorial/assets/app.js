@@ -29,13 +29,14 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
-  // 3. Inline Learning Notes (Cloud SQLite when served via notes-server, localStorage fallback offline)
-  initInlineNotes();
+  // 3. Word-style Right-Margin Annotations (Text Selection Highlight + Paragraph Anchor)
+  initWordComments();
 });
 
-function initInlineNotes() {
+function initWordComments() {
+  const layout = document.querySelector(".layout");
   const main = document.querySelector("main.main");
-  if (!main) return;
+  if (!layout || !main) return;
 
   const TOKEN_KEY = "rv1126b_notes_token";
   const LOCAL_KEY = "rv1126b_local_notes_v1";
@@ -44,9 +45,11 @@ function initInlineNotes() {
   let cloudMode = false;
   let unlocked = false;
   let notes = [];
+  let activeNoteId = null;
+  let pendingEditor = null; // { anchorId, quote, existingNote, el }
   const anchorMap = new Map();
 
-  // Toast helper
+  // Toast
   const toast = document.createElement("div");
   toast.className = "note-toast";
   document.body.appendChild(toast);
@@ -58,16 +61,48 @@ function initInlineNotes() {
     toastTimer = setTimeout(() => toast.classList.remove("show"), 2200);
   }
 
-  // Tag annotatable blocks inside <main> with deterministic section-based anchor IDs
+  // Build right-margin Word comment rail
+  layout.classList.add("has-comment-rail");
+  const rail = document.createElement("aside");
+  rail.className = "comment-rail";
+  rail.innerHTML = `
+    <div class="comment-rail-header">
+      <span id="rail-title">批注 (0)</span>
+      <button type="button" class="rail-auth-btn" id="rail-auth-btn">检测同步...</button>
+    </div>
+    <div class="comment-rail-stage" id="rail-stage"></div>
+  `;
+  layout.appendChild(rail);
+
+  const railTitle = rail.querySelector("#rail-title");
+  const authBtn = rail.querySelector("#rail-auth-btn");
+  const railStage = rail.querySelector("#rail-stage");
+
+  // Mobile / narrow-screen toggle button
+  const mobileBtn = document.createElement("button");
+  mobileBtn.type = "button";
+  mobileBtn.className = "note-mobile-toggle";
+  mobileBtn.textContent = "💬 批注 (0)";
+  mobileBtn.addEventListener("click", () => {
+    rail.classList.toggle("mobile-open");
+  });
+  document.body.appendChild(mobileBtn);
+
+  // Floating popover for text selection
+  const selPop = document.createElement("button");
+  selPop.type = "button";
+  selPop.className = "note-sel-popover";
+  selPop.textContent = "💬 添加批注";
+  document.body.appendChild(selPop);
+
+  // Tag annotatable blocks inside <main>
   const blocks = main.querySelectorAll(
     ":scope > h2, :scope > h3, :scope > p, :scope > ul, :scope > ol, :scope > pre, :scope > table, :scope > .callout, :scope > details.qa, :scope > .part-card"
   );
   let currentSec = "top";
   const secCounters = {};
   blocks.forEach((el) => {
-    if (el.id) {
-      currentSec = el.id;
-    }
+    if (el.id) currentSec = el.id;
     const tag = el.tagName.toLowerCase();
     const key = `${currentSec}-${tag}`;
     secCounters[key] = (secCounters[key] || 0) + 1;
@@ -79,63 +114,85 @@ function initInlineNotes() {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "note-add-trigger";
-    btn.textContent = "+ 记笔记";
-    btn.title = "在此处插入学习笔记";
+    btn.textContent = "💬 批注";
+    btn.title = "在右侧添加针对本段的批注";
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
-      openEditor(anchorId, el);
+      openCommentEditor(anchorId, "", el, null);
     });
     el.appendChild(btn);
 
-    const slot = document.createElement("div");
-    slot.className = "note-slot";
-    slot.dataset.noteSlot = anchorId;
-    el.insertAdjacentElement("afterend", slot);
-
-    anchorMap.set(anchorId, { el, slot });
+    anchorMap.set(anchorId, el);
   });
 
-  // Floating toolbar + Drawer
-  const fab = document.createElement("div");
-  fab.className = "note-fab";
+  // Track text selection inside <main>
+  let pendingSelection = null;
+  function hideSelPop() {
+    selPop.style.display = "none";
+  }
 
-  const authBtn = document.createElement("button");
-  authBtn.type = "button";
-  authBtn.textContent = "检测同步...";
-
-  const drawerBtn = document.createElement("button");
-  drawerBtn.type = "button";
-  drawerBtn.textContent = "本页笔记 (0)";
-
-  fab.appendChild(authBtn);
-  fab.appendChild(drawerBtn);
-  document.body.appendChild(fab);
-
-  const drawer = document.createElement("aside");
-  drawer.className = "note-drawer";
-  drawer.innerHTML = `
-    <div class="note-drawer-head">
-      <strong id="note-drawer-title">本页笔记</strong>
-      <button type="button" class="note-ghost-btn" id="note-drawer-close">关闭</button>
-    </div>
-    <div class="note-drawer-list" id="note-drawer-list"></div>
-  `;
-  document.body.appendChild(drawer);
-  const drawerList = drawer.querySelector("#note-drawer-list");
-  drawer.querySelector("#note-drawer-close").addEventListener("click", () => {
-    drawer.classList.remove("open");
+  document.addEventListener("mouseup", (e) => {
+    if (e.target === selPop) return;
+    setTimeout(() => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed) {
+        hideSelPop();
+        return;
+      }
+      const text = sel.toString().replace(/\s+/g, " ").trim();
+      if (!text || text.length < 1) {
+        hideSelPop();
+        return;
+      }
+      const range = sel.getRangeAt(0);
+      const common = range.commonAncestorContainer;
+      const hostEl = common.nodeType === 1 ? common : common.parentElement;
+      if (!hostEl || !main.contains(hostEl)) {
+        hideSelPop();
+        return;
+      }
+      const anchorEl = hostEl.closest(".note-anchor");
+      if (!anchorEl || !anchorEl.dataset.noteAnchor) {
+        hideSelPop();
+        return;
+      }
+      const rect = range.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) {
+        hideSelPop();
+        return;
+      }
+      pendingSelection = {
+        anchorId: anchorEl.dataset.noteAnchor,
+        quote: text.slice(0, 160),
+        el: anchorEl,
+        targetY: rect.top + window.scrollY,
+      };
+      selPop.style.left = `${Math.min(window.innerWidth - 70, Math.max(70, rect.left + rect.width / 2))}px`;
+      selPop.style.top = `${Math.max(44, rect.top - 8)}px`;
+      selPop.style.display = "block";
+    }, 10);
   });
-  drawerBtn.addEventListener("click", () => {
-    drawer.classList.toggle("open");
+
+  document.addEventListener("mousedown", (e) => {
+    if (e.target !== selPop) hideSelPop();
   });
 
+  selPop.addEventListener("click", () => {
+    if (!pendingSelection) return;
+    const { anchorId, quote, el, targetY } = pendingSelection;
+    hideSelPop();
+    window.getSelection().removeAllRanges();
+    openCommentEditor(anchorId, quote, el, null, targetY);
+  });
+
+  // Auth helpers
   function getToken() {
     return localStorage.getItem(TOKEN_KEY) || "";
   }
 
   function updateAuthButton() {
     if (!cloudMode) {
-      authBtn.textContent = "本地笔记模式";
+      authBtn.textContent = "本地离线模式";
       authBtn.classList.remove("unlocked");
       return;
     }
@@ -143,17 +200,17 @@ function initInlineNotes() {
       authBtn.textContent = "云端已解锁 ✓";
       authBtn.classList.add("unlocked");
     } else {
-      authBtn.textContent = "解锁云端写笔记";
+      authBtn.textContent = "解锁写批注";
       authBtn.classList.remove("unlocked");
     }
   }
 
   async function promptUnlock() {
     if (!cloudMode) {
-      showToast("当前为静态离线模式，笔记仅保存在本机浏览器");
+      showToast("当前为静态离线模式，批注保存在本机浏览器");
       return true;
     }
-    const input = window.prompt("请输入云端笔记写权限口令（输入一次自动保存在本机浏览器）：", getToken());
+    const input = window.prompt("请输入云端批注写权限口令（输入一次自动保存）：", getToken());
     if (input === null) return false;
     const token = input.trim();
     if (!token) {
@@ -171,7 +228,7 @@ function initInlineNotes() {
       localStorage.setItem(TOKEN_KEY, token);
       unlocked = true;
       updateAuthButton();
-      showToast("口令验证通过，已解锁云端写笔记");
+      showToast("口令验证通过，已解锁云端写批注");
       return true;
     }
     showToast("口令错误，请重试");
@@ -182,6 +239,7 @@ function initInlineNotes() {
     promptUnlock();
   });
 
+  // Storage & API
   function loadLocalNotes() {
     try {
       const all = JSON.parse(localStorage.getItem(LOCAL_KEY) || "{}");
@@ -197,7 +255,7 @@ function initInlineNotes() {
       all[pageKey] = list;
       localStorage.setItem(LOCAL_KEY, JSON.stringify(all));
     } catch {
-      // ignore quota error
+      // ignore
     }
   }
 
@@ -256,151 +314,322 @@ function initInlineNotes() {
     notes = notes.filter((n) => n.id !== id);
   }
 
-  function extractQuote(el) {
-    const clone = el.cloneNode(true);
-    clone.querySelectorAll(".note-add-trigger").forEach((b) => b.remove());
-    return (clone.innerText || "").replace(/\s+/g, " ").trim().slice(0, 60);
+  // Safely highlight matched quote inside anchor block without breaking DOM structure
+  function clearMarks() {
+    main.querySelectorAll("mark.note-mark").forEach((m) => {
+      const parent = m.parentNode;
+      while (m.firstChild) parent.insertBefore(m.firstChild, m);
+      parent.removeChild(m);
+      parent.normalize();
+    });
   }
 
-  async function openEditor(anchorId, el, existingNote = null) {
+  function highlightQuoteInElement(el, quote, noteId) {
+    if (!quote || quote.length < 1) return null;
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+        const p = node.parentElement;
+        if (!p || p.classList.contains("note-add-trigger") || p.tagName === "MARK") {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+
+    // Try direct match inside a single text node first (fast & preserves all inline tags)
+    let node;
+    const textNodes = [];
+    while ((node = walker.nextNode())) {
+      textNodes.push(node);
+      const idx = node.nodeValue.indexOf(quote);
+      if (idx !== -1) {
+        const range = document.createRange();
+        range.setStart(node, idx);
+        range.setEnd(node, idx + quote.length);
+        const mark = document.createElement("mark");
+        mark.className = "note-mark";
+        mark.dataset.noteId = String(noteId);
+        mark.addEventListener("click", (e) => {
+          e.stopPropagation();
+          setActiveNote(noteId, true);
+        });
+        range.surroundContents(mark);
+        return mark;
+      }
+    }
+
+    // Fallback: match across adjacent text nodes (e.g., spans containing <code> or <strong>)
+    let combined = "";
+    const spans = [];
+    for (const tn of textNodes) {
+      const start = combined.length;
+      combined += tn.nodeValue;
+      spans.push({ tn, start, end: combined.length });
+    }
+    const pos = combined.indexOf(quote);
+    if (pos !== -1) {
+      const endPos = pos + quote.length;
+      let firstMark = null;
+      for (const s of spans) {
+        const ovStart = Math.max(pos, s.start);
+        const ovEnd = Math.min(endPos, s.end);
+        if (ovStart < ovEnd) {
+          const range = document.createRange();
+          range.setStart(s.tn, ovStart - s.start);
+          range.setEnd(s.tn, ovEnd - s.start);
+          const mark = document.createElement("mark");
+          mark.className = "note-mark";
+          mark.dataset.noteId = String(noteId);
+          mark.addEventListener("click", (e) => {
+            e.stopPropagation();
+            setActiveNote(noteId, true);
+          });
+          range.surroundContents(mark);
+          if (!firstMark) firstMark = mark;
+        }
+      }
+      return firstMark;
+    }
+    return null;
+  }
+
+  function setActiveNote(noteId, scrollCardIntoView = false) {
+    activeNoteId = noteId;
+    main.querySelectorAll("mark.note-mark.active").forEach((m) => m.classList.remove("active"));
+    main.querySelectorAll(".note-anchor.active-anchor").forEach((a) => a.classList.remove("active-anchor"));
+    railStage.querySelectorAll(".comment-card.active").forEach((c) => c.classList.remove("active"));
+
+    if (noteId == null) return;
+    const marks = main.querySelectorAll(`mark.note-mark[data-note-id="${noteId}"]`);
+    if (marks.length > 0) {
+      marks.forEach((m) => m.classList.add("active"));
+    } else {
+      const n = notes.find((x) => x.id === noteId);
+      const anchorEl = n ? anchorMap.get(n.anchor) : null;
+      if (anchorEl) anchorEl.classList.add("active-anchor");
+    }
+
+    const card = railStage.querySelector(`.comment-card[data-note-id="${noteId}"]`);
+    if (card) {
+      card.classList.add("active");
+      if (scrollCardIntoView) {
+        rail.classList.add("mobile-open");
+        card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    }
+  }
+
+  function getRelativeTop(targetEl) {
+    const stageRect = railStage.getBoundingClientRect();
+    const targetRect = targetEl.getBoundingClientRect();
+    return Math.max(0, targetRect.top - stageRect.top);
+  }
+
+  function layoutRailCards() {
+    const items = Array.from(railStage.querySelectorAll(".comment-card, .comment-editor-card"));
+    if (items.length === 0) return;
+
+    items.sort((a, b) => Number(a.dataset.desiredTop || 0) - Number(b.dataset.desiredTop || 0));
+
+    let nextMinTop = 0;
+    const GAP = 12;
+    for (const card of items) {
+      const desired = Number(card.dataset.desiredTop || 0);
+      const top = Math.max(desired, nextMinTop);
+      card.style.top = `${top}px`;
+      const h = card.offsetHeight || 96;
+      nextMinTop = top + h + GAP;
+    }
+    railStage.style.minHeight = `${Math.max(400, nextMinTop + 40)}px`;
+  }
+
+  async function openCommentEditor(anchorId, quote, el, existingNote = null, pageY = null) {
     if (cloudMode && !unlocked) {
       const ok = await promptUnlock();
       if (!ok) return;
     }
-    const entry = anchorMap.get(anchorId);
-    if (!entry) return;
-    const oldEd = entry.slot.querySelector(".note-editor");
-    if (oldEd) oldEd.remove();
-
-    const editor = document.createElement("div");
-    editor.className = "note-editor";
-    editor.innerHTML = `
-      <textarea placeholder="写下你的理解、疑问或实机现象（Ctrl+Enter 快速保存）..."></textarea>
-      <div class="note-editor-bar">
-        <span>${cloudMode ? "保存到云端 SQLite（跨电脑同步）" : "保存到本机浏览器"}</span>
-        <div class="note-actions">
-          <button type="button" class="note-ghost-btn" data-act="cancel">取消</button>
-          <button type="button" class="note-primary-btn" data-act="save">保存笔记</button>
-        </div>
-      </div>
-    `;
-    const ta = editor.querySelector("textarea");
-    if (existingNote) ta.value = existingNote.content;
-
-    const doSave = async () => {
-      const val = ta.value.trim();
-      if (!val) {
-        showToast("笔记内容不能为空");
-        return;
-      }
-      try {
-        if (existingNote) {
-          await apiUpdateNote(existingNote.id, val);
-          showToast("笔记已更新");
-        } else {
-          await apiCreateNote(anchorId, extractQuote(el), val);
-          showToast("笔记已保存");
-        }
-        editor.remove();
-        renderNotes();
-      } catch (err) {
-        showToast(err.message);
-      }
-    };
-
-    editor.querySelector('[data-act="cancel"]').addEventListener("click", () => editor.remove());
-    editor.querySelector('[data-act="save"]').addEventListener("click", doSave);
-    ta.addEventListener("keydown", (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-        e.preventDefault();
-        doSave();
-      }
-    });
-
-    entry.slot.appendChild(editor);
-    ta.focus();
+    pendingEditor = { anchorId, quote, el, existingNote, pageY };
+    rail.classList.add("mobile-open");
+    renderAll();
   }
 
-  function renderNotes() {
-    anchorMap.forEach(({ el, slot }) => {
-      slot.querySelectorAll(".note-card").forEach((c) => c.remove());
-      el.classList.remove("note-has-items");
+  function renderAll() {
+    clearMarks();
+    railStage.innerHTML = "";
+
+    const markMap = new Map();
+    notes.forEach((n) => {
+      const anchorEl = anchorMap.get(n.anchor);
+      if (anchorEl && n.quote) {
+        const firstMark = highlightQuoteInElement(anchorEl, n.quote, n.id);
+        if (firstMark) markMap.set(n.id, firstMark);
+      }
     });
 
+    railTitle.textContent = `批注 (${notes.length})`;
+    mobileBtn.textContent = `💬 批注 (${notes.length})`;
+
+    if (notes.length === 0 && !pendingEditor) {
+      railStage.innerHTML = `
+        <div class="comment-empty">
+          <strong>Word 风格批注指南</strong><br/>
+          • 在正文<strong>划选任意词语或句子</strong>，点弹出按钮即可高亮批注；<br/>
+          • 或把鼠标移到段落右上角点 <strong>💬 批注</strong>；<br/>
+          • 批注会固定对齐在右侧边栏，不打断正文阅读。
+        </div>
+      `;
+      return;
+    }
+
+    // Render existing comment cards
     notes.forEach((n) => {
-      const entry = anchorMap.get(n.anchor);
-      if (!entry) return;
-      entry.el.classList.add("note-has-items");
+      if (pendingEditor && pendingEditor.existingNote && pendingEditor.existingNote.id === n.id) {
+        return; // replaced inline by editor card
+      }
+      const targetEl = markMap.get(n.id) || anchorMap.get(n.anchor);
+      if (!targetEl) return;
 
       const card = document.createElement("div");
-      card.className = "note-card";
+      card.className = "comment-card";
+      card.dataset.noteId = String(n.id);
+      card.dataset.desiredTop = String(Math.round(getRelativeTop(targetEl)));
+
+      const quoteHtml = n.quote
+        ? `<div class="comment-quote">“${escapeHtml(n.quote)}”</div>`
+        : `<div class="comment-quote">段落批注 · ${escapeHtml(n.anchor)}</div>`;
+
       card.innerHTML = `
-        <div class="note-card-header">
-          <span>📝 笔记 · ${n.updated_at || n.created_at || ""}</span>
+        ${quoteHtml}
+        <div class="comment-body"></div>
+        <div class="comment-meta">
+          <span>${n.updated_at || n.created_at || ""}</span>
           <div class="note-actions">
             <button type="button" class="note-btn" data-act="edit">编辑</button>
             <button type="button" class="note-btn danger" data-act="del">删除</button>
           </div>
         </div>
-        <div class="note-card-body"></div>
       `;
-      card.querySelector(".note-card-body").textContent = n.content;
+      card.querySelector(".comment-body").textContent = n.content;
 
-      card.querySelector('[data-act="edit"]').addEventListener("click", () => {
-        openEditor(n.anchor, entry.el, n);
+      card.addEventListener("click", () => {
+        setActiveNote(n.id, false);
+        targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
       });
-      card.querySelector('[data-act="del"]').addEventListener("click", async () => {
+
+      card.querySelector('[data-act="edit"]').addEventListener("click", (e) => {
+        e.stopPropagation();
+        openCommentEditor(n.anchor, n.quote, anchorMap.get(n.anchor), n);
+      });
+
+      card.querySelector('[data-act="del"]').addEventListener("click", async (e) => {
+        e.stopPropagation();
         if (cloudMode && !unlocked) {
           const ok = await promptUnlock();
           if (!ok) return;
         }
-        if (!window.confirm("确定删除这条笔记吗？")) return;
+        if (!window.confirm("确定删除这条批注吗？")) return;
         try {
           await apiDeleteNote(n.id);
-          renderNotes();
-          showToast("笔记已删除");
+          if (activeNoteId === n.id) activeNoteId = null;
+          renderAll();
+          showToast("批注已删除");
         } catch (err) {
           showToast(err.message);
         }
       });
 
-      const editor = entry.slot.querySelector(".note-editor");
-      if (editor) {
-        entry.slot.insertBefore(card, editor);
-      } else {
-        entry.slot.appendChild(card);
-      }
+      railStage.appendChild(card);
     });
 
-    // Update drawer & badge
-    drawerBtn.textContent = `本页笔记 (${notes.length})`;
-    drawerList.innerHTML = "";
-    if (notes.length === 0) {
-      drawerList.innerHTML = `<p style="color:var(--text-muted);font-size:13px;">本页暂无笔记。将鼠标移到正文任意段落上，点击右上角「+ 记笔记」即可插入。</p>`;
-      return;
-    }
-    notes.forEach((n) => {
-      const item = document.createElement("div");
-      item.className = "note-drawer-item";
-      item.innerHTML = `
-        <div class="note-drawer-quote"></div>
-        <div class="note-card-body"></div>
-        <div style="font-size:11px;color:#92400e;margin-top:4px;">${n.updated_at || n.created_at || ""}</div>
+    // Render active editor card aligned with selection/anchor
+    if (pendingEditor) {
+      const { anchorId, quote, el, existingNote, pageY } = pendingEditor;
+      const stageTopDoc = railStage.getBoundingClientRect().top + window.scrollY;
+      const desiredTop =
+        pageY != null
+          ? Math.max(0, Math.round(pageY - stageTopDoc))
+          : el
+          ? Math.round(getRelativeTop(el))
+          : 0;
+
+      const ed = document.createElement("div");
+      ed.className = "comment-editor-card";
+      ed.dataset.desiredTop = String(desiredTop);
+      const qLabel = quote ? `“${escapeHtml(quote)}”` : `段落批注 · ${escapeHtml(anchorId)}`;
+      ed.innerHTML = `
+        <div class="comment-quote">${qLabel}</div>
+        <textarea placeholder="写下你的批注（Ctrl+Enter 快速保存）..."></textarea>
+        <div class="comment-editor-bar">
+          <span>${cloudMode ? "云端 SQLite 同步" : "本机保存"}</span>
+          <div class="note-actions">
+            <button type="button" class="note-ghost-btn" data-act="cancel">取消</button>
+            <button type="button" class="note-primary-btn" data-act="save">保存</button>
+          </div>
+        </div>
       `;
-      item.querySelector(".note-drawer-quote").textContent = n.quote ? `关联段落：${n.quote}` : `位置：${n.anchor}`;
-      item.querySelector(".note-card-body").textContent = n.content;
-      item.addEventListener("click", () => {
-        const entry = anchorMap.get(n.anchor);
-        if (entry) {
-          entry.el.scrollIntoView({ behavior: "smooth", block: "center" });
-          drawer.classList.remove("open");
+      const ta = ed.querySelector("textarea");
+      if (existingNote) ta.value = existingNote.content;
+
+      const doSave = async () => {
+        const val = ta.value.trim();
+        if (!val) {
+          showToast("批注内容不能为空");
+          return;
+        }
+        try {
+          if (existingNote) {
+            await apiUpdateNote(existingNote.id, val);
+            activeNoteId = existingNote.id;
+            showToast("批注已更新");
+          } else {
+            const created = await apiCreateNote(anchorId, quote, val);
+            activeNoteId = created.id;
+            showToast("批注已保存");
+          }
+          pendingEditor = null;
+          renderAll();
+        } catch (err) {
+          showToast(err.message);
+        }
+      };
+
+      ed.querySelector('[data-act="cancel"]').addEventListener("click", () => {
+        pendingEditor = null;
+        renderAll();
+      });
+      ed.querySelector('[data-act="save"]').addEventListener("click", doSave);
+      ta.addEventListener("keydown", (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+          e.preventDefault();
+          doSave();
+        } else if (e.key === "Escape") {
+          pendingEditor = null;
+          renderAll();
         }
       });
-      drawerList.appendChild(item);
-    });
+
+      railStage.appendChild(ed);
+      setTimeout(() => ta.focus(), 20);
+    }
+
+    layoutRailCards();
+    if (activeNoteId != null) setActiveNote(activeNoteId, false);
   }
 
-  // Bootstrap: probe /api/health to detect cloud server mode
+  function escapeHtml(s) {
+    return String(s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  // Re-align cards on window resize or <details> toggle
+  window.addEventListener("resize", () => layoutRailCards());
+  main.addEventListener("toggle", () => setTimeout(layoutRailCards, 20), true);
+
+  // Bootstrap
   (async () => {
     if (location.protocol === "http:" || location.protocol === "https:") {
       try {
@@ -431,6 +660,6 @@ function initInlineNotes() {
       notes = loadLocalNotes();
     }
     updateAuthButton();
-    renderNotes();
+    renderAll();
   })();
 }
