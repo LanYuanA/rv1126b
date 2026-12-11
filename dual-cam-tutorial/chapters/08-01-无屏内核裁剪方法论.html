@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>8.1 面向无屏双摄的分阶段内核裁剪方法论与排错 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="../code-viewer.html"><span>自研源码与调优实验室</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第八篇 · 裁剪、量化与复盘</div>
+        <a class="nav-link active" href="08-01-无屏内核裁剪方法论.html"><span>8.1 无屏内核裁剪方法论</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="08-02-FrameScope裁剪量化账本.html"><span>8.2 FrameScope 裁剪量化账本</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="08-03-长稳压测与全栈排错手册.html"><span>8.3 长稳压测与全栈排错手册</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. 数据驱动的肥胖审计：找出原厂 39 MiB 内核里最大的冗余大户</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 分阶段渐进裁剪设计：Stage 0 → Stage 1 → Stage 2</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 实操命令：可复现 scripts/config、低内存构建与无屏 FIT 打包刷机</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 实机踩坑全记录：三类真实裁剪陷阱（OpenSSL / RK628 隐性依赖 / /dev/videoX 漂移）</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第八篇：无屏内核裁剪、量化回归与全栈工程复盘 / <strong>8.1 面向无屏双摄的分阶段内核裁剪方法论与排错</strong>
+      </div>
+
+      <section class="hero">
+        <h1>8.1 面向无屏双摄的分阶段内核裁剪方法论与排错</h1>
+        <p>
+          嵌入式内核裁剪最忌讳“打开 <code>menuconfig</code> 凭感觉一口气关掉 200 个选项，结果编不过或者板子起不来，完全不知道是谁惹的祸”。正确的工业工程做法是<strong>“先量化盘点体积大户 → 备份底包保退路 → 分阶段小步迭代（Stage 0 → Stage 1 → Stage 2）→ 每一步都保存可回退 <code>.config diff</code> + 上板实测 + <code>FrameScope</code> 量化验收”</strong>。本节完整记录我们在 RV1126B 实机分两阶段把 <code>boot.img</code> 从 <strong>39.55 MiB 瘦身至 30.36 MiB（-23.2%）</strong>、开机提速 <strong>32.6%</strong> 的全过程，以及现场真实撞上的三个经典裁剪坑与修法。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">数据驱动：98 MB 冗余 .o 审计</span>
+          <span class="hero-tag">两阶段迭代：Stage 0 → 1 → 2</span>
+          <span class="hero-tag">实机踩坑：RK628 隐性依赖与节点漂移</span>
+          <span class="hero-tag">SHA256 比特级回读防变砖</span>
+        </div>
+      </section>
+      <div class="source-jump-bar" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:11px 16px;margin:-6px 0 22px;border-radius:10px;border:1px solid #bfdbfe;background:#eff6ff;font-size:13px;"><div><strong>源码与调优直达：</strong><span style="color:#334155;">SDK 对照 <code>kernel-6.1/scripts/config · arch/arm64/configs/alientek_rv1126b_defconfig</code></span></div><div style="display:flex;gap:8px;flex-wrap:wrap;"><a href="../code-viewer.html?file=examples/framescope/framescope.c" style="display:inline-flex;align-items:center;gap:4px;padding:5px 12px;border-radius:6px;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;">查看 裁剪审计源码：framescope.c (v1.3) →</a><a href="../code-viewer.html" style="display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border-radius:6px;border:1px solid #93c5fd;background:#ffffff;color:#1d4ed8;text-decoration:none;">全部源码实验室</a></div></div>
+
+      <h2 id="sec-1">1. 数据驱动的肥胖审计：找出原厂 39 MiB 内核里最大的冗余大户</h2>
+      <p>
+        动手改配置前，先对基线编译目录 <code>output/kernel-baseline/normal</code> 按子系统统计所有目标文件（<code>*.o</code>）的实际体量，一眼锁定“收益最大、风险最低”的裁剪目标：
+      </p>
+      <pre><code># 扫描原厂基线内核各冗余子系统的真实 .o 目标文件总占用
+$ for d in drivers/net/wireless drivers/gpu fs/xfs net/mac80211 net/bluetooth fs/nfs \
+           net/wireless net/sunrpc drivers/media/i2c drivers/bluetooth \
+           drivers/input/touchscreen drivers/media/usb; do
+    printf "%6.1f MB  %s\n" "$(find $BASE/$d -name '*.o' -printf '%s\n' | awk '{s+=$1} END{print s/1048576}')" "$d"
+  done | sort -rn
+
+  23.8 MB  drivers/net/wireless        &lt;-- 无 Wi-Fi 模组使用需求（走有线以太网 / USB ADB）
+  23.2 MB  drivers/gpu                 &lt;-- DRM / MIPI-DSI / VOP / Panel（无屏设备完全多余！）
+  10.8 MB  fs/xfs                      &lt;-- 服务器级 XFS 文件系统，嵌入式相机根本不用！
+   7.2 MB  net/mac80211                &lt;-- Wi-Fi 协议栈
+   7.2 MB  net/bluetooth               &lt;-- 蓝牙协议栈
+   7.0 MB  fs/nfs                      &lt;-- NFS 网络文件系统
+   6.3 MB  net/wireless                &lt;-- CFG80211
+   5.5 MB  net/sunrpc                  &lt;-- NFS 依赖的 SunRPC
+   4.2 MB  drivers/media/i2c           &lt;-- 内建了 20 颗摄像头驱动，本板只需要 1 颗 IMX415！
+   1.9 MB  drivers/bluetooth           &lt;-- 蓝牙 HCI 驱动
+   0.8 MB  drivers/input/touchscreen   &lt;-- 23 个触摸屏驱动（无屏板无意义）
+   0.7 MB  drivers/media/usb           &lt;-- USB UVC 摄像头驱动（本板走 MIPI-CSI）</code></pre>
+      <div class="callout info">
+        <strong>审计结论与“绝不能碰”的保命清单</strong>
+        <ul>
+          <li><strong>冗余体量惊人</strong>：上述 12 个无用子系统合计占去超过 <strong>98 MB <code>.o</code></strong>（对应最终未压缩 <code>Image</code> 中约 8~10 MiB 静态代码+只读数据，外加开机期大量无用 <code>initcall</code> 探测耗时与 Slab 缓存）；</li>
+          <li><strong>绝对红线（保留清单）</strong>：<code>USB_CONFIGFS_F_FS</code>（ADB 救命通道）、<code>EXT4_FS / VFAT_FS / SQUASHFS</code>（根文件系统与存储）、<code>VIDEO_IMX415 / VIDEO_ROCKCHIP_{CIF,ISP,VPSS,AVSP,FEC}</code>（双摄全景全链路）、<code>SND_SOC_ES8389 / SAI</code>（音频）、<code>ARM_ROCKCHIP_DMC_DEVFREQ</code>（DDR 调频）、<code>RKNPU / RGA / MPP</code>、<code>STMMAC_ETH</code>（有线网口）、<code>FTRACE / IKCONFIG_PROC</code>（可观测性不能裁瞎！）。</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-2">2. 分阶段渐进裁剪设计：Stage 0 → Stage 1 → Stage 2</h2>
+      <div class="diagram-box">
+        <svg viewBox="0 0 900 185" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 11.5px;">
+          <defs>
+            <marker id="arr81" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
+            </marker>
+          </defs>
+          <rect x="14" y="20" width="248" height="145" rx="8" fill="#f8fafc" stroke="#64748b"/>
+          <text x="138" y="42" text-anchor="middle" font-weight="bold" fill="#0f172a">Stage 0 · 原厂基线（已备份）</text>
+          <text x="138" y="66" text-anchor="middle" fill="#475569">Image: 38.28 MiB · boot: 39.55 MiB</text>
+          <text x="138" y="88" text-anchor="middle" fill="#475569">Static: 32,100 KiB · Boot: 2539 ms</text>
+          <text x="138" y="110" text-anchor="middle" fill="#475569">Slab: 59,108 KiB · /dev/dri 仍在</text>
+          <text x="138" y="132" text-anchor="middle" fill="#dc2626">AVSP / FEC 缺编（需手工 insmod）</text>
+          <text x="138" y="152" text-anchor="middle" font-size="10.5" fill="#64748b">64 MiB factory_boot.img 双端备份</text>
+
+          <rect x="322" y="20" width="256" height="145" rx="8" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.5"/>
+          <text x="450" y="42" text-anchor="middle" font-weight="bold" fill="#1e3a8a">Stage 1 · 无屏化 + 内建 AVSP/FEC</text>
+          <text x="450" y="66" text-anchor="middle" fill="#334155">剪：DRM / DSI / FB / 触控 / RK628 / Logo</text>
+          <text x="450" y="88" text-anchor="middle" fill="#047857">增：AVSP=y + FEC=y 正式内建</text>
+          <text x="450" y="110" text-anchor="middle" font-weight="bold" fill="#1d4ed8">boot: 36.32 MiB (-3.23 MiB)</text>
+          <text x="450" y="132" text-anchor="middle" font-weight="bold" fill="#1d4ed8">Boot: 2318 ms (-221 ms)</text>
+          <text x="450" y="152" text-anchor="middle" font-size="10.5" fill="#1e40af">上板实测通过 + 保存 stage0_to_stage1.diff</text>
+
+          <rect x="638" y="20" width="248" height="145" rx="8" fill="#ecfdf5" stroke="#10b981" stroke-width="1.8"/>
+          <text x="762" y="42" text-anchor="middle" font-weight="bold" fill="#065f46">Stage 2 · 剪冗余驱动与重型 FS</text>
+          <text x="762" y="66" text-anchor="middle" fill="#334155">剪：XFS/NFS/WiFi/BT/UVC/19 颗旧摄</text>
+          <text x="762" y="88" text-anchor="middle" fill="#047857">留：IMX415/ISP/AVSP/音频/DMC/ftrace</text>
+          <text x="762" y="110" text-anchor="middle" font-weight="bold" fill="#047857">boot: 30.36 MiB (-9.19 MiB)</text>
+          <text x="762" y="132" text-anchor="middle" font-weight="bold" fill="#047857">Boot: 1710 ms (-829 ms / -32.6%)</text>
+          <text x="762" y="152" text-anchor="middle" font-size="10.5" fill="#065f46">CI 门禁 + 5 轮双摄启停零泄漏验收</text>
+
+          <line x1="262" y1="92" x2="318" y2="92" stroke="#475569" stroke-width="1.6" marker-end="url(#arr81)"/>
+          <line x1="578" y1="92" x2="634" y2="92" stroke="#475569" stroke-width="1.6" marker-end="url(#arr81)"/>
+        </svg>
+        <div class="diagram-caption">图 8.1-1 分阶段渐进式内核裁剪路线：每一步独立验证、独立落盘 diff 与 FrameScope JSON 账本，杜绝“一刀切黑盒”</div>
+      </div>
+
+      <h2 id="sec-3">3. 实操命令：可复现 <code>scripts/config</code>、低内存构建与无屏 FIT 打包刷机</h2>
+      <p>
+        相比容易误操作的交互式 <code>menuconfig</code>，量产与可复现研究强烈推荐用内核自带的 <strong><code>scripts/config</code> 脚本化修改 + <code>make olddefconfig</code> 自动收敛依赖</strong>，并在独立构建目录 <code>O=output/kernel-prune</code> 下以 <strong><code>nice -n 10 make -j2</code></strong> 编译（实测整个 Stage 1/Stage 2 编译期间 9.7 GiB WSL2 宿主始终保留 <strong>5.3~5.4 GiB 空闲可用内存</strong>，零 Swap 增长、零卡顿）：
+      </p>
+      <pre><code># 1. Stage 1：剔除显示子系统（含隐性依赖 RK628）并正式内建全景引擎 AVSP + FEC
+$ "$KSRC/scripts/config" --file "$KOUT/.config" \
+    --disable DRM --disable DRM_ROCKCHIP --disable DRM_PANEL --disable DRM_BRIDGE \
+    --disable FB --disable BACKLIGHT_CLASS_DEVICE --disable LOGO --disable FRAMEBUFFER_CONSOLE \
+    --disable INPUT_TOUCHSCREEN --disable HID_MULTITOUCH --disable SND_SOC_ROCKCHIP_HDMI \
+    --disable RK628_MISC --disable VIDEO_RK628 --disable VIDEO_RK628_CSI --disable VIDEO_RK628_BT1120 \
+    --enable VIDEO_ROCKCHIP_AVSP --enable VIDEO_ROCKCHIP_FEC
+$ make -C "$KSRC" O="$KOUT" ARCH=arm64 CROSS_COMPILE="$CROSS" \
+    HOSTCFLAGS="-I$HOSTDIR/usr/include -I$HOSTDIR/usr/include/x86_64-linux-gnu" \
+    HOSTLDFLAGS="-L$HOSTDIR/usr/lib/x86_64-linux-gnu" olddefconfig
+$ nice -n 10 make -j2 -C "$KSRC" O="$KOUT" ARCH=arm64 CROSS_COMPILE="$CROSS" ... Image
+
+# 2. Stage 2：在 Stage 1 基础上继续剔除 XFS/NFS、Wi-Fi/蓝牙、UVC 与 19 颗未用摄像头驱动
+$ "$KSRC/scripts/config" --file "$KOUT/.config" \
+    --disable XFS_FS --disable NFS_FS --disable NFSD --disable CIFS --disable BTRFS_FS \
+    --disable ISO9660_FS --disable UDF_FS --disable WLAN --disable MAC80211 --disable CFG80211 \
+    --disable WIRELESS --disable BT --disable RFKILL --disable MEDIA_USB_SUPPORT --disable USB_VIDEO_CLASS \
+    --disable VIDEO_GC8034 --disable VIDEO_IMX335 --disable VIDEO_IMX464 --disable VIDEO_IMX586 \
+    --disable VIDEO_OS04A10 --disable VIDEO_OV13850 --disable VIDEO_OV13855 --disable VIDEO_OV4689 \
+    --disable VIDEO_OV50C40 --disable VIDEO_OV5695 --disable VIDEO_OV7251 --disable VIDEO_SC200AI \
+    --disable VIDEO_SC4336 --disable VIDEO_SC450AI --disable VIDEO_SC850SL \
+    --disable VIDEO_LT6911UXC --disable VIDEO_LT6911UXE --disable VIDEO_LT7911D --disable VIDEO_TC35874X
+
+# 3. 打包无屏 FIT boot.img（同步从 resource.img 剥离 960 KB logo.bmp/logo_kernel.bmp！）
+$ (cd "$PACK" &amp;&amp; "$KOUT/scripts/resource_tool" rk-kernel.dtb &amp;&amp; cp resource.img resource)
+$ (cd "$PACK" &amp;&amp; PATH="$KOUT/scripts/dtc:$PATH" "$MKIMG" -f boot.its -E -p 0x800 boot_stage2.img)
+
+# 4. 刷写 /dev/block/by-name/boot 并执行比特级 SHA256 回读核对，确认 100% 一致才 reboot
+$ adb shell "dd if=/tmp/boot_stage2.img of=/dev/block/by-name/boot bs=1M conv=fsync &amp;&amp; sync &amp;&amp; \
+             head -c 31837696 /dev/block/by-name/boot | sha256sum"
+678d4b7f710ac32507ed4f8d0580b779d5483fb188b061fa8582087c0b4d9c7e  -   # 与宿主 SHA256 完全一致！</code></pre>
+      <div class="callout ok">
+        <strong>关键工程守则：为什么必须先用 <code>grep</code> 复核“红线保命选项”再启动编译？</strong>
+        <p style="margin:6px 0 0;">每次跑完 <code>make olddefconfig</code> 后，Kconfig 会自动级联关闭所有依赖已禁用符号的子项。在进入耗时编译前，我们固定执行一条 <code>grep -E "^CONFIG_(VIDEO_IMX415|VIDEO_ROCKCHIP_ISP|VIDEO_ROCKCHIP_AVSP|VIDEO_ROCKCHIP_FEC|SND_SOC_ES8389|USB_CONFIGFS_F_FS|EXT4_FS|FTRACE|IKCONFIG_PROC)=" .config</code> 断言检查，确保核心业务与 ADB 通道没有被级联误伤！</p>
+      </div>
+
+      <h2 id="sec-4">4. 实机踩坑全记录：三类真实裁剪陷阱（每个都是经典排查案例）</h2>
+      <p>
+        这次两阶段实机裁剪并非一帆风顺——我们亲手撞上并当场定位了三个嵌入式内核裁剪最具代表性的真实卡点，全部记录于此：
+      </p>
+
+      <div class="callout warn">
+        <div class="callout-title">真实踩坑 1：宿主缺少系统 OpenSSL 头文件导致 <code>certs/extract-cert</code> 编译中断</div>
+        <div>
+          <strong>报错现场</strong>：<code>certs/extract-cert.c:21:10: fatal error: openssl/bio.h: No such file or directory</code>。<br/>
+          <strong>根因与解法</strong>：宿主环境未全局安装 <code>libssl-dev</code>，而基线构建时把 OpenSSL 宿主头文件与 <code>libcrypto.so.3</code> 独立解压在 <code>kernel-baseline/host/usr/</code> 下。查阅 <code>certs/.extract-cert.cmd</code> 还原出精确参数 <code>HOSTCFLAGS="-I$HOSTDIR/usr/include -I$HOSTDIR/usr/include/x86_64-linux-gnu"</code> 与 <code>HOSTLDFLAGS="-L$HOSTDIR/usr/lib/x86_64-linux-gnu"</code> 后一次编过。
+        </div>
+      </div>
+
+      <div class="callout warn">
+        <div class="callout-title">真实踩坑 2：SDK 隐性 Kconfig 依赖缺失——关掉背光驱动导致最终 <code>vmlinux</code> 链接失败！</div>
+        <div>
+          <strong>报错现场</strong>：Stage 1 关闭 <code>CONFIG_BACKLIGHT_CLASS_DEVICE</code> 后，编译到最后一步 <code>LD .tmp_vmlinux.kallsyms1</code> 报错：<code>drivers/misc/rk628/rk628.c:596: undefined reference to 'of_find_backlight_by_node'</code>！<br/>
+          <strong>根因分析</strong>：检查 <code>drivers/misc/rk628/Kconfig</code> 发现，Rockchip 桥片驱动 <code>RK628_MISC</code> 在源码里直接调用了背光接口，却在 Kconfig 里<strong>漏写了 <code>depends on BACKLIGHT_CLASS_DEVICE</code></strong>！此外，关闭它时切记同时关闭 <code>CONFIG_RK628_MISC</code> 与 <code>CONFIG_VIDEO_RK628_{CSI,BT1120}</code>。禁用无用的 RK628 驱动后，增量 34 秒完美链接通过。
+        </div>
+      </div>
+
+      <div class="callout warn">
+        <div class="callout-title">真实踩坑 3（重大上线隐患）：内建 <code>rkfec</code> 导致全板 <code>/dev/video*</code> 编号整体顺移 <code>+1</code>！</div>
+        <div>
+          <strong>故障现场</strong>：Stage 2 开机后跑第四篇写好的 <code>rkvpss_multistream</code>（代码里硬编码了 <code>/dev/video40</code>），直接报错 <code>S_FMT 3840x2160 failed: Inappropriate ioctl for device</code>！<br/>
+          <strong>根因破案</strong>：扫描 <code>/sys/class/video4linux/video*/name</code> 一眼抓到真相——因为我们正式把 <code>CONFIG_VIDEO_ROCKCHIP_FEC=y</code> 内建进内核，<code>rkfec_offline</code> 比 <code>rkisp</code> 更早完成 probe 并抢先占用了 <strong><code>/dev/video23</code></strong>，导致下游所有节点集体向后顺移 1 位：<code>rkisp0 mainpath: video23 → video24</code>、<code>rkisp1 mainpath: video31 → video32</code>、<code>rkvpss0 scale0: video40 → video41</code>、<code>rkvpss1 scale1: video47 → video48</code>！而硬编码的 <code>/dev/video40</code> 此时指向的是 <code>rkvpss-offline</code>！<br/>
+          <strong>工程规范</strong>：这用铁一般的实机事实证明——<strong>量产嵌入式多媒体程序严禁硬编码 <code>/dev/videoX</code> 编号</strong>，必须通过 <code>/sys/class/video4linux/video*/name</code> 或 Media Controller 拓扑动态发现目标节点（见 8.3 节给出标准动态查找函数）！
+        </div>
+      </div>
+
+      <h2 id="sec-5">5. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：为什么内核裁剪要分成 Stage 0 → Stage 1 → Stage 2 分阶段做，而不是把 1000 行选项一次性全关掉？</summary>
+        <div class="qa-body">
+          分阶段隔离变量能带来两大决定性收益：① <strong>排错成本呈指数级下降</strong>：一旦某阶段出现链接报错（如 Stage 1 的 <code>rk628</code>）或启动回归（如 <code>/dev/videoX</code> 顺移），问题立刻锁定在本阶段改动的少量选项内，几分钟即可用二分法定位；② <strong>量化归因清晰</strong>：能准确区分“去无屏 DRM 省了 2.0 MiB / 221 ms”和“去 XFS/Wi-Fi/19 颗冗余摄像头省了 4.8 MiB / 608 ms”，避免把无关改动混成一笔糊涂账。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：在 Stage 1 关闭 <code>CONFIG_DRM_ROCKCHIP</code> 之前，为什么我们必须先核查 <code>rockchip_dmc.c</code> 是否依赖 DRM？</summary>
+        <div class="qa-body">
+          我们在 6.1 节剖析 <code>rockchip_dmc.c</code> 时看到它调用了 <code>rockchip_drm_get_sub_dev_type()</code> 用于有屏场景下的 VOP VBLANK 消隐切频。如果头文件中没为 <code>CONFIG_DRM_ROCKCHIP=n</code> 提供空桩函数（stub），关闭 DRM 就会引发 DMC 驱动链接失败。经提前核查 <code>drivers/gpu/drm/rockchip/rockchip_drm_drv.h:751</code> 确认已有 <code>static inline</code> 空桩，才放心裁剪 DRM。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q3：为什么内建一个新的 V4L2 驱动（如 <code>CONFIG_VIDEO_ROCKCHIP_FEC=y</code>）会导致原本正常的摄像头程序报错 <code>Inappropriate ioctl for device</code>？怎么根治？</summary>
+        <div class="qa-body">
+          Linux V4L2 核心层在 <code>video_register_device()</code> 时按内核驱动 probe 到达的先后顺序动态递增分配 <code>/dev/video0, video1, ...</code> 次设备号。裁剪或新增任一内建媒体驱动（甚至异步探测时序微小波动）都可能改变编号。根治方案是在应用启动时遍历 <code>/sys/class/video4linux/video*/name</code> 或调用 <code>MEDIA_IOC_ENUM_ENTITIES</code> 按实体名（如 <code>rkvpss_scale0</code>）动态绑定路径，或通过 <code>udev</code> 规则创建持久化符号链接。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="07-05-双摄满载带宽与尾延迟破案.html">← 上一篇：7.5 双摄全景满载性能剖析与 CAM1 掉帧破案</a>
+        <a href="08-02-FrameScope裁剪量化账本.html">下一节：8.2 用 FrameScope v1.3 产出三阶段内核裁剪量化账本 →</a>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>

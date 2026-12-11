@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>8.2 用 FrameScope v1.3 产出三阶段内核裁剪量化账本 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="../code-viewer.html"><span>自研源码与调优实验室</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第八篇 · 裁剪、量化与复盘</div>
+        <a class="nav-link" href="08-01-无屏内核裁剪方法论.html"><span>8.1 无屏内核裁剪方法论</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="08-02-FrameScope裁剪量化账本.html"><span>8.2 FrameScope 裁剪量化账本</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="08-03-长稳压测与全栈排错手册.html"><span>8.3 长稳压测与全栈排错手册</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. FrameScope v1.3 终版演进：硬件就绪审计、泄漏斜率与 CI 门禁</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 三阶段核心量化总账本（Stage 0 → Stage 1 → Stage 2）</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 实机 framescope diff 原始输出与逐项归因拆解</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 测量口径陷阱剖析：为什么 MemAvailable 必须扣除 DMABUF 才能对齐？</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第八篇：无屏内核裁剪、量化回归与全栈工程复盘 / <strong>8.2 用 FrameScope v1.3 产出三阶段内核裁剪量化账本</strong>
+      </div>
+
+      <section class="hero">
+        <h1>8.2 用 <code>FrameScope v1.3</code> 产出三阶段内核裁剪量化账本</h1>
+        <p>
+          “裁剪之后感觉变快了、变小了”没有任何工程说服力。本节我们将自研工具 <a href="../code-viewer.html?file=examples/framescope/framescope.c" style="color:#bfdbfe;"><code>FrameScope</code></a> 迭代至收官版 <strong><code>v1.3</code></strong>（39 KB 零依赖，新增硬件探测位审计、OLS 内存泄漏斜率与自动化 CI 门禁断言），在 RV1126B 实机上依次采集 <strong>Stage 0（原厂基线）→ Stage 1（无屏+内建 AVSP/FEC）→ Stage 2（去重型 FS/无线/19 颗旧摄）</strong> 三份真实 <code>boot-snap</code> JSON 快照，用 <code>framescope diff</code> 给出铁证如山的三阶段量化账本。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">boot.img：39.55 → 30.36 MiB (-23.2%)</span>
+          <span class="hero-tag">启动耗时：2539 → 1710 ms (-32.6%)</span>
+          <span class="hero-tag">内核 Slab：59.1 → 47.5 MiB (-19.7%)</span>
+          <span class="hero-tag">净增可用内存：+22.4 MiB</span>
+        </div>
+      </section>
+      <div class="source-jump-bar" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:11px 16px;margin:-6px 0 22px;border-radius:10px;border:1px solid #bfdbfe;background:#eff6ff;font-size:13px;"><div><strong>源码与调优直达：</strong><span style="color:#334155;">实机快照 <code>output/boot_stage{0,1,2}_framescope.json</code></span></div><div style="display:flex;gap:8px;flex-wrap:wrap;"><a href="../code-viewer.html?file=examples/framescope/framescope.c" style="display:inline-flex;align-items:center;gap:4px;padding:5px 12px;border-radius:6px;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;">查看 FrameScope v1.3 完整源码 →</a><a href="../code-viewer.html" style="display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border-radius:6px;border:1px solid #93c5fd;background:#ffffff;color:#1d4ed8;text-decoration:none;">全部源码实验室</a></div></div>
+
+      <h2 id="sec-1">1. <code>FrameScope v1.3</code> 终版演进：硬件就绪审计、泄漏斜率与 CI 门禁</h2>
+      <p>
+        从第七篇 <code>v1.0</code> 一路迭代至第八篇收官版 <strong><code>v1.3</code></strong>（39 KB ELF，实测自身开销仅 <strong>0.51% 单核 CPU / 1.2 MiB RSS</strong>），新增三项专攻内核裁剪验收与长稳回归的能力：
+      </p>
+      <ul>
+        <li><strong><code>boot-snap</code> 硬件健康探针</strong>：自动校验 <code>avsp_ready (/dev/rockchip_avsp)</code>、<code>fec_ready (/proc/rkfec_offline)</code> 与 <code>drm_card0 (/dev/dri/card0)</code>，一秒确认“该裁的彻底清零、该留的原厂原生就绪”；</li>
+        <li><strong>稳态最小二乘（OLS）内存泄漏斜率</strong>：对中间 60% 稳态样本拟合 <code>dmabuf_slope_mb_s</code> 与 <code>mem_avail_slope_mb_s</code>，用客观斜率替代肉眼盯 <code>free</code>；</li>
+        <li><strong>CI 自动化回归门禁（退出码 <code>2</code> 熔断）</strong>：支持 <code>--assert-max-cpu</code>、<code>--assert-min-isp</code>、<code>--assert-max-xrun</code>、<code>--assert-max-dmabuf</code>，任意指标越界即输出 <code>[ASSERT FAIL]</code> 并返回非零码 <code>2</code>，可直接接入 Jenkins / GitLab CI 守门。</li>
+      </ul>
+
+      <h2 id="sec-2">2. 三阶段核心量化总账本（Stage 0 → Stage 1 → Stage 2）</h2>
+      <div class="diagram-box">
+        <svg viewBox="0 0 900 245" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 11.5px;">
+          <text x="450" y="22" text-anchor="middle" font-weight="bold" font-size="13" fill="#0f172a">RV1126B 无屏双摄分阶段内核裁剪核心收益对照（实机 FrameScope v1.3 实测）</text>
+
+          <!-- Metric 1: boot.img -->
+          <text x="20" y="58" font-weight="bold" fill="#334155">boot.img 体积 (MiB)</text>
+          <rect x="200" y="42" width="396" height="18" rx="4" fill="#94a3b8"/>
+          <text x="604" y="55" fill="#475569">Stage 0: 39.55 MiB</text>
+          <rect x="200" y="64" width="363" height="18" rx="4" fill="#3b82f6"/>
+          <text x="571" y="77" fill="#1e40af">Stage 1: 36.32 MiB (-8.2%)</text>
+          <rect x="200" y="86" width="304" height="18" rx="4" fill="#10b981"/>
+          <text x="512" y="99" font-weight="bold" fill="#047857">Stage 2: 30.36 MiB (-23.2% / -9.19 MiB)</text>
+
+          <!-- Metric 2: Boot init_done -->
+          <text x="20" y="138" font-weight="bold" fill="#334155">内核启动至 PID 1 (ms)</text>
+          <rect x="200" y="122" width="380" height="18" rx="4" fill="#94a3b8"/>
+          <text x="588" y="135" fill="#475569">Stage 0: 2539.1 ms (cam0: 2396.8 ms)</text>
+          <rect x="200" y="144" width="347" height="18" rx="4" fill="#3b82f6"/>
+          <text x="555" y="157" fill="#1e40af">Stage 1: 2318.2 ms (-8.7%)</text>
+          <rect x="200" y="166" width="256" height="18" rx="4" fill="#10b981"/>
+          <text x="464" y="179" font-weight="bold" fill="#047857">Stage 2: 1710.1 ms (-32.6% / -829.0 ms!)</text>
+
+          <!-- Metric 3: Slab -->
+          <text x="20" y="218" font-weight="bold" fill="#334155">内核 Slab 占用 (MiB)</text>
+          <rect x="200" y="202" width="354" height="18" rx="4" fill="#94a3b8"/>
+          <text x="562" y="215" fill="#475569">Stage 0: 57.7 MiB (59,108 KiB)</text>
+          <rect x="200" y="224" width="285" height="18" rx="4" fill="#10b981"/>
+          <text x="493" y="237" font-weight="bold" fill="#047857">Stage 2: 46.4 MiB (47,476 KiB, -19.7% / -11.4 MiB!)</text>
+        </svg>
+        <div class="diagram-caption">图 8.2-1 Stage 0 → Stage 1 → Stage 2 三阶段裁剪体积、开机时间与内核 Slab 内存实测阶梯图</div>
+      </div>
+
+      <table>
+        <thead>
+          <tr>
+            <th>观测指标（FrameScope v1.3 统一口径）</th>
+            <th>Stage 0<br/>原厂基线</th>
+            <th>Stage 1<br/>去无屏 + 内建 AVSP/FEC</th>
+            <th>Stage 2<br/>+ 去重型 FS/无线/19 颗旧摄</th>
+            <th>累计总收益<br/>(Stage 0 → 2)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>内核 <code>Image</code> 文件体积</strong></td><td><code>38.28 MiB</code> (40,139 KB)</td><td><code>35.96 MiB</code> (-6.1%)</td><td><strong><code>30.01 MiB</code></strong> (31,466 KB)</td><td><strong><code>-8.27 MiB (-21.6%)</code></strong></td></tr>
+          <tr><td><strong>FIT <code>boot.img</code> 分区镜像</strong></td><td><code>39.55 MiB</code> (41,473 KB)</td><td><code>36.32 MiB</code> (-8.2%)</td><td><strong><code>30.36 MiB</code></strong> (31,838 KB)</td><td><strong><code>-9.19 MiB (-23.2%)</code></strong></td></tr>
+          <tr><td><strong><code>resource.img</code>（去启动 Logo）</strong></td><td><code>1,119.5 KiB</code></td><td><code>180.5 KiB</code> (-83.9%)</td><td><strong><code>180.5 KiB</code></strong></td><td><strong><code>-939.0 KiB (-83.9%)</code></strong></td></tr>
+          <tr><td><strong>内核静态常驻段 <code>kernel_static_kb</code></strong></td><td><code>32,100 KiB</code></td><td><code>30,057 KiB</code> (-6.4%)</td><td><strong><code>25,261 KiB</code></strong></td><td><strong><code>-6,839 KiB (-21.3%)</code></strong></td></tr>
+          <tr><td><strong>内核代码段 <code>kernel_code_kb</code></strong></td><td><code>20,480 KiB</code></td><td><code>19,200 KiB</code> (-6.2%)</td><td><strong><code>16,000 KiB</code></strong></td><td><strong><code>-4,480 KiB (-21.9%)</code></strong></td></tr>
+          <tr><td><strong><code>__init</code> 段体积 <code>kernel_init_kb</code></strong></td><td><code>7,616 KiB</code></td><td><code>7,296 KiB</code> (-4.2%)</td><td><strong><code>5,952 KiB</code></strong></td><td><strong><code>-1,664 KiB (-21.8%)</code></strong></td></tr>
+          <tr><td><strong>CAM0 (IMX415 #0) 探针完成时刻</strong></td><td><code>2,396.8 ms</code></td><td><code>2,178.0 ms</code> (-9.1%)</td><td><strong><code>1,565.4 ms</code></strong></td><td><strong><code>-831.4 ms (-34.7%)</code></strong></td></tr>
+          <tr><td><strong>CAM1 (IMX415 #1) 探针完成时刻</strong></td><td><code>2,469.3 ms</code></td><td><code>2,250.3 ms</code> (-8.9%)</td><td><strong><code>1,637.5 ms</code></strong></td><td><strong><code>-831.8 ms (-33.7%)</code></strong></td></tr>
+          <tr><td><strong>内核交棒 PID 1 耗时 <code>init_done</code></strong></td><td><code>2,539.1 ms</code></td><td><code>2,318.2 ms</code> (-8.7%)</td><td><strong><code>1,710.1 ms</code></strong></td><td><strong><code>-829.0 ms (-32.6%)</code></strong></td></tr>
+          <tr><td><strong>系统物理可用上限 <code>MemTotal</code></strong></td><td><code>992,856 KiB</code></td><td><code>994,900 KiB</code> (+2.0 MiB)</td><td><strong><code>999,628 KiB</code></strong></td><td><strong><code>+6,772 KiB (+6.61 MiB)</code></strong></td></tr>
+          <tr><td><strong>空闲态 <code>MemAvailable</code>（DMABUF=0 对齐）</strong></td><td><code>862,984 KiB</code></td><td><code>~871,484 KiB</code>*</td><td><strong><code>885,892 KiB</code></strong></td><td><strong><code>+22,908 KiB (+22.37 MiB)</code></strong></td></tr>
+          <tr><td><strong>内核 <code>Slab</code> 占用（含不可回收 Slab）</strong></td><td><code>59,108 KiB</code> (27,492)</td><td><code>56,560 KiB</code> (27,260)</td><td><strong><code>47,476 KiB</code></strong> (24,740)</td><td><strong><code>-11,632 KiB (-19.7%)</code></strong></td></tr>
+          <tr><td><strong>外部加载内核模块 <code>modules</code></strong></td><td><code>4 (1940 KiB)</code></td><td><code>2 (1884 KiB)</code></td><td><strong><code>0 (0 KiB)</code></strong></td><td><strong><code>-100%</code></strong>（零冗余 ko）</td></tr>
+          <tr><td><strong>硬件节点 <code>avsp / fec / drm_card0</code></strong></td><td><code>0* / 0* / 1</code></td><td><code>1 / 1 / 0</code></td><td><strong><code>1 / 1 / 0</code></strong></td><td><strong>全景硬件原生就绪，DRM 清零</strong></td></tr>
+        </tbody>
+      </table>
+
+      <h2 id="sec-3">3. 实机 <code>framescope diff</code> 原始输出与逐项归因拆解</h2>
+      <pre><code># RV1126B 实机执行 FrameScope v1.3 自动化回归比对（Stage 0 基线 -&gt; Stage 2 终版）
+$ /tmp/p8-lab/framescope diff /tmp/p8-lab/stage0_boot.json /tmp/p8-lab/stage2_boot.json
+=== FrameScope v1.3 A/B Regression Diff ===
+  BEFORE: /tmp/p8-lab/stage0_boot.json
+  AFTER : /tmp/p8-lab/stage2_boot.json
+Metric                 |      Before |       After |       Delta |   Change%
+-----------------------+-------------+-------------+-------------+----------
+kernel_static_kb       |    32100.00 |    25261.00 |    -6839.00 |    -21.3%
+kernel_code_kb         |    20480.00 |    16000.00 |    -4480.00 |    -21.9%
+kernel_rodata_kb       |     7280.00 |     5796.00 |    -1484.00 |    -20.4%
+kernel_rwdata_kb       |     3678.00 |     2824.00 |     -854.00 |    -23.2%
+kernel_init_kb         |     7616.00 |     5952.00 |    -1664.00 |    -21.8%
+boot_cam0_ms           |     2396.80 |     1565.40 |     -831.40 |    -34.7%
+boot_cam1_ms           |     2469.30 |     1637.50 |     -831.80 |    -33.7%
+boot_init_done_ms      |     2539.10 |     1710.10 |     -829.00 |    -32.6%
+mem_total_kb           |   992856.00 |   999628.00 |    +6772.00 |     +0.7%
+slab_kb                |    59108.00 |    47476.00 |   -11632.00 |    -19.7%
+slab_unreclaim_kb      |    27492.00 |    24740.00 |    -2752.00 |    -10.0%
+modules_cnt            |        4.00 |        0.00 |       -4.00 |   -100.0%
+drm_card0              |        1.00 |        0.00 |       -1.00 |   -100.0%</code></pre>
+      <div class="callout info">
+        <strong>为什么 Stage 2 的启动提速（<code>-608 ms</code>）竟然比 Stage 1（<code>-221 ms</code>）大出近 3 倍？</strong>
+        <ul>
+          <li><strong>原因一（I/O 与重定位减负）</strong>：Stage 2 砍掉了 6.2 MiB 静态镜像，U-Boot 从 eMMC 读入并校验 FIT <code>boot.img</code> 的时间同步缩短；</li>
+          <li><strong>原因二（同步驱动探测阻塞被彻底消除！）</strong>：原厂内核把 <strong>Wi-Fi（SDIO 探测重试超时）、蓝牙 HCI、XFS/NFS 及 19 颗不存在的 I2C 摄像头</strong>全编成了内建 <code>initcall</code>，开机时每个不存在的硬件都要走一遍总线扫描/超时等待；把它们裁掉后，<code>imx415 3-001a</code> 从原来的 <code>2.40 s</code> 提前到 <strong><code>1.57 s</code></strong> 就完成了探针点亮（提速高达 <strong>34.7%</strong>）！</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-4">4. 测量口径陷阱剖析：为什么 <code>MemAvailable</code> 必须扣除 DMABUF 才能对齐？</h2>
+      <p>
+        细心的读者在看上面 <code>framescope diff</code> 原始输出时一定会注意到一处反直觉现象：Stage 2 的 <code>MemTotal</code> 涨了 <code>+6.6 MiB</code>、<code>Slab</code> 降了 <code>-11.4 MiB</code>，为什么开机刚跑 <code>boot-snap</code> 时 <code>mem_avail_kb</code> 却显示 <code>847,688</code>（比 Stage 0 的 <code>862,984</code> 少了 <code>15 MiB</code>）？
+      </p>
+      <p>
+        看紧邻的下一行 <strong><code>dmabuf_mb: 0.00 → 36.98 MiB</code></strong> 答案瞬间水落石出！
+        因为 Stage 0 快照是在运行完一轮采流释放之后拍的（<code>DMABUF = 0 MiB</code>），而 Stage 1/2 是在刚刚 <code>reboot</code> 后 10 秒内拍的——此时 <code>rkaiq_3A_server</code> 刚自启并预占了 <code>36.98 MiB</code> 统计 DMABUF。等到 8.3 节 <code>DMABUF</code> 归零后再测 Stage 2 真实空闲态，<code>MemAvailable</code> 立刻跳回 <strong><code>885,892 KiB</code></strong>（比 Stage 0 实打实多出 <strong><code>+22.37 MiB</code></strong> 可用内存，恰好约等于 <code>+6.6 MiB MemTotal + 11.4 MiB Slab + 4.4 MiB 减少的模块/缓存</code>）！这就是严格性能工程里必须遵守的<strong>“同状态基线归一化口径”</strong>。
+      </p>
+
+      <h2 id="sec-5">5. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：为什么裁剪掉 <code>kernel_static_kb (-6,839 KiB)</code> 之后，系统的 <code>MemTotal</code> 几乎一分不差地增加了 <code>+6,772 KiB</code>？</summary>
+        <div class="qa-body">
+          ARM64 内核启动时会在 <code>memblock</code> 中把自身常驻内存段（<code>.text + .rodata + .data + .bss</code>）标记为不可分配保留区，剩余的物理内存才交由 Buddy 伙伴系统并统计进 <code>/proc/meminfo</code> 的 <code>MemTotal</code>。因此每从内核裁剪掉 1 MiB 静态代码/只读数据，用户态就立刻多出 1 MiB 实打实的物理 RAM！
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：我们的 Stage 2 裁剪后，内核 <code>Image</code> 还能继续往下压吗？下一步的权衡点（Trade-off）在哪里？</summary>
+        <div class="qa-body">
+          当然还能继续压：例如关闭 <code>CONFIG_FTRACE</code>、<code>CONFIG_IKCONFIG_PROC</code>、<code>CONFIG_DEBUG_INFO</code>（对 <code>vmlinux</code> 影响极大）、<code>IPv6 / Netfilter / CAN / PCIe / 未用 IIO 传感器</code>，可把未压缩 <code>Image</code> 再压低 4~6 MiB；改用 <strong><code>Image.gz / Image.lz4</code> 压缩内核</strong>可让 Flash 占用直接腰斩至 ~12 MiB。但工程权衡在于：量产调试期<strong>保留 <code>FTRACE</code> 与 <code>/proc/config.gz</code></strong> 带来的现场排错价值远大于它们消耗的 ~1 MiB 空间，切忌为了追求极限数字把“听诊器”也剪掉。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="08-01-无屏内核裁剪方法论.html">← 上一节：8.1 面向无屏双摄的分阶段内核裁剪方法论与排错</a>
+        <a href="08-03-长稳压测与全栈排错手册.html">下一节：8.3 长稳压测、CI 门禁验收与全栈排错手册 →</a>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>

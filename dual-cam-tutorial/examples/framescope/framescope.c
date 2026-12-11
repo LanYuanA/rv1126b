@@ -1,15 +1,18 @@
 /*
- * framescope.c (v1.2) - Reusable Embedded Linux Kernel Observability & Pruning Audit Tool
+ * framescope.c (v1.3) - Reusable Embedded Linux Kernel Observability & Pruning Audit Tool
  *
  * Subcommands:
- *   1. framescope [monitor] [-i ms] [-d sec] [-o csv] [-j json] [-- cmd args...]
+ *   1. framescope [monitor] [-i ms] [-d sec] [-o csv] [-j json]
+ *                 [--assert-max-cpu N] [--assert-min-isp N] [--assert-max-xrun N] [--assert-max-dmabuf N]
+ *                 [-- cmd args...]
  *      Samples CPU/IRQ/ctxt, media IRQs (rkcif/rkisp/rkvpss/rga/rkvenc/avsp/rkfec/i2c),
  *      rkisp-vir0/1 clk & IRQ/s, DMC DDR freq / trans_stat OPP residency / system_status,
- *      ALSA PCM capture state & xrun count, CPU freq, thermal, CMA & DMA-BUF with <0.6%
- *      CPU self-overhead; outputs table, CSV, and P50/P95 JSON.
+ *      ALSA PCM capture state & xrun count, CMA/DMA-BUF + leak slope with <0.6% CPU overhead;
+ *      outputs table, CSV, P50/P95 JSON, and optional CI pass/fail gate (exit code 2 on fail).
  *
  *   2. framescope boot-snap [-j boot.json]
- *      Captures complete Kernel Pruning & Boot Baseline snapshot.
+ *      Captures complete Kernel Pruning & Boot Baseline snapshot (static sections, boot ms,
+ *      Slab/Mem, modules, kthreads, active IRQs, DSI/AVSP/FEC hardware probe readiness).
  *
  *   3. framescope diff <before.json> <after.json>
  *      Compares any two FrameScope JSON snapshots (monitor or boot-snap) and prints
@@ -31,7 +34,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define FRAMESCOPE_VER "1.2"
+#define FRAMESCOPE_VER "1.3"
 #define MAX_SAMPLES 4096
 
 struct cpu_stat {
@@ -429,6 +432,10 @@ static int run_boot_snap(int argc, char **argv)
 
     long static_total_kb = kcode + rwdata + rodata + kbss;
 
+    int avsp_ready = (access("/dev/rockchip_avsp", F_OK) == 0) ? 1 : 0;
+    int fec_ready  = (access("/proc/rkfec_offline", F_OK) == 0) ? 1 : 0;
+    int drm_cards  = (access("/dev/dri/card0", F_OK) == 0) ? 1 : 0;
+
     printf("=== FrameScope v%s Kernel Pruning & Boot Baseline Snapshot ===\n", FRAMESCOPE_VER);
     printf("  Static Kernel : total=%ld KiB (code=%ld rodata=%ld rwdata=%ld bss=%ld init=%ld)\n",
            static_total_kb, kcode, rodata, rwdata, kbss, kinit);
@@ -440,6 +447,7 @@ static int run_boot_snap(int argc, char **argv)
            kstack, ptables, cma_tot - cma_free, cma_tot, dmabuf_mb);
     printf("  Subsystems    : modules=%d (%ld KiB) | kthreads=%d/%d procs | active_irqs=%d | dsi=%s\n",
            mod_cnt, mod_bytes / 1024, kthreads, total_procs, irq_lines, dsi_stat);
+    printf("  Media Probes  : avsp=%d | fec=%d | drm_card0=%d\n", avsp_ready, fec_ready, drm_cards);
 
     if (json_path) {
         FILE *jf = fopen(json_path, "w");
@@ -465,12 +473,16 @@ static int run_boot_snap(int argc, char **argv)
                         "  \"modules_cnt\": %d,\n"
                         "  \"modules_kb\": %ld,\n"
                         "  \"kthreads\": %d,\n"
-                        "  \"active_irqs\": %d\n"
+                        "  \"active_irqs\": %d,\n"
+                        "  \"avsp_ready\": %d,\n"
+                        "  \"fec_ready\": %d,\n"
+                        "  \"drm_card0\": %d\n"
                         "}\n",
                     static_total_kb, kcode, rodata, rwdata, kbss, kinit,
                     cam0_ms, cam1_ms, free_init_ms,
                     mem_tot, mem_avail, slab, sunreclaim, kstack, ptables, cma_tot,
-                    dmabuf_mb, mod_cnt, mod_bytes / 1024, kthreads, irq_lines);
+                    dmabuf_mb, mod_cnt, mod_bytes / 1024, kthreads, irq_lines,
+                    avsp_ready, fec_ready, drm_cards);
             fclose(jf);
         }
     }
@@ -549,6 +561,10 @@ static int run_monitor(int argc, char **argv)
     double duration_s = 5.0;
     const char *csv_path = NULL;
     const char *json_path = NULL;
+    double assert_max_cpu = -1.0;
+    double assert_min_isp = -1.0;
+    int    assert_max_xrun = -1;
+    double assert_max_dmabuf = -1.0;
     int cmd_idx = -1;
 
     for (int i = 0; i < argc; i++) {
@@ -563,8 +579,16 @@ static int run_monitor(int argc, char **argv)
             csv_path = argv[++i];
         } else if (strcmp(argv[i], "-j") == 0 && i + 1 < argc) {
             json_path = argv[++i];
+        } else if (strcmp(argv[i], "--assert-max-cpu") == 0 && i + 1 < argc) {
+            assert_max_cpu = atof(argv[++i]);
+        } else if (strcmp(argv[i], "--assert-min-isp") == 0 && i + 1 < argc) {
+            assert_min_isp = atof(argv[++i]);
+        } else if (strcmp(argv[i], "--assert-max-xrun") == 0 && i + 1 < argc) {
+            assert_max_xrun = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--assert-max-dmabuf") == 0 && i + 1 < argc) {
+            assert_max_dmabuf = atof(argv[++i]);
         } else {
-            fprintf(stderr, "Usage: framescope [monitor] [-i ms] [-d sec] [-o csv] [-j json] [-- cmd args...]\n"
+            fprintf(stderr, "Usage: framescope [monitor] [-i ms] [-d sec] [-o csv] [-j json] [--assert-* N] [-- cmd args...]\n"
                             "       framescope boot-snap [-j boot.json]\n"
                             "       framescope diff <before.json> <after.json>\n");
             return 1;
@@ -768,6 +792,24 @@ static int run_monitor(int argc, char **argv)
         double rgavenc_p95 = percentile(arr_rgavenc, n_samp, 95);
         double dmabuf_p95 = percentile(arr_dmabuf, n_samp, 95);
 
+        /* Compute steady-state memory/DMABUF drift slope (MiB/s) over middle 60% samples */
+        double dmabuf_slope = 0.0, memavail_slope = 0.0;
+        int i0 = n_samp / 5, i1 = (n_samp * 4) / 5;
+        if (i1 - i0 >= 4) {
+            double sx = 0, sy1 = 0, sy2 = 0, sxx = 0, sxy1 = 0, sxy2 = 0;
+            int cnt = i1 - i0;
+            for (int i = i0; i < i1; i++) {
+                double x = samps[i].t_sec;
+                sx += x; sy1 += samps[i].dmabuf_mb; sy2 += samps[i].mem_avail_mb;
+                sxx += x * x; sxy1 += x * samps[i].dmabuf_mb; sxy2 += x * samps[i].mem_avail_mb;
+            }
+            double denom = cnt * sxx - sx * sx;
+            if (fabs(denom) > 1e-9) {
+                dmabuf_slope   = (cnt * sxy1 - sx * sy1) / denom;
+                memavail_slope = (cnt * sxy2 - sx * sy2) / denom;
+            }
+        }
+
         printf("\n=== FrameScope v%s Summary (%d samples, wall=%.2fs) ===\n", FRAMESCOPE_VER, n_samp, wall);
         printf("  CPU Total%%   : P50=%.1f%%  P95=%.1f%%\n", cpu_p50, cpu_p95);
         printf("  Media IRQ/s  : RKISP P50=%.1f P95=%.1f (Max_clk=%d MHz) | RGA/VENC/AVSP P95=%.1f\n",
@@ -779,9 +821,33 @@ static int run_monitor(int argc, char **argv)
                    alsa_active_samples, n_samp, alsa_xrun_hits, alsa_delay_max);
         printf("  Memory/DMA   : CMA_used_max=%.2f MiB  DMABUF_P95=%.2f MiB  DMABUF_Peak=%.1f MiB\n",
                cma_max, dmabuf_p95, dmabuf_peak);
+        printf("  Leak Slope   : dmabuf=%+.4f MiB/s  mem_avail=%+.4f MiB/s (steady-state OLS)\n",
+               dmabuf_slope, memavail_slope);
         printf("  Thermal      : max=%.1f C\n", temp_max);
         printf("  Self-Overhead: cpu=%.2f ms (%.2f%% of 1 core), max_rss=%ld KiB\n",
                self_cpu_ms, self_cpu_pct, ru1.ru_maxrss);
+
+        int assert_failed = 0;
+        if (assert_max_cpu >= 0.0) {
+            int ok = (cpu_p95 <= assert_max_cpu);
+            printf("  [ASSERT %s] cpu_p95=%.2f%% <= %.2f%%\n", ok ? "PASS" : "FAIL", cpu_p95, assert_max_cpu);
+            if (!ok) assert_failed = 1;
+        }
+        if (assert_min_isp >= 0.0) {
+            int ok = (isp_p95 >= assert_min_isp);
+            printf("  [ASSERT %s] rkisp_irq_p95=%.2f >= %.2f\n", ok ? "PASS" : "FAIL", isp_p95, assert_min_isp);
+            if (!ok) assert_failed = 1;
+        }
+        if (assert_max_xrun >= 0) {
+            int ok = (alsa_xrun_hits <= assert_max_xrun);
+            printf("  [ASSERT %s] alsa_xrun_hits=%d <= %d\n", ok ? "PASS" : "FAIL", alsa_xrun_hits, assert_max_xrun);
+            if (!ok) assert_failed = 1;
+        }
+        if (assert_max_dmabuf >= 0.0) {
+            int ok = (dmabuf_p95 <= assert_max_dmabuf);
+            printf("  [ASSERT %s] dmabuf_p95=%.2f MiB <= %.2f MiB\n", ok ? "PASS" : "FAIL", dmabuf_p95, assert_max_dmabuf);
+            if (!ok) assert_failed = 1;
+        }
 
         if (json_path) {
             FILE *jf = fopen(json_path, "w");
@@ -805,6 +871,8 @@ static int run_monitor(int argc, char **argv)
                             "  \"cma_used_max_mb\": %.2f,\n"
                             "  \"dmabuf_p95_mb\": %.2f,\n"
                             "  \"dmabuf_peak_mb\": %.1f,\n"
+                            "  \"dmabuf_slope_mb_s\": %.4f,\n"
+                            "  \"mem_avail_slope_mb_s\": %.4f,\n"
                             "  \"temp_max_c\": %.2f,\n"
                             "  \"self_cpu_pct\": %.3f,\n"
                             "  \"self_rss_kb\": %ld\n"
@@ -812,6 +880,7 @@ static int run_monitor(int argc, char **argv)
                         n_samp, wall, cpu_p50, cpu_p95, isp_p50, isp_p95, rgavenc_p95, ispclk_max,
                         dmc_min, dmc_max, total_dmc_trans, dmc_mid_pct, dmc_high_pct,
                         alsa_xrun_hits, alsa_delay_max, cma_max, dmabuf_p95, dmabuf_peak,
+                        dmabuf_slope, memavail_slope,
                         temp_max, self_cpu_pct, ru1.ru_maxrss);
                 fclose(jf);
             }
@@ -820,6 +889,7 @@ static int run_monitor(int argc, char **argv)
         free(arr_isp);
         free(arr_rgavenc);
         free(arr_dmabuf);
+        if (assert_failed) { free(samps); return 2; }
     }
 
     free(samps);

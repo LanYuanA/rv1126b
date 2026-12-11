@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>8.3 长稳压测、CI 门禁验收与全栈排错手册 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="../code-viewer.html"><span>自研源码与调优实验室</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第八篇 · 裁剪、量化与复盘</div>
+        <a class="nav-link" href="08-01-无屏内核裁剪方法论.html"><span>8.1 无屏内核裁剪方法论</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="08-02-FrameScope裁剪量化账本.html"><span>8.2 FrameScope 裁剪量化账本</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="08-03-长稳压测与全栈排错手册.html"><span>8.3 长稳压测与全栈排错手册</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. Stage 2 实机 10 秒连续音画压测 + FrameScope v1.3 CI 门禁实录</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 5 轮双摄反复启停抗泄漏压测（DMABUF = 0 KiB 零泄漏铁证）</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 根治 /dev/videoX 编号漂移：生产级动态节点发现代码范式</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 全栈收官：RV1126B 双摄全景 8 大模块排错与回退总手册</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第八篇：无屏内核裁剪、量化回归与全栈工程复盘 / <strong>8.3 长稳压测、CI 门禁验收与全栈排错手册</strong>
+      </div>
+
+      <section class="hero">
+        <h1>8.3 长稳压测、CI 门禁验收与全栈排错手册</h1>
+        <p>
+          裁剪后的内核能正常开机仅仅过了 50% 的及格线；真正决定能不能量产交付的，是<strong>连续音画并发零 XRUN、内存与 DMABUF 泄漏斜率为 0、双摄反复开停不卡死不泄漏、以及面对异常环境能被自动化 CI 门禁第一时间抓出</strong>。本节完整呈现我们在 Stage 2 裁剪内核上的两组实机稳定性压测报告，给出彻底免疫 <code>/dev/videoX</code> 编号漂移的动态发现代码，并沉淀整套 RV1126B 双摄系统的全栈排错与回退速查总手册。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">DMABUF 泄漏斜率：+0.0000 MiB/s</span>
+          <span class="hero-tag">CI 门禁实证：现场拦截暗光降帧</span>
+          <span class="hero-tag">5 轮双摄反复启停：0 KiB 残留</span>
+          <span class="hero-tag">全栈 8 篇工程闭环收官</span>
+        </div>
+      </section>
+      <div class="source-jump-bar" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:11px 16px;margin:-6px 0 22px;border-radius:10px;border:1px solid #bfdbfe;background:#eff6ff;font-size:13px;"><div><strong>源码与调优直达：</strong><span style="color:#334155;">联合压测 <code>examples/framescope/framescope.c</code> + <code>examples/av_pts_sync_lab.c</code></span></div><div style="display:flex;gap:8px;flex-wrap:wrap;"><a href="../code-viewer.html?file=examples/framescope/framescope.c" style="display:inline-flex;align-items:center;gap:4px;padding:5px 12px;border-radius:6px;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;">查看 FrameScope v1.3 源码 →</a><a href="../code-viewer.html" style="display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border-radius:6px;border:1px solid #93c5fd;background:#ffffff;color:#1d4ed8;text-decoration:none;">全部源码实验室</a></div></div>
+
+      <h2 id="sec-1">1. Stage 2 实机 10 秒连续音画压测 + <code>FrameScope v1.3</code> CI 门禁实录</h2>
+      <p>
+        在刚刚刷好重启的 Stage 2 裁剪内核（<code>Linux 6.1.141 #6</code>）上，我们将音画同步压测程序 <code>av_pts_sync_lab 10.0</code> 包裹进 <strong><code>FrameScope v1.3</code></strong> 并挂上 4 条 CI 门禁断言（<code>CPU ≤ 25%</code>、<code>RKISP IRQ ≥ 50/s</code>、<code>ALSA XRUN ≤ 0</code>、<code>DMABUF ≤ 110 MiB</code>）：
+      </p>
+      <pre><code>$ /tmp/p8-lab/framescope -i 250 -j /tmp/p8-lab/stage2_stress.json \
+    --assert-max-cpu 25 --assert-min-isp 50 --assert-max-xrun 0 --assert-max-dmabuf 110 \
+    -- /tmp/p8-lab/av_pts_sync_lab 10.0 hw:0,0 /dev/video41
+
+=== [AV-SYNC] RV1126B Audio(ES8389/SAI0) + Video(RKVPSS0) PTS Sync Summary ===
+  Audio Capture    : 500 periods (480000 samples @ 48 kHz), xruns=0, MicRMS=-93.3 dBFS
+  Audio PLL Drift  : +3.0 ppm (SAI0 MCLK vs CLOCK_MONOTONIC)
+  Video Capture    : 88 frames @ 8.70 fps (1280x720 NV12, kernel CLOCK_MONOTONIC)
+  |V_PTS - A_PTS|  : P50=0.014 ms  P95=0.060 ms  Max=0.123 ms  (ITU-R BT.1359 limit: +/-45 ms)
+
+=== FrameScope v1.3 Summary (43 samples, wall=10.81s) ===
+  CPU Total%   : P50=1.0%  P95=3.0%
+  Media IRQ/s  : RKISP P50=15.9 P95=31.8 (Max_clk=500 MHz) | RGA/VENC/AVSP P95=0.0
+  DMC DDR Freq : gov=dmc_ondemand sys=0x4101 min=780 MHz max=1332 MHz trans=2 | residency: 780M=4.7% 1332M=95.3%
+  ALSA Capture : active_samples=40/43  xrun_hits=0  delay_max=952 frames
+  Memory/DMA   : CMA_used_max=0.17 MiB  DMABUF_P95=67.04 MiB  DMABUF_Peak=67.0 MiB
+  Leak Slope   : dmabuf=+0.0000 MiB/s  mem_avail=-0.0375 MiB/s (steady-state OLS)
+  Thermal      : max=35.7 C
+  Self-Overhead: cpu=55.37 ms (0.51% of 1 core), max_rss=1216 KiB
+  [ASSERT PASS] cpu_p95=2.97% &lt;= 25.00%
+  [ASSERT FAIL] rkisp_irq_p95=31.83 &gt;= 50.00
+  [ASSERT PASS] alsa_xrun_hits=0 &lt;= 0
+  [ASSERT PASS] dmabuf_p95=67.04 MiB &lt;= 110.00 MiB
+CI_GATE_EXIT=2</code></pre>
+      <div class="callout ok">
+        <strong>压测报告四大硬核验证结论</strong>
+        <ul>
+          <li><strong>零内存泄漏铁证</strong>：10.8 秒稳态运行 43 个采样点，最小二乘拟合得出 <strong><code>dmabuf_slope = +0.0000 MiB/s</code></strong>（绝对水平线，无任何 DMABUF 泄漏）；</li>
+          <li><strong>零音频 XRUN 与极低漂移</strong>：连续录制 <code>500</code> 周期（48 万采样点），<code>xruns = 0</code>，实测音频 PLL 漂移收敛至 <strong><code>+3.0 ppm</code></strong>；即便凌晨 2:38 暗室环境下 AE 自动拉长曝光把视频帧率压到 <strong><code>8.70 fps</code></strong>，依靠内核 V4L2 真实 <code>buf.timestamp</code>，音画同步依然稳在 <strong><code>P50 = 0.014 ms</code></strong>（完美验证 6.3 节变帧率 VFR 同步法则！）；</li>
+          <li><strong>CI 门禁真实有效（反向自证！）</strong>：暗室 AE 自动降帧导致 <code>rkisp_irq_p95 = 31.83 &lt; 50.00</code>，<code>FrameScope v1.3</code> 立刻精准触发 <code>[ASSERT FAIL]</code> 并返回非零码 <code>2</code>——这证明自动化门禁不是“永远打印 PASS 的摆设”，在真实回归流水线中能第一时间拦截异常帧率退化！</li>
+          <li><strong>自身观测开销再创低点</strong>：10.8 秒仅耗 <code>55.37 ms</code> CPU（<strong><code>0.51%</code> 单核</strong>，<code>1216 KiB RSS</code>）。</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-2">2. 5 轮双摄反复启停抗泄漏压测（<code>DMABUF = 0 KiB</code> 零泄漏铁证）</h2>
+      <p>
+        嵌入式摄像头驱动最容易隐藏的 Bug 不在长跑，而在<strong>“反复 <code>STREAMON / STREAMOFF / close()</code> 时忘记释放某一块 VB2 DMABUF 或内核引用计数”</strong>。我们在 Stage 2 裁剪内核上使用双摄并发节点（<code>/dev/video42 + /dev/video48</code>）执行连续 5 轮启停压测：
+      </p>
+      <pre><code>=== 5-CYCLE REPEATED DUAL-CAM START/STOP STRESS ON STAGE 2 ===
+PRE_DMABUF : Total: 0 KiB
+MemAvailable:     885892 kB     # 对比 Stage 0 空闲 862984 kB，裁剪净赚 +22.37 MiB！
+Slab:              47440 kB     # 对比 Stage 0 59108 kB，Slab 净省 -11.39 MiB！
+Cycle 1: dual-cam (video42 + video48) PASS
+Cycle 2: dual-cam (video42 + video48) PASS
+Cycle 3: dual-cam (video42 + video48) PASS
+Cycle 4: dual-cam (video42 + video48) PASS
+Cycle 5: dual-cam (video42 + video48) PASS
+POST_DMABUF: Total: 0 KiB       # 5 轮双摄并发启停后 DMABUF 精准归零，0 KiB 泄漏！
+MemAvailable:     885164 kB
+Slab:              47516 kB</code></pre>
+      <div class="callout info">
+        <strong>压测判定标准</strong>：<code>PRE_DMABUF == POST_DMABUF == 0 KiB</code>，<code>Slab</code> 波动仅 76 KiB（正常 dcache 抖动），5 轮双摄全部正常出图并干净退出，证实 Stage 2 裁剪内核的双路 IMX415 + RKISP + RKVPSS 生命周期回收完全健康。
+      </div>
+
+      <h2 id="sec-3">3. 根治 <code>/dev/videoX</code> 编号漂移：生产级动态节点发现代码范式</h2>
+      <p>
+        针对 8.1 节实机踩到的“内建 <code>rkfec</code> 占用 <code>/dev/video23</code> 导致下游 <code>/dev/video*</code> 整体顺移 <code>+1</code>”的经典隐患，生产代码应统一按 <code>/sys/class/video4linux/video*/name</code>（或 Media Controller 实体名）动态解析设备路径：
+      </p>
+      <pre><code>/* 生产级 V4L2 设备节点动态发现（免疫内核裁剪/驱动加载顺序引起的 /dev/videoX 编号漂移） */
+#include &lt;dirent.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;string.h&gt;
+
+/* 示例：find_video_by_name("rkvpss_scale1", 0, path, sizeof(path)) -&gt; "/dev/video42" (CAM0)
+ *       find_video_by_name("rkvpss_scale1", 1, path, sizeof(path)) -&gt; "/dev/video48" (CAM1) */
+int find_video_by_name(const char *target_name, int nth, char *out_path, size_t out_sz)
+{
+    int found = 0;
+    for (int idx = 0; idx &lt; 128; idx++) {
+        char sys_path[128], name_buf[128];
+        snprintf(sys_path, sizeof(sys_path), "/sys/class/video4linux/video%d/name", idx);
+        FILE *fp = fopen(sys_path, "r");
+        if (!fp) continue;
+        if (fgets(name_buf, sizeof(name_buf), fp)) {
+            char *nl = strpbrk(name_buf, "\r\n");
+            if (nl) *nl = '\0';
+            if (strcmp(name_buf, target_name) == 0) {
+                if (found == nth) {
+                    snprintf(out_path, out_sz, "/dev/video%d", idx);
+                    fclose(fp);
+                    return 0;
+                }
+                found++;
+            }
+        }
+        fclose(fp);
+    }
+    return -1;
+}</code></pre>
+      <div class="callout info">
+        <strong>代码解读与进阶做法</strong>：按升序扫描 <code>video0..127</code> 保证了 <code>nth = 0</code> 永远对应第一路实例（CAM0）、<code>nth = 1</code> 对应第二路实例（CAM1）；若系统中存在复杂多摄拓扑，还可进一步读取 <code>/sys/class/video4linux/videoX/device/uevent</code> 中的 <code>OF_FULLNAME</code> 或通过 <code>MEDIA_IOC_G_TOPOLOGY</code> 按 I2C 物理总线（<code>3-001a</code> vs <code>4-001a</code>）做 100% 物理位置绑定。
+      </div>
+
+      <h2 id="sec-4">4. 全栈收官：RV1126B 双摄全景 8 大模块排错与回退总手册</h2>
+      <table>
+        <thead>
+          <tr><th>故障层</th><th>典型症状</th><th>首选核查命令 / 工具</th><th>标准修复 / 回退方案</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>1. 启动与刷机</strong></td><td>刷机后串口停在 U-Boot 或反复重启</td><td>检查 FIT <code>boot.its</code> 与 <code>resource.img</code> 内的 <code>rk-kernel.dtb</code></td><td>进入 MaskROM/Loader 用备份的 64 MiB <code>factory_boot.img</code>（SHA256 <code>758a8302...</code>）一键还原</td></tr>
+          <tr><td><strong>2. 双摄硬件点亮</strong></td><td>某一路 I2C 无应答或 probe 失败</td><td><code>i2c_sensor_bringup 3 0x1a</code> / <code>4 0x1a</code> + 查 <code>dmesg | grep imx415</code></td><td>核对独立总线（i2c3/4）、独立 reset GPIO、<code>37.125 MHz xvclk</code> 与供电时序</td></tr>
+          <tr><td><strong>3. V4L2 / 节点漂移</strong></td><td><code>S_FMT</code> 报 <code>EINVAL</code> 或 <code>ENOTTY</code></td><td>遍历 <code>/sys/class/video4linux/video*/name</code> + <code>media-ctl -p</code></td><td>确认使用 <code>VIDEO_CAPTURE_MPLANE</code> 并改用动态节点发现（杜绝硬编码 <code>/dev/video40</code>）</td></tr>
+          <tr><td><strong>4. 双摄 4K 掉帧</strong></td><td>CAM0=30 fps 而 CAM1 跌至 ~21 fps</td><td><code>framescope</code> + <code>ftrace (v4l2/irq/devfreq)</code></td><td>500 MHz 单 ISP 核 4K 单帧耗时 <code>18.94 ms</code>，双摄 4K 锁定 <strong>25 fps</strong> 或 2K@30fps</td></tr>
+          <tr><td><strong>5. ISP 画质异常</strong></td><td>过锐噪点多、3DNR 糊或左右阴阳脸</td><td><code>isp_metrics_ab</code> + <code>mount --bind</code> 临时覆盖 <code>/etc/iqfiles</code></td><td>启用 CamGroup 3A 联动、标定单路 LSC 暗角并平衡 3DNR 与 Sharpness 参数</td></tr>
+          <tr><td><strong>6. 全景拼接缺陷</strong></td><td>重影、亮度台阶、底部亮绿边</td><td><code>dual_pano_stitch</code> 查 <code>|ts0-ts1|</code> 与接缝 Delta + 查 <code>bytesperline</code></td><td>硬同步用 FSIN/XVS；色差用双向增益补偿+多频带羽化；编码严格 16px stride 对齐</td></tr>
+          <tr><td><strong>7. 音频与同步</strong></td><td>录音爆音 XRUN 或长时推流口型错开</td><td><code>framescope v1.3</code>（<code>alsa_xrun_hits</code>）+ <code>av_pts_sync_lab</code></td><td>统一 <code>CLOCK_MONOTONIC</code> + Audio-Master + <code>rockchip_pll_clk_compensation(±ppm)</code> + RTCP SR</td></tr>
+          <tr><td><strong>8. 内核裁剪回归</strong></td><td>编译链接缺符号或驱动未自动加载</td><td><code>diff -u stageN.config</code> + <code>framescope boot-snap &amp; diff</code></td><td>用 <code>scripts/config</code> 分阶段二分回退，核查 Kconfig 隐性 <code>depends on / select</code></td></tr>
+        </tbody>
+      </table>
+
+      <div class="callout ok">
+        <strong>全书技术闭环达成</strong>：从第一篇交叉编译与启动链路，到第二至三篇 Linux 驱动与双路 IMX415 点亮，再到第四至六篇 ISP 调优、AVS 全景拼接、DMC 调频与 ALSA 音画同步，最终用第七篇自研的 <code>FrameScope (v1.0 → v1.3)</code> 在第八篇完成真实两阶段无屏内核裁剪量化与 CI 门禁压测——全部 8 篇主线工程内容与第九篇大厂全岗位深度专题已实现 100% 闭环！
+      </div>
+
+      <h2 id="sec-5">5. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：为什么我们在长稳压测中同时监控 <code>dmabuf_slope_mb_s</code> 和“5 轮反复启停前后 <code>DMABUF</code> 归零”两个维度？只测其中一个行不行？</summary>
+        <div class="qa-body">
+          不行，二者抓的是完全不同生命周期的 Bug：<strong>连续长跑斜率</strong>抓的是“稳态循环内每帧泄漏”（如编码后忘了 <code>ReleaseStream</code> 或每帧 <code>malloc</code> 未 <code>free</code>）；而<strong>反复启停循环</strong>抓的是“初始化/反初始化路径泄漏”（如 <code>STREAMOFF / close()</code> 时漏调 <code>REQBUFS(0)</code>、<code>munmap</code> 或驱动 <code>release()</code> 未注销引用计数）。两项同时归零才算真正通过稳定性验收。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：在本次 Stage 2 压测中，凌晨暗室下 <code>FrameScope v1.3</code> 打印了 <code>[ASSERT FAIL] rkisp_irq_p95=31.83 &gt;= 50.00</code> 并返回退出码 <code>2</code>，这在真实的自动化 CI 测试环境里提示我们什么？</summary>
+        <div class="qa-body">
+          提示两点核心工程原则：① <strong>CI 门禁确实有效</strong>，任何导致实际帧率低于 SLA 下限的因素都会被自动熔断拦截；② <strong>相机自动化回归台架必须固定受控光源（灯箱/恒定照度）或手动锁死曝光时间</strong>，否则自然光昼夜变化会触发 AE 自动降帧，给 CI 流水线引入环境误报。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="08-02-FrameScope裁剪量化账本.html">← 上一节：8.2 用 FrameScope v1.3 产出三阶段内核裁剪量化账本</a>
+        <a href="09-01-Linux底软内核岗高频问答.html">进入第九篇：9.1 大厂核心岗位高频面试问答（影石 / 大疆 / 拓竹 / 华为） →</a>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>

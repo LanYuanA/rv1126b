@@ -106,20 +106,21 @@
     const LAB_FILES = [
       {
         file: "examples/framescope/framescope.c",
-        title: "FrameScope v1.2 — 自研嵌入式内核观测与裁剪审计工具",
-        short: "framescope.c (v1.2)",
+        title: "FrameScope v1.3 — 自研嵌入式内核观测与裁剪审计工具",
+        short: "framescope.c (v1.3)",
         tag: "第 6/7/8 篇核心工具",
         chapterHref: "chapters/07-04-自研内核观测工具FrameScope.html",
-        chapterName: "7.4 自主研发可复用内核观测工具 FrameScope（联动 6.1 / 7.5 / 8.2）",
-        desc: "纯 C 零依赖（39 KB ELF，自身开销仅 0.55% 单核 CPU / 1.3 MiB RSS），覆盖实时多子系统监控（monitor）、内核裁剪静态+启动快照（boot-snap）与自动化 A/B 回归比对（diff）。",
-        tags: ["39 KB 零依赖 C", "monitor / boot-snap / diff", "DMC 驻留比 + ALSA xrun", "自身开销 0.55% CPU"],
+        chapterName: "7.4 自主研发可复用内核观测工具 FrameScope（联动 6.1 / 7.5 / 8.2 / 8.3）",
+        desc: "纯 C 零依赖（39 KB ELF，自身开销仅 0.51% 单核 CPU / 1.2 MiB RSS），覆盖实时多子系统监控（monitor）、内核裁剪静态+启动+硬件就绪快照（boot-snap）、自动化 A/B 回归比对（diff）、OLS 内存泄漏斜率与 CI 门禁断言。",
+        tags: ["39 KB 零依赖 C", "monitor / boot-snap / diff", "OLS 泄漏斜率 + CI 门禁", "自身开销 0.51% CPU"],
         build: "$CC -O2 -Wall -Wextra examples/framescope/framescope.c -o build/framescope",
-        run: "./framescope -i 250 -j sum.json -- <workload>  |  ./framescope boot-snap -j boot.json  |  ./framescope diff a.json b.json",
+        run: "./framescope -i 250 --assert-max-cpu 25 --assert-max-xrun 0 -- <cmd>  |  ./framescope boot-snap -j boot.json  |  ./framescope diff a.json b.json",
         evolution: [
           "v1.0 首版实机踩坑：rkisp 在 STREAMON 瞬间把 /proc/rkisp-vir0 的 Interrupt Cnt 清零重计，导致 uint64_t 差分下溢打出 73746956181622513664.0；立即增加 cur >= prev 单调性保护复测通过。",
           "v1.0 破案双摄 4K 掉帧：配合 ftrace 证明 500 MHz 单 ISP 核单帧耗时 18.94 ms，双路串行天花板 51.43 fps（103.4 IRQ/s），给出第五篇 25 fps 零掉帧硬预算。",
-          "v1.1 面向内核裁剪与 AVS 扩展：新增 boot-snap（固化 32100 KiB 静态段 / 2539.1 ms 启动 / 99 kthreads / 74 IRQs 基线）、diff A/B 回归表及 rga/rkvenc/avsp/rkfec 媒体中断列。",
-          "v1.2 面向第六篇 DMC 与音频扩展：新增 trans_stat 频点驻留百分比（780M vs 1332M）、system_status 掩码（0x1→0x4101）及 ALSA pcm0c 状态/xrun/delay 实时监控。"
+          "v1.1 面向内核裁剪与 AVS 扩展：新增 boot-snap、diff A/B 回归表及 rga/rkvenc/avsp/rkfec 媒体中断列。",
+          "v1.2 面向第六篇 DMC 与音频扩展：新增 trans_stat 频点驻留百分比（780M vs 1332M）、system_status 掩码（0x1→0x4101）及 ALSA pcm0c 状态/xrun/delay 实时监控。",
+          "v1.3 收官落地第八篇：新增 avsp/fec/drm_card0 硬件探针位、OLS 内存泄漏斜率（实测 +0.0000 MiB/s）及 --assert-* CI 熔断门禁（实机成功产出 Stage 0→1→2 量化账本：boot.img -23.2%、开机 -32.6%、Slab -19.7%）。"
         ]
       },
       {

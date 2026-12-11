@@ -107,9 +107,9 @@
 
       <div class="nav-group">
         <div class="nav-group-title">第八篇 · 裁剪、量化与复盘</div>
-        <a class="nav-link disabled" href="#part8"><span>8.1 无屏内核裁剪方法论</span><span class="status-dot todo"></span></a>
-        <a class="nav-link disabled" href="#part8"><span>8.2 FrameScope 裁剪量化账本</span><span class="status-dot todo"></span></a>
-        <a class="nav-link disabled" href="#part8"><span>8.3 长稳压测与全栈排错手册</span><span class="status-dot todo"></span></a>
+        <a class="nav-link" href="chapters/08-01-无屏内核裁剪方法论.html"><span>8.1 无屏内核裁剪方法论</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/08-02-FrameScope裁剪量化账本.html"><span>8.2 FrameScope 裁剪量化账本</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/08-03-长稳压测与全栈排错手册.html"><span>8.3 长稳压测与全栈排错手册</span><span class="status-dot done"></span></a>
       </div>
 
       <div class="nav-group">
@@ -146,8 +146,8 @@
         </div>
         <div class="stat-card">
           <div class="stat-label">撰写进度</div>
-          <div class="stat-value">42 / 45 节</div>
-          <div class="stat-sub">第一至七篇 + 第九篇（全 7 节深度调用链）全部完成，仅余第八篇内核裁剪</div>
+          <div class="stat-value">45 / 45 节</div>
+          <div class="stat-sub">全书 9 篇 100% 完结并全部实机验证上线（含两阶段内核裁剪与 CI 门禁）</div>
         </div>
         <div class="stat-card">
           <div class="stat-label">自研实战代码</div>
@@ -274,7 +274,7 @@
           <tr><td><a href="code-viewer.html?file=examples/rkvpss_multistream.c"><code>rkvpss_multistream.c</code></a></td><td>4.6</td><td>RKVPSS0 一源三流（4K+720p+360p）并发，实测 30.00 fps、0.000 ms 偏斜、2.35% CPU</td></tr>
           <tr><td><a href="code-viewer.html?file=examples/dual_pano_stitch.c"><code>dual_pano_stitch.c</code></a></td><td>5.2 / 5.4</td><td>双摄 Q12.4 柱面畸变 LUT + 增益补偿羽化，接缝亮度差 <code>11.65 → 0.23 (-98%)</code>，实证 CPU 软拼瓶颈</td></tr>
           <tr><td><a href="code-viewer.html?file=examples/av_pts_sync_lab.c"><code>av_pts_sync_lab.c</code></a></td><td>6.3 / 6.2</td><td><code>dlopen(libasound)</code> + V4L2 音画并发同步实测：<code>|V-A| P50=0.014 ms</code>、SAI0 漂移 <code>+4.1 ppm</code>、0 xruns</td></tr>
-          <tr><td><a href="code-viewer.html?file=examples/framescope/framescope.c"><code>framescope.c (v1.2)</code></a></td><td>7.4 / 7.5 / 6.1</td><td>39 KB 零依赖自研内核观测工具（0.55% CPU），覆盖 <code>monitor</code>、<code>boot-snap</code>、<code>diff</code>、DMC 驻留与 ALSA xrun</td></tr>
+          <tr><td><a href="code-viewer.html?file=examples/framescope/framescope.c"><code>framescope.c (v1.3)</code></a></td><td>7.4 / 6.1 / 8.2</td><td>39 KB 零依赖自研内核观测工具（0.51% CPU），覆盖 <code>monitor</code>、<code>boot-snap</code>、<code>diff</code>、OLS 泄漏斜率与 CI 门禁断言</td></tr>
         </tbody>
       </table>
 
@@ -580,8 +580,8 @@
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <a class="lesson-name" href="chapters/07-04-自研内核观测工具FrameScope.html" style="text-decoration:none;color:var(--accent);">7.4 自主研发可复用内核观测工具（FrameScope v1.2） →</a>
-              <span class="lesson-meta">工程产出：examples/framescope/framescope.c（39 KB、0.55% CPU、boot-snap + diff + DMC 驻留 + ALSA xrun）</span>
+              <a class="lesson-name" href="chapters/07-04-自研内核观测工具FrameScope.html" style="text-decoration:none;color:var(--accent);">7.4 自主研发可复用内核观测工具（FrameScope v1.3） →</a>
+              <span class="lesson-meta">工程产出：examples/framescope/framescope.c（39 KB、0.51% CPU、boot-snap + diff + OLS 泄漏斜率 + CI 门禁）</span>
             </div>
             <span class="badge done">已完成</span>
           </li>
@@ -598,30 +598,30 @@
       <section class="part-card" id="part8">
         <div class="part-header">
           <h3 class="part-title">第八篇：无屏内核裁剪、量化回归与全栈工程复盘</h3>
-          <span class="badge todo">待启动</span>
+          <span class="badge done">已完成</span>
         </div>
-        <p class="part-desc">使用 FrameScope 对无屏双摄内核裁剪做严格的 A/B/A 量化验证，完成长稳压测与全栈排错沉淀。</p>
+        <p class="part-desc">完成两阶段渐进式无屏内核裁剪（Stage 0 → Stage 1 → Stage 2）实机刷机验收，用 FrameScope v1.3 产出完整三阶段量化账本并完成 CI 门禁与反复启停长稳压测。</p>
         <ul class="lesson-list">
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">8.1 面向无屏双摄的内核裁剪方法论与二分排错</span>
-              <span class="lesson-meta">要点：剔除 MIPI-DSI/DRM 及冗余外设、Kconfig depends on/select、内建 vs 模块、可回退 diff 管理</span>
+              <a class="lesson-name" href="chapters/08-01-无屏内核裁剪方法论.html" style="text-decoration:none;color:var(--accent);">8.1 面向无屏双摄的分阶段内核裁剪方法论与排错 →</a>
+              <span class="lesson-meta">实机实编：98 MB 冗余 .o 审计、Stage 1/2 渐进裁剪，记录 OpenSSL/RK628 隐性依赖与 /dev/videoX 顺移踩坑</span>
             </div>
-            <span class="badge todo">待启动</span>
+            <span class="badge done">已完成</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">8.2 用 FrameScope 产出内核裁剪量化账本</span>
-              <span class="lesson-meta">对照指标：镜像体积、启动与首帧耗时、空闲内存/Slab/CMA、满载帧率抖动与工具自身开销</span>
+              <a class="lesson-name" href="chapters/08-02-FrameScope裁剪量化账本.html" style="text-decoration:none;color:var(--accent);">8.2 用 FrameScope v1.3 产出三阶段内核裁剪量化账本 →</a>
+              <span class="lesson-meta">实测账本：boot.img -23.2% (-9.19 MiB)、启动 -32.6% (-829 ms)、Slab -19.7%、净赚 +22.4 MiB 内存、AVSP/FEC 原生就绪</span>
             </div>
-            <span class="badge todo">待启动</span>
+            <span class="badge done">已完成</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">8.3 双摄全景长稳压测与全栈架构/故障排查手册</span>
-              <span class="lesson-meta">输出：反复启停/异常退出/慢存储回归报告、端到端调用链速查与典型排错案例库</span>
+              <a class="lesson-name" href="chapters/08-03-长稳压测与全栈排错手册.html" style="text-decoration:none;color:var(--accent);">8.3 长稳压测、CI 门禁验收与全栈排错手册 →</a>
+              <span class="lesson-meta">实机压测：DMABUF 斜率 +0.0000 MiB/s、5 轮双摄启停 0 KiB 泄漏、CI 门禁实证、动态 /dev/videoX 发现与 8 模块排错总表</span>
             </div>
-            <span class="badge todo">待启动</span>
+            <span class="badge done">已完成</span>
           </li>
         </ul>
       </section>
@@ -687,7 +687,7 @@
 
       <div class="footer">
         <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
-        <span>更新日期：2026-12-12（9 篇 45 节 · 已完成 42 节 + 自研源码实验室）</span>
+        <span>更新日期：2026-12-12（9 篇 45 节 · 100% 全书完结实机验证 + 自研源码实验室）</span>
       </div>
     </main>
   </div>
