@@ -1,0 +1,1 @@
+obj-m += my_char_demo.o

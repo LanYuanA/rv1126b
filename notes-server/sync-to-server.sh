@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-REMOTE="notes-server:/root/work/rv1126b-guide"
+HOST="notes-server"
+REMOTE_DIR="/root/work/rv1126b-guide"
 
-echo "[sync] 同步静态教程到 ${REMOTE}/site/（不触碰 data/notes.db）..."
-rsync -az --delete \
-  --exclude '.git' \
-  --exclude 'examples/*.o' \
-  "${ROOT_DIR}/dual-cam-tutorial/" "${REMOTE}/site/"
-
-echo "[sync] 同步服务端脚本 server.py..."
-rsync -az "${ROOT_DIR}/notes-server/server.py" "${REMOTE}/server.py"
+echo "[sync] 打包并同步静态教程到 ${HOST}:${REMOTE_DIR}/site/（不触碰 data/notes.db）..."
+tar -C "${ROOT_DIR}/dual-cam-tutorial" \
+  --exclude='.git' \
+  --exclude='examples/build' \
+  --exclude='examples/*.o' \
+  -czf - . \
+| ssh -o ConnectTimeout=15 "${HOST}" "set -e; mkdir -p ${REMOTE_DIR}/site_new; tar -xzf - -C ${REMOTE_DIR}/site_new; rm -rf ${REMOTE_DIR}/site_old; [ -d ${REMOTE_DIR}/site ] && mv ${REMOTE_DIR}/site ${REMOTE_DIR}/site_old; mv ${REMOTE_DIR}/site_new ${REMOTE_DIR}/site; rm -rf ${REMOTE_DIR}/site_old; ls -1 ${REMOTE_DIR}/site/chapters | wc -l"
 
 echo "[sync] 同步完成！"

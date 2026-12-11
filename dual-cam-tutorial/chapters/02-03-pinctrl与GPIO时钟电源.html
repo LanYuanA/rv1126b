@@ -190,11 +190,39 @@ clk_disable_unprepare(xvclk);                     /* 关闭时钟（引用计数
         </svg>
       </div>
 
-      <h2 id="sec-6">6. 回归项目：RV1126B 双路 IMX415 源码与 debugfs 实测</h2>
-      <p>把上面四套通用框架直接套回本板 <code>rv1126b-alientek.dtsi</code>（L493–576）和 <code>drivers/media/i2c/imx415.c</code>（L3158, L3238–3260），每一行属性都能精准找到提供者与实测状态：</p>
+      <h2 id="sec-6">6. 回归项目：DTS 声明 → 驱动获取源码 → debugfs 硬件实证全链路</h2>
+      <p>把上面四套通用框架连成一条完整的工程链路：先看 <code>rv1126b-alientek.dtsi</code>（L493–576）的硬件声明，再看 <code>drivers/media/i2c/imx415.c</code>（L3158–3260）的消费代码，最后用板端 debugfs 逐行核对硬件是否真的按代码意图生效：</p>
 
       <div class="code-header">
-        <span>板端实测：pinctrl / gpio / clk_summary 三大 debugfs 一一印证</span>
+        <span>DTS 硬件资源声明 vs drivers/media/i2c/imx415.c 驱动获取代码（一一对应）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* ① 设备树声明（rv1126b-alientek.dtsi L496-501 / L567-572） */
+clocks        = &lt;&amp;cru CLK_MIPI0_OUT2IO&gt;;            /* CAM1 改为 CLK_MIPI1_OUT2IO */
+clock-names   = "xvclk";
+reset-gpios   = &lt;&amp;gpio4 RK_PA0 GPIO_ACTIVE_LOW&gt;;     /* CAM1 改为 RK_PA1 */
+power-gpios   = &lt;&amp;gpio4 RK_PA2 GPIO_ACTIVE_HIGH&gt;;    /* CAM1 改为 RK_PA3 */
+pinctrl-names = "default";
+pinctrl-0     = &lt;&amp;cam_clk0_pins&gt;;                   /* CAM1 改为 cam_clk1_pins */
+
+/* ② 驱动消费代码（drivers/media/i2c/imx415.c imx415_probe） */
+imx415-&gt;xvclk      = devm_clk_get(dev, "xvclk");                                /* 查 clock-names="xvclk" */
+imx415-&gt;reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_LOW);               /* 查 reset-gpios */
+imx415-&gt;power_gpio = devm_gpiod_get_optional(dev, "power", GPIOD_OUT_LOW);      /* 查 power-gpios */
+imx415-&gt;pinctrl    = devm_pinctrl_get(dev);
+imx415-&gt;pins_default = pinctrl_lookup_state(imx415-&gt;pinctrl, "default");        /* 查 pinctrl-names="default" */
+/* 上电 __imx415_power_on() 按时序执行：clk_set_rate(37.125MHz) -&gt; power_gpio 置 1 -&gt; reset_gpio 置 0 释放 -&gt; usleep */</code></pre>
+      <div class="callout info">
+        <strong>DTS 与 C 驱动的精确匹配契约</strong>
+        <ul>
+          <li><code>devm_gpiod_get(dev, "reset", ...)</code> 自动在 DTS 里拼接后缀 <code>-gpios</code> 寻找 <code>reset-gpios</code>；如果 DTS 写成了 <code>rst-gpios</code>，该函数直接返回 <code>-ENOENT</code> 导致 probe 失败；</li>
+          <li><code>devm_clk_get(dev, "xvclk")</code> 严格按 <code>clock-names</code> 索引查找对应位置的 <code>clocks</code> phandle；若移植新传感器时驱动里写的是 <code>devm_clk_get(dev, "mclk")</code>，则 DTS 的 <code>clock-names</code> 必须同步改为 <code>"mclk"</code>；</li>
+          <li><code>reset-gpios = &lt;&amp;gpio4 RK_PA0 GPIO_ACTIVE_LOW&gt;</code> 声明了“低电平有效”，因此驱动里调用 <code>gpiod_set_value_cansleep(reset_gpio, 0)</code>（逻辑无效 = 释放复位）时，物理焊盘实际输出 <strong>高电平（<code>out hi</code>）</strong>，与下面 debugfs 实测完全吻合！</li>
+        </ul>
+      </div>
+
+      <div class="code-header">
+        <span>③ 板端实测：pinctrl / gpio / clk_summary 三大 debugfs 核验硬件生效态</span>
         <button class="copy-btn">复制</button>
       </div>
       <pre><code># 1. pinctrl（/sys/kernel/debug/pinctrl/*/pinmux-pins）
@@ -210,6 +238,9 @@ gpio-131 ( |power ) out hi              /* gpio4 PA3 (4*32+3), CAM1 供电使能
 # 3. Common Clock（/sys/kernel/debug/clk/clk_summary）
 clk_mipi0_out2io   enable=1  prepare=1  rate=37125000  consumer=3-001a (xvclk)
 clk_mipi1_out2io   enable=1  prepare=1  rate=37125000  consumer=4-001a (xvclk)</code></pre>
+      <p>
+        <strong>实测判据</strong>：只有当这三组 debugfs 输出同时满足 <code>pinmux=cam_clk</code>、<code>reset=out hi (已释放)</code>、<code>rate=37125000 &amp; enable=1</code> 时，才能排除硬件上电与引脚复用问题，继续进入 2.4 节与 3.1 节排查 I2C 通信。
+      </p>
 
       <h2 id="sec-7">7. 本节复盘</h2>
       <details class="qa">

@@ -430,6 +430,52 @@ MODULE_LICENSE("GPL");</code></pre>
         <li><strong><code>goto</code> 逆序回退链</strong>：<code>my_init()</code> 任意一步失败（如第 4 步 <code>device_create</code> 返回 <code>ERR_PTR</code>）都跳到对应标号依次撤销前几步已分配的资源，避免内核全局表残留野指针。</li>
       </ul>
 
+      <h3>实战编译与上板验证：将 <code>my_char_demo.ko</code> 真实加载进 RV1126B 内核</h3>
+      <p>
+        光看框架源码远远不够。我们将完整可编译源码落在 <a href="../examples/my_char_demo/my_char_demo.c"><code>examples/my_char_demo/my_char_demo.c</code></a> 与 <a href="../examples/my_char_demo/Kbuild"><code>Kbuild</code></a>，直接针对本板 Linux 6.1.141 内核构建树编译出外部内核模块 <code>my_char_demo.ko</code>，推送到 RV1126B 实机执行 <code>insmod → 写/读 /dev/my_char_demo → rmmod</code> 全生命周期验证：
+      </p>
+      <div class="code-header">
+        <span>WSL 外部模块交叉编译 + RV1126B 实机 insmod/读写/rmmod 完整实录</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code># 1. 针对本板 Linux 6.1.141 内核输出树编译外部模块（生成 my_char_demo.ko）
+$ KOUT=atk_dlrv1126b_linux6.1_sdk/output/kernel-baseline/normal
+$ CROSS=atk_dlrv1126b_linux6.1_sdk/prebuilts/gcc/linux-x86/aarch64/gcc-arm-10.3-2021.07-x86_64-aarch64-none-linux-gnu/bin/aarch64-none-linux-gnu-
+$ make -C "$KOUT" ARCH=arm64 CROSS_COMPILE="$CROSS" M=$PWD/dual-cam-tutorial/examples/my_char_demo modules
+  CC [M]  .../my_char_demo.o
+  MODPOST .../Module.symvers
+  LD [M]  .../my_char_demo.ko
+
+# 2. 核对模块 vermagic 必须与板端 uname -r (6.1.141 SMP aarch64) 严格一致
+$ modinfo dual-cam-tutorial/examples/my_char_demo/my_char_demo.ko | grep -E 'vermagic|license'
+license:        GPL
+vermagic:       6.1.141 SMP mod_unload aarch64
+
+# 3. 推送到 RV1126B 实机加载、读写测试并卸载
+$ adb push my_char_demo.ko /tmp/rv1126b-lab4/my_char_demo.ko
+$ adb shell "insmod /tmp/rv1126b-lab4/my_char_demo.ko &amp;&amp; ls -l /dev/my_char_demo &amp;&amp; grep my_char_demo /proc/devices &amp;&amp; echo 'Hello RV1126B Dual-IMX415' &gt; /dev/my_char_demo &amp;&amp; cat /dev/my_char_demo &amp;&amp; rmmod my_char_demo &amp;&amp; dmesg | grep my_char_demo | tail -n 10"
+crw------- 1 root root 510, 0 Jan  2 21:08 /dev/my_char_demo
+510 my_char_demo
+Hello RV1126B Dual-IMX415
+[90487.117050] my_char_demo: loading out-of-tree module taints kernel.
+[90487.117891] my_char_demo: loaded major=510 minor=0 (/dev/my_char_demo)
+[90487.125557] my_char_demo: open() by pid=31737 (bash)
+[90487.125709] my_char_demo: write() stored 26 bytes
+[90487.125721] my_char_demo: release() by pid=31737
+[90487.127593] my_char_demo: open() by pid=31744 (cat)
+[90487.127660] my_char_demo: read() returned 26 bytes
+[90487.127708] my_char_demo: release() by pid=31744
+[90487.132759] my_char_demo: unloaded cleanly</code></pre>
+      <div class="callout info">
+        <strong>实机 dmesg 调用链一一印证</strong>
+        <ul>
+          <li><code>insmod</code> 触发 <code>my_char_demo_init()</code>，动态拿到了主设备号 <code>510</code>，<code>device_create()</code> 自动通过 uevent/devtmpfs 建出了 <code>/dev/my_char_demo (510, 0)</code>；</li>
+          <li><code>echo '...' &gt; /dev/my_char_demo</code> 由 <code>bash</code>（pid=31737）依次触发 <code>demo_open → demo_write (26 bytes) → demo_release</code>；</li>
+          <li><code>cat /dev/my_char_demo</code> 由 <code>cat</code>（pid=31744）依次触发 <code>demo_open → demo_read (26 bytes) → 二次 demo_read 返回 0 (EOF) → demo_release</code>；</li>
+          <li><code>rmmod</code> 触发 <code>my_char_demo_exit()</code> 逆序注销设备节点与设备号，零内存泄漏、零内核 Oops。</li>
+        </ul>
+      </div>
+
       <h2 id="sec-7">7. 回归项目：这套机制在 RV1126B 双摄 V4L2 中如何落地？</h2>
       <p>
         理解了上面完整的标准字符设备框架，再回头看本板 Linux 6.1 的 <code>drivers/media/v4l2-core/v4l2-dev.c</code>，一切就瞬间豁然开朗——<strong>V4L2 视频节点本质上就是把上述 5 步框架统一封装了一层</strong>：

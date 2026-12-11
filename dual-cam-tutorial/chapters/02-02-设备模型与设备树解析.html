@@ -273,22 +273,190 @@ MODULE_LICENSE("GPL");</code></pre>
         <li><strong><code>devm_*</code>（Managed Device Resources）</strong>：几乎所有现代驱动都用 <code>devm_kzalloc</code>、<code>devm_ioremap_resource</code>、<code>devm_clk_get</code>、<code>devm_gpiod_get</code> 替代裸 API。它们把资源挂在 <code>dev-&gt;devres_head</code> 链表上，无论 <code>probe()</code> 在第几步失败退出，还是设备被 <code>remove/unbind</code>，内核都会按<strong>申请的逆序自动释放</strong>，大幅减少内存与资源泄漏。</li>
       </ul>
 
-      <h2 id="sec-6">6. 回归项目：RV1126B 设备树三层继承与 sysfs 实测</h2>
-      <p>本板设备树严格按三层组织：<code>rv1126b.dtsi</code>（SoC 片上控制器，默认 disabled）→ <code>rv1126b-alientek.dtsi</code>（开启 <code>&amp;i2c3/&amp;i2c4</code> 并挂双路 <code>imx415</code>、<code>&amp;rkcif</code>、<code>&amp;rkisp</code>、<code>&amp;rkavsp</code>）→ <code>rv1126b-alientek-nodisplay.dts</code>（仅覆盖 <code>&amp;dsi { status = "disabled"; };</code>）。</p>
-      <p>在板端执行 sysfs 查询，可以亲眼看到 <strong>platform 总线 → I2C 总线 → 从设备</strong> 的完整父子拓扑：</p>
+      <h2 id="sec-6">6. 从零移植实战：单摄与双路 IMX415 完整设备树逐行解剖与编译验证</h2>
+      <p>
+        假设你现在拿到一块全新的 RV1126B 载板和两颗尚未适配的 4K 摄像头模组，设备树到底怎么从零写起、双摄有哪些必须严格隔离的资源、写错哪一行会导致 probe 失败或不出 <code>/dev/video*</code>？下面直接贴出本板真实的 <code>kernel-6.1/arch/arm64/boot/dts/rockchip/rv1126b-alientek.dtsi</code>（L403–L827）完整双摄设备树源码，逐块讲透设计规则与排错雷区。
+      </p>
+
+      <h3>6.1 第一块：Sensor 控制面节点（I2C 总线、时钟、复位/供电 GPIO、引脚复用与模组索引）</h3>
       <div class="code-header">
-        <span>板端实测：/sys/bus/i2c/devices/ 拓扑与 modalias</span>
+        <span>kernel-6.1/arch/arm64/boot/dts/rockchip/rv1126b-alientek.dtsi（L489–583 节选：双摄对比）</span>
         <button class="copy-btn">复制</button>
       </div>
-      <pre><code># ls -l /sys/bus/i2c/devices/3-001a /sys/bus/i2c/devices/4-001a
-/sys/bus/i2c/devices/3-001a -&gt; ../../../devices/platform/21120000.i2c/i2c-3/3-001a
-/sys/bus/i2c/devices/4-001a -&gt; ../../../devices/platform/21130000.i2c/i2c-4/4-001a
+      <pre><code>/* ==================== CAM0：挂载在 I2C3 ==================== */
+&amp;i2c3 {
+	status = "okay";
+	pinctrl-0 = &lt;&amp;i2c3m1_pins&gt;;                      /* ① 引脚复用组必须严格对应原理图 IOMUX (m0/m1/m2) */
 
-# cat /sys/bus/i2c/devices/3-001a/modalias
-of:Nimx415_0T(null)Csony,imx415</code></pre>
+	imx415_0: imx415_0@1a {                          /* ② 节点名@7位I2C地址(0x1a)，双摄节点名与 label 必须区分 */
+		compatible = "sony,imx415";                  /* ③ 必须与 drivers/media/i2c/imx415.c of_match 一字不差 */
+		reg = &lt;0x1a&gt;;                                /* ④ 7-bit I2C 从机地址（注意不是含读写位的 8-bit 0x34！） */
+		clocks = &lt;&amp;cru CLK_MIPI0_OUT2IO&gt;;            /* ⑤ 主时钟提供者：CAM0 用 MIPI0_OUT2IO */
+		clock-names = "xvclk";                       /* ⑥ 名称必须与驱动 devm_clk_get(dev, "xvclk") 严格一致 */
+		reset-gpios = &lt;&amp;gpio4 RK_PA0 GPIO_ACTIVE_LOW&gt;;  /* ⑦ 复位引脚 + 有效电平极性（查模组手册：低电平复位） */
+		power-gpios = &lt;&amp;gpio4 RK_PA2 GPIO_ACTIVE_HIGH&gt;; /* ⑧ 使能供电引脚（驱动用 gpiod_get_optional 获取） */
+		pinctrl-names = "default";
+		pinctrl-0 = &lt;&amp;cam_clk0_pins&gt;;                /* ⑨ 将物理焊盘 gpio4-9 切为 cam_clk0 时钟输出！漏配无波形 */
+		rockchip,camera-module-index = &lt;0&gt;;          /* ⑩ 双摄必须唯一递增（0 / 1），RKAIQ 按此区分相机 */
+		rockchip,camera-module-facing = "back";
+		rockchip,camera-module-name = "default";     /* ⑪ 与 lens-name 拼出 IQ 文件名 imx415_default_default.json */
+		rockchip,camera-module-lens-name = "default";
+		port {
+			imx415_out0: endpoint {
+				remote-endpoint = &lt;&amp;csi_dphy_input0&gt;; /* ⑫ 指向本路 D-PHY 的输入端点 */
+				data-lanes = &lt;1 2 3 4&gt;;               /* ⑬ 4-Lane MIPI；若接 2-Lane 模组必须改为 &lt;1 2&gt; */
+			};
+		};
+	};
+};
+
+/* ==================== CAM1：挂载在 I2C4（所有资源与 CAM0 严格隔离） ==================== */
+&amp;i2c4 {
+	status = "okay";
+	pinctrl-0 = &lt;&amp;i2c4m2_pins&gt;;                      /* 独立 I2C4 引脚复用 m2 */
+
+	imx415_1: imx415_1@1a {                          /* 同为 0x1a 地址，因挂在独立总线 i2c4 不冲突 */
+		compatible = "sony,imx415";
+		reg = &lt;0x1a&gt;;
+		clocks = &lt;&amp;cru CLK_MIPI1_OUT2IO&gt;;            /* 独立时钟 MIPI1_OUT2IO */
+		clock-names = "xvclk";
+		reset-gpios = &lt;&amp;gpio4 RK_PA1 GPIO_ACTIVE_LOW&gt;;  /* 独立复位引脚 PA1 */
+		power-gpios = &lt;&amp;gpio4 RK_PA3 GPIO_ACTIVE_HIGH&gt;; /* 独立供电引脚 PA3 */
+		pinctrl-names = "default";
+		pinctrl-0 = &lt;&amp;cam_clk1_pins&gt;;                /* 独立时钟引脚复用 gpio4-8 */
+		rockchip,camera-module-index = &lt;1&gt;;          /* 索引号改为 1！ */
+		rockchip,camera-module-facing = "back";
+		rockchip,camera-module-name = "default";
+		rockchip,camera-module-lens-name = "default";
+		port {
+			imx415_out1: endpoint {
+				remote-endpoint = &lt;&amp;csi_dphy3_input0&gt;; /* 注意：4-Lane 第二路接的是 csi2_dphy3！ */
+				data-lanes = &lt;1 2 3 4&gt;;
+			};
+		};
+	};
+};</code></pre>
+      <div class="callout warn">
+        <strong>适配一颗全新摄像头最容易踩的 4 个控制面设备树深坑</strong>
+        <ul>
+          <li><strong>坑 1：同一 I2C 总线下并存多个兼容传感器节点的隐患</strong>——翻看本板 <code>rv1126b-alientek.dtsi</code> 原文（L514–L625），会发现开发板为了出厂一镜多配，在 <code>&amp;i2c3</code> 下同时写着 <code>imx415_0@1a</code>、<code>imx335@1a</code>、<code>imx586_0@1a</code>（全为 <code>0x1a</code> 且 <code>status = "okay"</code>），靠驱动 probe 校验各自 Chip ID 失败返回 <code>-ENODEV</code> 自动释放引脚。但注意 <code>imx586_0</code> 的 <code>reset-gpios</code> 极性是 <code>GPIO_ACTIVE_HIGH</code>，而 <code>imx415_0</code> 是 <code>GPIO_ACTIVE_LOW</code>！<strong>在给新板子移植新摄像头时，强烈建议将未焊接的其他同地址传感器显式设为 <code>status = "disabled"</code></strong>，杜绝错误极性拉死复位脚或干扰 I2C 总线。</li>
+          <li><strong>坑 2：7-bit 地址 vs 8-bit 地址</strong>——传感器手册常写“写地址 <code>0x34</code>、读地址 <code>0x35</code>”，Linux 设备树 <code>reg</code> 一律填右移 1 位的 <strong>7-bit 地址 <code>&lt;0x1a&gt;</code></strong>（<code>0x34 &gt;&gt; 1 = 0x1a</code>）；填 <code>0x34</code> 必然 <code>-ENXIO</code> 无应答。</li>
+          <li><strong>坑 3：双摄若挂在同一条 I2C 总线上怎么办？</strong>——本板将两颗 IMX415 分挂在 <code>i2c3</code> 和 <code>i2c4</code> 所以都可以用 <code>0x1a</code>。如果新板硬件被迫把两颗同型号摄像头挂到<strong>同一条 I2C 总线</strong>上，必须通过硬件上拉/下拉传感器的 <code>SLASEL</code> 地址选择脚把第二颗改到第二 I2C 地址（IMX415 另一地址为 <code>0x37</code>），或在板级增加 I2C 多路复用器（如 <code>i2c-mux-pca954x</code>），否则 <code>i2c_core</code> 会直接报地址冲突拒绝注册第二个设备。</li>
+          <li><strong>坑 4：漏配 <code>pinctrl-0 = &lt;&amp;cam_clk0_pins&gt;</code> 或 <code>clock-names</code> 拼错</strong>——哪怕 <code>clk_summary</code> 显示时钟频率是 37.125 MHz，如果没把焊盘切到 <code>cam_clk</code> 复用功能，物理引脚上示波器完全量不到波形，I2C 永远超时。</li>
+        </ul>
+      </div>
+
+      <h3>6.2 第二块：双路 6 跳 OF Graph 数据流拓扑与必须开启的硬件/MMU 节点</h3>
       <p>
-        可以看到：物理基址为 <code>0x21120000</code> 的 I2C3 控制器本身是一个 <code>platform_device</code>；它的驱动 <code>i2c-rk3x.c</code> 通过 <code>platform_driver</code> 完成 probe 后，解析其子节点 <code>imx415_0@1a</code> 并在 I2C 总线上注册出 <code>3-001a</code>，最终触发 <code>imx415.c</code> 的 probe。
+        只配好 I2C 节点最多只能让 <code>imx415</code> 自己 probe 成功，系统里依然不会出现任何 <code>/dev/video*</code>！因为从 Sensor 到最终出图还要打通 <strong>D-PHY → CSI-2 控制器 → RKCIF → RKCIF_SDITF → RKISP_VIR → RKISP_SDITF → RKVPSS_VIR</strong> 整条 6 跳图拓扑，且<strong>每一跳的 <code>remote-endpoint</code> 必须双向互指</strong>：
       </p>
+      <div class="code-header">
+        <span>kernel-6.1/arch/arm64/boot/dts/rockchip/rv1126b-alientek.dtsi（L403–827 数据流拓扑核心）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* ==================== CAM0 链路：dphy0 -&gt; mipi0_csi2 -&gt; rkcif_mipi_lvds -&gt; rkisp_vir0 -&gt; rkvpss_vir0 ==================== */
+&amp;csi2_dphy0 {
+	status = "okay";
+	ports {
+		port@0 { csi_dphy_input0: endpoint@1 { remote-endpoint = &lt;&amp;imx415_out0&gt;; data-lanes = &lt;1 2 3 4&gt;; }; };
+		port@1 { csidphy0_out:    endpoint@0 { remote-endpoint = &lt;&amp;mipi0_csi2_input&gt;; }; };
+	};
+};
+&amp;mipi0_csi2 {
+	status = "okay";
+	ports {
+		port@0 { mipi0_csi2_input:  endpoint@1 { remote-endpoint = &lt;&amp;csidphy0_out&gt;; }; };
+		port@1 { mipi0_csi2_output: endpoint@0 { remote-endpoint = &lt;&amp;cif_mipi_in0&gt;; }; };
+	};
+};
+&amp;rkcif_mipi_lvds       { status = "okay"; port { cif_mipi_in0:    endpoint { remote-endpoint = &lt;&amp;mipi0_csi2_output&gt;; }; }; };
+&amp;rkcif_mipi_lvds_sditf { status = "okay"; port { mipi_lvds_sditf: endpoint { remote-endpoint = &lt;&amp;isp_vir0&gt;; }; }; };
+&amp;rkisp_vir0            { status = "okay"; port { isp_vir0:      endpoint@0 { remote-endpoint = &lt;&amp;mipi_lvds_sditf&gt;; }; }; };
+&amp;rkisp_vir0_sditf      { status = "okay"; };
+&amp;rkvpss_vir0           { status = "okay"; };
+
+/* ==================== CAM1 链路：dphy3 -&gt; mipi2_csi2 -&gt; rkcif_mipi_lvds2 -&gt; rkisp_vir1 -&gt; rkvpss_vir1 ==================== */
+&amp;csi2_dphy3 {
+	status = "okay";
+	ports {
+		port@0 { csi_dphy3_input0: endpoint@1 { remote-endpoint = &lt;&amp;imx415_out1&gt;; data-lanes = &lt;1 2 3 4&gt;; }; };
+		port@1 { csidphy3_out:     endpoint@0 { remote-endpoint = &lt;&amp;mipi2_csi2_input&gt;; }; };
+	};
+};
+&amp;mipi2_csi2 {
+	status = "okay";
+	ports {
+		port@0 { mipi2_csi2_input:  endpoint@1 { remote-endpoint = &lt;&amp;csidphy3_out&gt;; }; };
+		port@1 { mipi2_csi2_output: endpoint@0 { remote-endpoint = &lt;&amp;cif_mipi_in2&gt;; }; };
+	};
+};
+&amp;rkcif_mipi_lvds2       { status = "okay"; port { cif_mipi_in2:    endpoint { remote-endpoint = &lt;&amp;mipi2_csi2_output&gt;; }; }; };
+&amp;rkcif_mipi_lvds2_sditf { status = "okay"; port { mipi_lvds2_sditf: endpoint { remote-endpoint = &lt;&amp;isp_vir1&gt;; }; }; };
+&amp;rkisp_vir1             { status = "okay"; port { isp_vir1:      endpoint@0 { remote-endpoint = &lt;&amp;mipi_lvds2_sditf&gt;; }; }; };
+&amp;rkisp_vir1_sditf       { status = "okay"; };
+&amp;rkvpss_vir1            { status = "okay"; };
+
+/* ==================== 全局父控制器、IOMMU 与硬件直通桥（漏开任一个都会导致不出图或 DMA 异常！） ==================== */
+&amp;rkcif      { status = "okay"; };  &amp;rkcif_mmu  { status = "okay"; };
+&amp;rkisp      { status = "okay"; };  &amp;rkisp_mmu  { status = "okay"; };
+&amp;rkvpss     { status = "okay"; dvbm = &lt;&amp;rkdvbm&gt;; };  &amp;rkvpss_mmu { status = "okay"; };
+&amp;rkaiisp    { status = "okay"; };  &amp;rkaiisp_mmu { status = "okay"; };  &amp;rkaiisp_vir0 { status = "okay"; };
+&amp;rkavsp     { status = "okay"; };  &amp;rkavsp_mmu  { status = "okay"; };  &amp;rkfec { status = "okay"; };  &amp;rkfec_mmu { status = "okay"; };</code></pre>
+      <div class="callout info">
+        <strong>双摄硬件拓扑与必须牢记的 4 条架构铁律</strong>
+        <ul>
+          <li><strong>为什么 CAM1 接的是 <code>&amp;csi2_dphy3 → &amp;mipi2_csi2</code>，而不是 <code>csi2_dphy1 → mipi1_csi2</code>？</strong> Rockchip MIPI D-PHY 硬件支持“1 组 Full 4-Lane”或“拆成 2 组 2-Lane（Split Mode）”两种模式：<code>csi2_dphy0</code> 是 PHY0 的完整 4-Lane，<code>csi2_dphy1 / dphy2</code> 是 PHY0 拆分出的 2+2 Lane；而 <strong><code>csi2_dphy3</code> 才是 PHY1 的完整 4-Lane</strong>！两颗 4K IMX415 均工作在 4-Lane，因此必须配 <code>dphy0 + dphy3</code>（分别直通 <code>mipi0_csi2</code> 与 <code>mipi2_csi2</code>）。若接入 4 颗 2-Lane 摄像头，则会改用 <code>dphy1/dphy2 + dphy4/dphy5</code>。</li>
+          <li><strong><code>data-lanes</code> 两端必须完全一致</strong>：Sensor 端 <code>imx415_out0</code> 与接收端 <code>csi_dphy_input0</code> 的 <code>data-lanes</code> 必须同为 <code>&lt;1 2 3 4&gt;</code>（或同为 <code>&lt;1 2&gt;</code>），否则驱动按不同 Lane 数计算像素时钟与包同步，直接黑屏或 CRC 报错。</li>
+          <li><strong>双摄资源隔离速查表</strong>：<code>i2c3/i2c4</code>、<code>CLK_MIPI0/1_OUT2IO</code>、<code>cam_clk0/1_pins</code>、<code>PA0/PA1(reset)</code>、<code>PA2/PA3(power)</code>、<code>module-index 0/1</code>、<code>dphy0/dphy3</code>、<code>mipi0/mipi2</code>、<code>lvds/lvds2</code>、<code>rkisp_vir0/vir1</code>、<code>rkvpss_vir0/vir1</code> —— <strong>11 项资源逐一错开，绝不能复制粘贴忘改其中某一个编号！</strong></li>
+          <li><strong>切勿漏开 <code>*_mmu</code> 与 <code>dvbm = &lt;&amp;rkdvbm&gt;</code></strong>：父控制器（<code>&amp;rkcif</code>/<code>&amp;rkisp</code>/<code>&amp;rkvpss</code>）和其专属 IOMMU（<code>*_mmu</code>）以及虚实通道节点必须全部 <code>status = "okay"</code>；漏开任意一个 <code>*_mmu</code> 会导致驱动在分配离散 DMA 页表时失败或触发总线异常。</li>
+        </ul>
+      </div>
+
+      <h3>6.3 动手实编与反编译验真：亲手编译 <code>rv1126b-alientek-nodisplay.dtb</code> 并用 <code>dtc</code> 核对最终展开结果</h3>
+      <p>
+        改完设备树后，千万不要直接盲目烧录板子！标准工程流程是<strong>先用内核 <code>make dtbs</code> 实编出 <code>.dtb</code> 检查语法与 phandle 引用错误，再用 <code>dtc -I dtb -O dts</code> 反编译检查最终合并继承结果</strong>（确认无屏覆盖、双摄属性全部落位），再打包进 <code>boot.img</code> 上板：
+      </p>
+      <div class="code-header">
+        <span>实机 SDK 编译 rv1126b-alientek-nodisplay.dtb 并用 dtc 反编译核验展开值</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code># 1. 实编无屏双摄 DTB（使用外部 O= 输出目录，不污染内核源码树）
+$ make -C kernel-6.1 O="$KOUT" ARCH=arm64 CROSS_COMPILE="$CROSS" \
+    HOSTCFLAGS="-I$BASE/host/usr/include -I$BASE/host/usr/include/x86_64-linux-gnu" \
+    HOSTLDFLAGS="-L$BASE/host/usr/lib/x86_64-linux-gnu" \
+    rockchip/rv1126b-alientek-nodisplay.dtb
+  HOSTLD  scripts/dtc/dtc
+  DTC     arch/arm64/boot/dts/rockchip/rv1126b-alientek-nodisplay.dtb
+# 实测产物大小：180 KB
+
+# 2. 用 dtc 将二进制 .dtb 反编译回扁平 .dts，核验宏与 phandle 展开后的真实值
+$ "$KOUT/scripts/dtc/dtc" -I dtb -O dts "$KOUT/arch/arm64/boot/dts/rockchip/rv1126b-alientek-nodisplay.dtb"
+imx415_0@1a {
+    compatible = "sony,imx415";
+    reg = &lt;0x1a&gt;;
+    clocks = &lt;0x02 0x6d&gt;;                   /* &amp;cru(0x02) + CLK_MIPI0_OUT2IO(0x6d) */
+    reset-gpios = &lt;0xa1 0x00 0x01&gt;;         /* &amp;gpio4(0xa1), PA0(0), GPIO_ACTIVE_LOW(1) */
+    power-gpios = &lt;0xa1 0x02 0x00&gt;;         /* &amp;gpio4(0xa1), PA2(2), GPIO_ACTIVE_HIGH(0) */
+    rockchip,camera-module-index = &lt;0x00&gt;;
+    port { endpoint { remote-endpoint = &lt;0xa3&gt;; data-lanes = &lt;0x01 0x02 0x03 0x04&gt;; }; };
+};
+imx415_1@1a {
+    compatible = "sony,imx415";
+    reg = &lt;0x1a&gt;;
+    clocks = &lt;0x02 0x6e&gt;;                   /* CLK_MIPI1_OUT2IO(0x6e) */
+    reset-gpios = &lt;0xa1 0x01 0x01&gt;;         /* PA1(1), ACTIVE_LOW(1) */
+    power-gpios = &lt;0xa1 0x03 0x00&gt;;         /* PA3(3), ACTIVE_HIGH(0) */
+    rockchip,camera-module-index = &lt;0x01&gt;;
+    port { endpoint { remote-endpoint = &lt;0xa8&gt;; data-lanes = &lt;0x01 0x02 0x03 0x04&gt;; }; };
+};
+dsi@22120000 { ... status = "disabled"; };  /* 确认 rv1126b-alientek-nodisplay.dts 覆盖生效 */</code></pre>
+      <div class="callout info">
+        <strong>验证范围如实说明</strong>
+        <ul>
+          <li><strong>已完成实编验证</strong>：<code>rv1126b-alientek-nodisplay.dtb</code> 已由本机 Linux 6.1 构建树成功编译（180 KB），并通过 <code>dtc</code> 反编译确认了双路 IMX415 全部属性、phandle 与无屏禁用覆盖；</li>
+          <li><strong>[待授权刷写验证]</strong>：将新编出的 <code>.dtb</code> 打包进 <code>boot.img</code> 并刷入板端 eMMC <code>boot</code> 分区重启验证涉及修改持久启动镜像，将在第八篇“无屏内核裁剪与烧录回归”获得显式刷机授权后一并执行；当前板端运行中 DTB 可通过 <code>/sys/bus/i2c/devices/3-001a/modalias</code>（<code>of:Nimx415_0T(null)Csony,imx415</code>）与 <code>/proc/device-tree/</code> 做运行时对照。</li>
+        </ul>
+      </div>
 
       <h2 id="sec-7">7. 本节复盘</h2>
       <details class="qa">
