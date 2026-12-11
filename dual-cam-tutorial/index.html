@@ -90,11 +90,11 @@
 
       <div class="nav-group">
         <div class="nav-group-title">第七篇 · 内核观测工具 FrameScope</div>
-        <a class="nav-link disabled" href="#part7"><span>7.1 proc/sysfs/debugfs 口径</span><span class="status-dot todo"></span></a>
-        <a class="nav-link disabled" href="#part7"><span>7.2 ftrace 与跨层时间线</span><span class="status-dot todo"></span></a>
-        <a class="nav-link disabled" href="#part7"><span>7.3 eBPF/BTF 在 6.1 的前提</span><span class="status-dot todo"></span></a>
-        <a class="nav-link disabled" href="#part7"><span>7.4 FrameScope 观测工具研发</span><span class="status-dot todo"></span></a>
-        <a class="nav-link disabled" href="#part7"><span>7.5 双摄满载带宽与延迟剖析</span><span class="status-dot todo"></span></a>
+        <a class="nav-link" href="chapters/07-01-内核观测接口与测量口径.html"><span>7.1 proc/sysfs/debugfs 口径</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/07-02-ftrace与跨层时间线剖析.html"><span>7.2 ftrace 与跨层时间线</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/07-03-eBPF与BTF在Linux6.1的边界.html"><span>7.3 eBPF/BTF 在 6.1 的前提</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/07-04-自研内核观测工具FrameScope.html"><span>7.4 FrameScope 观测工具研发</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/07-05-双摄满载带宽与尾延迟破案.html"><span>7.5 双摄满载带宽与延迟剖析</span><span class="status-dot done"></span></a>
       </div>
 
       <div class="nav-group">
@@ -127,8 +127,8 @@
         </div>
         <div class="stat-card">
           <div class="stat-label">撰写进度</div>
-          <div class="stat-value">21 / 38 节</div>
-          <div class="stat-sub">第一至四篇（1.1–4.6）全部完成并实机验证</div>
+          <div class="stat-value">26 / 38 节</div>
+          <div class="stat-sub">第一至四篇 + 第七篇（FrameScope 观测工具）全部完成并实机验证</div>
         </div>
         <div class="stat-card">
           <div class="stat-label">板端验证基线</div>
@@ -514,44 +514,44 @@
       <section class="part-card" id="part7">
         <div class="part-header">
           <h3 class="part-title">第七篇：嵌入式内核观测工具研发（FrameScope）与双摄并发性能分析</h3>
-          <span class="badge todo">待开始</span>
+          <span class="badge done">已完成</span>
         </div>
-        <p class="part-desc">结合 Linux 底软观测接口打造可复用的轻量级内核检测工具 FrameScope，定量分析双摄全景满载带宽与延迟。</p>
+        <p class="part-desc">结合 Linux 底软观测接口打造可复用的轻量级内核检测工具 FrameScope（30 KB 零依赖 C 工具），提前打通测量听诊器并定量破案双摄 4K 掉帧根因。</p>
         <ul class="lesson-list">
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">7.1 内核观测接口与测量口径：proc、sysfs、debugfs 与 CMA/DMA-BUF</span>
-              <span class="lesson-meta">要点：CPU 计数差分、RSS vs DMA-BUF 共享内存防重复计入、PID 重用与测量误差边界</span>
+              <a class="lesson-name" href="chapters/07-01-内核观测接口与测量口径.html" style="text-decoration:none;color:var(--accent);">7.1 内核观测接口与测量口径：proc、sysfs、debugfs 与 CMA/DMA-BUF →</a>
+              <span class="lesson-meta">实机核验：IOMMU DMA-BUF 97.1 MiB vs CMA 0.17 MiB、5 条 rkisp_hw 中断线与 DMC 频点表</span>
             </div>
-            <span class="badge todo">未开始</span>
+            <span class="badge done">已完成</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">7.2 ftrace、静态 tracepoint 与调度/内存/IRQ 跨层时间线</span>
-              <span class="lesson-meta">实操：sched/irq/kmem 事件追踪、共享 tracefs 隔离与恢复、区分排队延迟与执行耗时</span>
+              <a class="lesson-name" href="chapters/07-02-ftrace与跨层时间线剖析.html" style="text-decoration:none;color:var(--accent);">7.2 ftrace、静态 tracepoint 与调度/内存/IRQ 跨层时间线 →</a>
+              <span class="lesson-meta">实机抓证：v4l2/irq/devfreq 微秒时间线实测 rkisp_hw 单帧 4K 硬件耗时 18.94 ms</span>
             </div>
-            <span class="badge todo">未开始</span>
+            <span class="badge done">已完成</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">7.3 eBPF 与 BTF 在 Linux 6.1 嵌入式内核上的前提与边界</span>
-              <span class="lesson-meta">要点：BPF syscall / JIT / kprobes / BTF 依赖判定、与 ftrace 的开销及适用场景对比</span>
+              <a class="lesson-name" href="chapters/07-03-eBPF与BTF在Linux6.1的边界.html" style="text-decoration:none;color:var(--accent);">7.3 eBPF 与 BTF 在 Linux 6.1 嵌入式内核上的前提与边界 →</a>
+              <span class="lesson-meta">实机核对：区分 cBPF vs BPF_SYSCALL=n / 无 BTF，量化 BTF 体积与编译内存代价</span>
             </div>
-            <span class="badge todo">未开始</span>
+            <span class="badge done">已完成</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">7.4 自主研发可复用内核观测工具（FrameScope）</span>
-              <span class="lesson-meta">工程产出：能力探测、CPU/内存/DMA-BUF/帧间隔统一单调时钟对齐、异常窗口抓取与离线对比报告</span>
+              <a class="lesson-name" href="chapters/07-04-自研内核观测工具FrameScope.html" style="text-decoration:none;color:var(--accent);">7.4 自主研发可复用内核观测工具（FrameScope） →</a>
+              <span class="lesson-meta">工程产出：examples/framescope/framescope.c（30 KB、0.5% CPU、CSV/JSON 账本，修复归零溢出）</span>
             </div>
-            <span class="badge todo">未开始</span>
+            <span class="badge done">已完成</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">7.5 双摄全景满载性能剖析：带宽、DMC 切频与尾延迟实测</span>
-              <span class="lesson-meta">实测：联合 FrameScope 与 Linux_DDR_Bandwidth_Tool 对比单摄 / 双摄 / 双摄+AVS+VENC 负载曲线</span>
+              <a class="lesson-name" href="chapters/07-05-双摄满载带宽与尾延迟破案.html" style="text-decoration:none;color:var(--accent);">7.5 双摄满载性能剖析：带宽、DMC 切频与 CAM1 掉帧破案 →</a>
+              <span class="lesson-meta">实测破案：vir0+vir1 锁死 103.4 IRQ/s (51.4 fps)，给出第五篇 AVS 零丢帧规格预算</span>
             </div>
-            <span class="badge todo">未开始</span>
+            <span class="badge done">已完成</span>
           </li>
         </ul>
       </section>

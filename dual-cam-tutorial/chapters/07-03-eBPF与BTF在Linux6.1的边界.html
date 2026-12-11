@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>7.3 eBPF 与 BTF 在 Linux 6.1 嵌入式内核上的前提与边界 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第七篇 · 内核观测工具 FrameScope</div>
+        <a class="nav-link" href="07-01-内核观测接口与测量口径.html"><span>7.1 proc/sysfs/debugfs 口径</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="07-02-ftrace与跨层时间线剖析.html"><span>7.2 ftrace 与跨层时间线</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="07-03-eBPF与BTF在Linux6.1的边界.html"><span>7.3 eBPF/BTF 在 6.1 的前提</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="07-04-自研内核观测工具FrameScope.html"><span>7.4 FrameScope 观测工具研发</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="07-05-双摄满载带宽与尾延迟破案.html"><span>7.5 双摄满载带宽与延迟剖析</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. eBPF / BTF / CO-RE 通用技术原理</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 实机核验：RV1126B 默认内核究竟开了哪些？</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 若要在嵌入式 6.1 开启 eBPF/BTF 需满足什么代价？</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 嵌入式选型边界：FrameScope + ftrace vs eBPF</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第七篇：嵌入式内核观测工具研发（FrameScope）与双摄并发性能分析 / <strong>7.3 eBPF 与 BTF 在 Linux 6.1 嵌入式内核上的前提与边界</strong>
+      </div>
+
+      <section class="hero">
+        <h1>7.3 eBPF 与 BTF 在 Linux 6.1 嵌入式内核上的前提与边界</h1>
+        <p>
+          服务器领域谈内核观测几乎人人必提 <strong>eBPF / CO-RE / bpftrace</strong>，但把这套云原生工具链照搬到嵌入式板卡时，90% 的开发者会在第一步就卡在 <code>bpf() syscall: Function not implemented</code> 或 <code>/sys/kernel/btf/vmlinux not found</code>。本节先讲清通用 eBPF（Verifier、JIT、Maps、BTF/CO-RE）的完整工作原理，再直接核对本板 RV1126B Linux 6.1.141 的真实 <code>/proc/config.gz</code>，讲透<strong>在嵌入式多媒体芯片上何时该开启 eBPF、何时 <code>FrameScope + ftrace</code> 才是更务实的高性价比解</strong>。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">Verifier · JIT · Maps · CO-RE</span>
+          <span class="hero-tag">实机核验：BPF_SYSCALL=n / 无 BTF</span>
+          <span class="hero-tag">内核体积与 pahole 构建代价</span>
+          <span class="hero-tag">务实技术选型矩阵</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 通用原理：eBPF 为什么安全，BTF 与 CO-RE 又解决了什么问题？</h2>
+      <p>
+        传统写内核模块（<code>.ko</code>）做性能探针，一旦空指针解引用或死循环，整块板子瞬间 Kernel Panic 死机。<strong>eBPF（Extended Berkeley Packet Filter）</strong>把安全可编程虚拟机直接搬进了 Linux 内核：
+      </p>
+      <ul>
+        <li><strong>字节码校验器（Verifier）</strong>：用户态通过 <code>bpf(BPF_PROG_LOAD)</code> 系统调用注入 eBPF 字节码时，内核 Verifier 静态检查全部执行路径——禁止无限循环、禁止越界访问指针、强制检查空指针，验证不通过直接拒绝加载；</li>
+        <li><strong>ARM64 JIT 编译器（<code>CONFIG_BPF_JIT</code>）</strong>：通过验证的字节码由内核即时翻译成原生 AArch64 机器码执行，性能接近原生 C；</li>
+        <li><strong>内核↔用户态零拷贝数据交换（BPF Maps / RingBuf）</strong>：探针在内核态直接完成直方图聚合（例如按延迟分桶统计），只把几 KB 聚合结果交给用户态，避免 <code>ftrace</code> 海量原始事件搬运；</li>
+        <li><strong>BTF（BPF Type Format）与 CO-RE（Compile Once – Run Everywhere）</strong>：不同内核版本里 <code>struct task_struct</code> 或 <code>struct vb2_buffer</code> 的字段偏移可能改变。开启 <code>CONFIG_DEBUG_INFO_BTF=y</code> 后，内核会在 <code>/sys/kernel/btf/vmlinux</code> 暴露完整的结构体类型元数据，<code>libbpf</code> 加载程序时自动重定位字段偏移，无需在目标板装 <code>clang/llvm</code> 现场编译！</li>
+      </ul>
+
+      <h2 id="sec-2">2. 回归项目：本板 RV1126B Linux 6.1.141 的真实配置核验</h2>
+      <p>
+        绝不能假设“内核是 Linux 6.1 就天然支持 eBPF”！直接在我们的 RV1126B 实机上核查 <code>/proc/config.gz</code> 与 <code>/sys/kernel/btf/vmlinux</code>，结果一目了然：
+      </p>
+      <div class="code-header">
+        <span>RV1126B 实机核验 eBPF / BTF / KPROBES / FTRACE 开关状态</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>$ zcat /proc/config.gz | grep -E '^(# )?CONFIG_(BPF|BPF_SYSCALL|BPF_JIT|DEBUG_INFO_BTF|FTRACE|FUNCTION_TRACER|DYNAMIC_FTRACE|KPROBES|PERF_EVENTS)[= ]'
+CONFIG_BPF=y                      # 仅经典 cBPF（给 tcpdump/seccomp 用），不等于现代 eBPF！
+# CONFIG_BPF_SYSCALL is not set   # 缺少 bpf() 系统调用入口 -&gt; 无法加载任何 eBPF 程序
+# CONFIG_BPF_JIT is not set       # 未开启 ARM64 JIT
+# CONFIG_KPROBES is not set       # 未开启内核动态插桩
+CONFIG_PERF_EVENTS=y              # 已开启 PMU 硬件性能计数器
+CONFIG_FTRACE=y                   # 已开启 ftrace 完整框架
+CONFIG_FUNCTION_TRACER=y          # 已开启函数追踪
+CONFIG_DYNAMIC_FTRACE=y           # 已开启零开销动态热补丁
+
+$ ls -la /sys/kernel/btf/vmlinux
+ls: cannot access '/sys/kernel/btf/vmlinux': No such file or directory</code></pre>
+      <div class="callout warn">
+        <strong>关键事实辨析：看到 <code>CONFIG_BPF=y</code> 千万别误以为支持 eBPF！</strong>
+        <p>
+          很多开发者在 <code>.config</code> 里看到 <code>CONFIG_BPF=y</code> 就开始交叉编译 <code>libbpf</code>，上板运行才报 <code>ENOSYS</code>。真正决定现代 eBPF 能否运行的是 <strong><code>CONFIG_BPF_SYSCALL=y</code></strong>（提供 <code>sys_bpf</code>），决定性能的是 <strong><code>CONFIG_BPF_JIT=y</code></strong>，决定免板端编译 CO-RE 能力的是 <strong><code>CONFIG_DEBUG_INFO_BTF=y</code></strong>。本板原厂配置默认全部关闭了这三项，但完整开启了 <strong><code>CONFIG_FTRACE + DYNAMIC_FTRACE + PERF_EVENTS</code></strong>。
+        </p>
+      </div>
+
+      <h2 id="sec-3">3. 如果未来项目确需开启 eBPF + CO-RE，必须付出的工程代价</h2>
+      <p>若你在某个嵌入式 Linux 6.1 项目中确实需要内核态自定义直方图聚合或复杂网络过滤，开启完整 eBPF + CO-RE 需同时满足以下内核配置与宿主工具前提：</p>
+      <pre><code># 必须开启的最小内核 Kconfig 组合
+CONFIG_BPF_SYSCALL=y
+CONFIG_BPF_JIT=y
+CONFIG_BPF_EVENTS=y
+CONFIG_KPROBES=y              # 或使用 raw_tracepoint / fentry
+CONFIG_DEBUG_INFO=y
+CONFIG_DEBUG_INFO_DWARF4=y    # 或 DWARF5
+CONFIG_DEBUG_INFO_BTF=y       # 需宿主机安装 pahole &gt;= 1.21，链接 vmlinux 时生成 BTF 段</code></pre>
+      <div class="callout info">
+        <strong>开启代价量化（嵌入式资源敏感场景必评）</strong>
+        <ul>
+          <li><strong>镜像体积膨胀</strong>：<code>CONFIG_DEBUG_INFO_BTF=y</code> 会把数 MB 的 BTF 类型表直接编进压缩前内核映像 <code>Image</code>（通常增加 <strong>4~6 MiB RAM 常驻占用</strong>），与我们第八篇“面向无屏双摄裁剪内核体积与启动内存”的目标直接冲突；</li>
+          <li><strong>宿主编译内存暴增</strong>：开启 <code>CONFIG_DEBUG_INFO + pahole</code> 生成 <code>vmlinux</code> DWARF+BTF 时，链接阶段峰值内存常飙升至 <strong>6~10 GiB</strong>，在内存受限的 WSL2 开发机上极易触发 OOM 卡死；</li>
+          <li><strong>用户态依赖链变重</strong>：需要额外交叉编译 <code>zlib</code>、<code>libelf</code>、<code>libbpf</code> 及 <code>clang --target=bpf</code>。</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-4">4. 务实选型决策矩阵：为什么本项目自研 <code>FrameScope + ftrace</code>？</h2>
+      <table>
+        <thead>
+          <tr><th>评估维度</th><th>自研 C <code>FrameScope</code> + 内置 <code>ftrace</code>（本项目选择）</th><th>开启 eBPF + BTF/CO-RE</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>开箱兼容性</strong></td><td><strong>100% 兼容原厂与裁剪后内核</strong>（无需改 <code>.config</code> 膨胀镜像）</td><td>需大改内核配置并重编内核，且与极简裁剪矛盾</td></tr>
+          <tr><td><strong>工具体积与内存</strong></td><td>单个 <strong>30 KB</strong> ELF，运行 RSS <strong>1.2 MiB</strong>，CPU <strong>&lt;0.6%</strong></td><td>内核增重 4~6 MiB + <code>libbpf/libelf</code> 动态库</td></tr>
+          <tr><td><strong>覆盖能力</strong></td><td>CPU/IRQ/ctxt、RKISP 虚拟通道时钟与帧率、DMC 频点、CMA/DMA-BUF 峰值、微秒级 <code>v4l2/irq/devfreq</code> 时间线——<strong>完全覆盖双摄多媒体与裁剪验收需求</strong></td><td>适合内核态高并发网络包处理、极高频函数直方图聚合（如每秒百万次 syscall/块 I/O）</td></tr>
+          <tr><td><strong>工程复用性</strong></td><td>可直接在第五篇 AVS、第六篇 DMC、第八篇内核裁剪前后一键跑出统一 JSON/CSV 账本</td><td>在目标板裁剪掉 BTF 后即刻失效</td></tr>
+        </tbody>
+      </table>
+
+      <h2 id="sec-5">5. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：为什么本板 <code>/proc/config.gz</code> 显示 <code>CONFIG_BPF=y</code>，却依然无法运行任何现代 eBPF 工具？</summary>
+        <div class="qa-body">
+          <code>CONFIG_BPF=y</code> 仅包含内核网络栈必需的经典 cBPF（Classic BPF）过滤引擎；现代 eBPF 程序加载依赖 <code>CONFIG_BPF_SYSCALL=y</code> 提供的 <code>bpf()</code> 系统调用，而本板默认配置为 <code># CONFIG_BPF_SYSCALL is not set</code>，且未开启 <code>CONFIG_DEBUG_INFO_BTF</code>，因此无 <code>/sys/kernel/btf/vmlinux</code>。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：在资源受限的嵌入式 Linux 6.1 板卡上，为什么盲目追求开启 BTF/eBPF 反而可能适得其反？</summary>
+        <div class="qa-body">
+          开启 <code>CONFIG_DEBUG_INFO_BTF</code> 不仅需要宿主机 <code>pahole</code> 并在链接时消耗数 GB 内存，还会让目标板内核常驻内存增加 4~6 MiB，违背嵌入式裁剪与快启目标；而系统自带的 <code>proc/sysfs + ftrace 静态 Tracepoint</code> 已经能在零内核膨胀前提下提供从毫秒宏观采样到微秒级跨层时间线的完整观测能力。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q3：什么情况下才真的值得在嵌入式平台开启 eBPF + CO-RE？</summary>
+        <div class="qa-body">
+          当面临每秒数十万次级的高频内核事件（例如复杂网络吞吐、海量小文件 I/O 延迟分布、线上不可重启环境的自定义内核态直方图聚合）且 <code>ftrace</code> 环形缓冲溢出或文本解析开销过高、同时板卡 RAM/Flash 裕量充足（如 ≥2 GiB RAM）时，开启 eBPF + CO-RE 才具有明确收益。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="07-02-ftrace与跨层时间线剖析.html">← 上一节：7.2 ftrace、静态 Tracepoint 与跨层时间线剖析</a>
+        <a href="07-04-自研内核观测工具FrameScope.html">下一节：7.4 自主研发可复用内核观测工具 FrameScope →</a>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>

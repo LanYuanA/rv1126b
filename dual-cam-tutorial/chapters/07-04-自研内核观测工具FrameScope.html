@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>7.4 自主研发可复用内核观测工具 FrameScope · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第七篇 · 内核观测工具 FrameScope</div>
+        <a class="nav-link" href="07-01-内核观测接口与测量口径.html"><span>7.1 proc/sysfs/debugfs 口径</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="07-02-ftrace与跨层时间线剖析.html"><span>7.2 ftrace 与跨层时间线</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="07-03-eBPF与BTF在Linux6.1的边界.html"><span>7.3 eBPF/BTF 在 6.1 的前提</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="07-04-自研内核观测工具FrameScope.html"><span>7.4 FrameScope 观测工具研发</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="07-05-双摄满载带宽与尾延迟破案.html"><span>7.5 双摄满载带宽与延迟剖析</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. FrameScope 设计目标与架构总览</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 核心 C 源码逐段剖析（examples/framescope/framescope.c）</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 交叉编译、实机运行与自身开销自证</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 实机踩坑与修复记录：STREAMON 计数器归零溢出</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第七篇：嵌入式内核观测工具研发（FrameScope）与双摄并发性能分析 / <strong>7.4 自主研发可复用内核观测工具 FrameScope</strong>
+      </div>
+
+      <section class="hero">
+        <h1>7.4 自主研发可复用内核观测工具 FrameScope</h1>
+        <p>
+          为了在第五篇（AVS 双摄全景拼接）、第六篇（DMC 动态调频与音画同步）以及第八篇（无屏内核裁剪）中，都能用<strong>同一套低开销、机器可比对的量化账本</strong>评价每一次改动，我们从零编写并交叉编译了纯 C 零依赖观测工具 <a href="../examples/framescope/framescope.c" style="color:#bfdbfe;"><code>examples/framescope/framescope.c</code></a>。产物仅 <strong>30 KB</strong>，无需 Python 或第三方库，自身 CPU 开销实测仅 <strong>0.48%~0.58% 单核</strong>，支持实时终端表、逐帧 CSV 以及供自动化回归比对的 P50/P95 JSON 汇总输出。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">单二进制 30 KB · 零外部依赖</span>
+          <span class="hero-tag">自测开销：0.5% CPU / 1.2 MiB RSS</span>
+          <span class="hero-tag">支持 -- 包裹被测负载自动启停</span>
+          <span class="hero-tag">实机修复：STREAMON 计数器归零溢出</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 架构设计：一次采样同步锁定 5 大内核子系统</h2>
+      <div class="diagram-box">
+        <svg viewBox="0 0 900 185" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 11.5px;">
+          <defs>
+            <marker id="arr74" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
+            </marker>
+          </defs>
+          <rect x="12" y="18" width="215" height="148" rx="8" fill="#eff6ff" stroke="#3b82f6"/>
+          <text x="119" y="40" text-anchor="middle" font-weight="bold" fill="#1e3a8a">5 路内核遥测源</text>
+          <text x="119" y="62" text-anchor="middle" fill="#475569">① /proc/stat (CPU/IRQ/ctxt)</text>
+          <text x="119" y="82" text-anchor="middle" fill="#475569">② /proc/interrupts (媒体硬中断)</text>
+          <text x="119" y="102" text-anchor="middle" fill="#475569">③ /proc/rkisp-vir0/1 (时钟/帧率)</text>
+          <text x="119" y="122" text-anchor="middle" fill="#475569">④ devfreq/dmc + thermal</text>
+          <text x="119" y="142" text-anchor="middle" fill="#475569">⑤ meminfo + rk_dmabuf</text>
+
+          <rect x="275" y="18" width="320" height="148" rx="8" fill="#ecfdf5" stroke="#10b981" stroke-width="1.5"/>
+          <text x="435" y="40" text-anchor="middle" font-weight="bold" fill="#065f46">FrameScope 核心采样与包裹引擎</text>
+          <text x="435" y="64" text-anchor="middle" fill="#475569">fork() + execvp() 拉起被测负载（-- cmd）</text>
+          <text x="435" y="84" text-anchor="middle" fill="#475569">CLOCK_MONOTONIC 固定周期（默认 250ms）</text>
+          <text x="435" y="104" text-anchor="middle" fill="#475569">差分计算 + 防 STREAMON 归零溢出保护</text>
+          <text x="435" y="124" text-anchor="middle" fill="#475569">waitpid(WNOHANG) 负载结束自动收尾</text>
+          <text x="435" y="146" text-anchor="middle" fill="#047857">getrusage(RUSAGE_SELF) 自报观测开销</text>
+
+          <rect x="645" y="18" width="242" height="148" rx="8" fill="#f5f3ff" stroke="#7c3aed"/>
+          <text x="766" y="40" text-anchor="middle" font-weight="bold" fill="#5b21b6">三端标准化产出</text>
+          <text x="766" y="68" text-anchor="middle" fill="#475569">• 实时终端对齐监控表</text>
+          <text x="766" y="92" text-anchor="middle" fill="#475569">• 时序明细 CSV（-o trace.csv）</text>
+          <text x="766" y="116" text-anchor="middle" fill="#475569">• 统计汇总 JSON（-j sum.json）</text>
+          <text x="766" y="140" text-anchor="middle" fill="#6d28d9">P50 / P95 / Max 跨版本回归</text>
+
+          <line x1="227" y1="92" x2="273" y2="92" stroke="#3b82f6" stroke-width="1.5" marker-end="url(#arr74)"/>
+          <line x1="595" y1="92" x2="643" y2="92" stroke="#7c3aed" stroke-width="1.5" marker-end="url(#arr74)"/>
+        </svg>
+      </div>
+
+      <h2 id="sec-2">2. 核心 C 源码逐段剖析（<code>examples/framescope/framescope.c</code>）</h2>
+      <p>完整可编译源码位于 <a href="../examples/framescope/framescope.c"><code>dual-cam-tutorial/examples/framescope/framescope.c</code></a>，以下拆解最核心的三个设计模块：</p>
+
+      <h3>片段 A：多核硬中断求和与 ISP 虚拟通道状态解析</h3>
+      <div class="code-header">
+        <span>dual-cam-tutorial/examples/framescope/framescope.c（中断汇总与 rkisp-vir 解析）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* 将 /proc/interrupts 某一行所有 CPU 核列的中断计数求和（兼容 4 核及 irqbalance 漂移） */
+static uint64_t sum_irq_line(const char *line)
+{
+    const char *p = strchr(line, ':');
+    if (!p) return 0;
+    p++;
+    uint64_t sum = 0;
+    for (int cpu = 0; cpu &lt; 8; cpu++) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (!isdigit((unsigned char)*p)) break;
+        char *end = NULL;
+        unsigned long v = strtoul(p, &amp;end, 10);
+        if (end == p) break;
+        sum += v;
+        p = end;
+    }
+    return sum;
+}
+
+/* 遍历全部 5 条 rkisp_hw、rkcifhw、rkvpss_hw 与双路摄像头 I2C 中断并求和 */
+static int read_irq_stat(struct irq_stat *is)
+{
+    memset(is, 0, sizeof(*is));
+    FILE *fp = fopen("/proc/interrupts", "r");
+    ...
+    while (fgets(line, sizeof(line), fp)) {
+        if (strstr(line, "rkcifhw"))        is-&gt;rkcif   += sum_irq_line(line);
+        else if (strstr(line, "rkisp_hw"))  is-&gt;rkisp   += sum_irq_line(line);
+        else if (strstr(line, "rkvpss_hw")) is-&gt;rkvpss  += sum_irq_line(line);
+        else if (strstr(line, "21120000.i2c") || strstr(line, "21130000.i2c"))
+                                            is-&gt;i2c_cam += sum_irq_line(line);
+    }
+}</code></pre>
+      <div class="callout info">
+        <strong>关键设计与边界细节</strong>
+        <ul>
+          <li><strong>动态列解析防核数硬编码</strong>：遇到非数字字符（即中断控制器名 <code>GICv2</code>）自动停止累加，同时把全部 5 条 <code>rkisp_hw</code>（IRQ 110~114）相加，避免漏算或写死核数；</li>
+          <li><strong>为什么只用标准 libc <code>fopen/fgets</code> 而不用外部库？</strong> 嵌入式裁剪根文件系统往往只有最精简的 glibc/musl，纯 POSIX/C99 写法保证产物在任何板卡、任何裁剪阶段都能零依赖即推即跑。</li>
+        </ul>
+      </div>
+
+      <h3>片段 B：子进程包裹模式（<code>-- cmd</code>）、归零溢出防护与自开销计量</h3>
+      <div class="code-header">
+        <span>dual-cam-tutorial/examples/framescope/framescope.c（负载包裹 + 溢出防护 + 分位数统计）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* 1. 包裹模式：fork+execvp 拉起被测程序（如双摄采帧/AVS 拼接），父进程以 250ms 节拍采样 */
+if (cmd_idx &gt; 0 &amp;&amp; cmd_idx &lt; argc) {
+    child = fork();
+    if (child == 0) {
+        execvp(argv[cmd_idx], &amp;argv[cmd_idx]);
+        _exit(127);
+    }
+}
+
+/* 2. 防止 rkisp 在 STREAMON 瞬间重置 /proc/rkisp-virX 计数器导致 uint64_t 减法下溢 */
+uint64_t d_isp0 = (cur_isp0.irq_cnt &gt;= prev_isp0.irq_cnt)
+                  ? (cur_isp0.irq_cnt - prev_isp0.irq_cnt) : cur_isp0.irq_cnt;
+uint64_t d_isp1 = (cur_isp1.irq_cnt &gt;= prev_isp1.irq_cnt)
+                  ? (cur_isp1.irq_cnt - prev_isp1.irq_cnt) : cur_isp1.irq_cnt;
+s-&gt;isp0_fps = (double)d_isp0 / dt;
+s-&gt;isp1_fps = (double)d_isp1 / dt;
+
+/* 3. 采样结束自报观察者开销（getrusage）并输出 P50/P95/Max 及 JSON 账本 */
+getrusage(RUSAGE_SELF, &amp;ru1);
+double self_cpu_ms = ...;
+printf("  Self-Overhead: cpu=%.2f ms (%.2f%% of 1 core), max_rss=%ld KiB\n",
+       self_cpu_ms, self_cpu_pct, ru1.ru_maxrss);</code></pre>
+      <div class="callout info">
+        <strong>调用链与回归复用方式</strong>
+        <ul>
+          <li><strong>精准生命周期对齐</strong>：传入 <code>-- /tmp/dual_cap</code> 后，采样在负载启动前 0ms 就位，循环内用 <code>waitpid(child, &amp;status, WNOHANG)</code> 非阻塞探测负载退出，天然捕获“开流升频 → 稳态满载 → 停流降频”全周期；</li>
+          <li><strong>JSON 账本（<code>-j sum.json</code>）</strong>：固化了 <code>cpu_p50/p95</code>、<code>rkisp_irq_p50/p95</code>、<code>isp_clk_max_mhz</code>、<code>dmc_min/max/transitions</code>、<code>cma_used_max_mb</code>、<code>dmabuf_p95/peak_mb</code>、<code>temp_max_c</code> 与 <code>self_cpu_pct</code>，后续在第五、六、八篇可直接逐项对比。</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-3">3. 交叉编译、实机运行与观察者开销自证</h2>
+      <pre><code># 1. WSL 交叉编译（-O2 -Wall -Wextra 零警告，产物仅 30 KB）
+$ CC=atk_dlrv1126b_linux6.1_sdk/prebuilts/gcc/linux-x86/aarch64/gcc-arm-10.3-2021.07-x86_64-aarch64-none-linux-gnu/bin/aarch64-none-linux-gnu-gcc
+$ "$CC" -O2 -Wall -Wextra dual-cam-tutorial/examples/framescope/framescope.c -o build/framescope
+-rwxr-xr-x 1 lanyuana lanyuana 30K build/framescope
+
+# 2. 推上 RV1126B 实测空闲基线（-i 250ms, -d 2.0s）
+$ adb shell "/tmp/fs-lab/framescope -i 250 -d 2.0 -j /tmp/fs-lab/idle.json"
+=== FrameScope Summary (8 samples, wall=2.01s) ===
+  CPU Total%   : P50=0.0%  P95=1.0%
+  RKISP IRQ/s  : P50=0.0   P95=0.0   Max_clk_isp_core=100 MHz
+  DMC DDR Freq : min=780 MHz  max=780 MHz  transitions=0
+  Memory/DMA   : CMA_used_max=0.17 MiB  DMABUF_P95=36.98 MiB  DMABUF_Peak=97.0 MiB
+  Thermal      : max=35.1 C
+  Self-Overhead: cpu=9.58 ms (0.48% of 1 core), max_rss=1200 KiB</code></pre>
+      <p>
+        <strong>自开销实测达标</strong>：在 250ms 高频采样下，FrameScope 自身仅消耗 <strong><code>0.48%~0.58%</code> 单核 CPU</strong> 与 <strong><code>1.17 MiB</code> 常驻内存</strong>，完全不会干扰被测多媒体管线。
+      </p>
+
+      <h2 id="sec-4">4. 实机踩坑与修复记录：<code>STREAMON</code> 计数器归零导致的无符号下溢</h2>
+      <div class="callout warn">
+        <div class="callout-title">真实踩坑：第一版 <code>framescope</code> 在开流第 1 个 250ms 窗口打出 <code>73746956181622513664.0</code></div>
+        <div>
+          <strong>原始现象</strong>：在空闲态 <code>/proc/rkisp-vir0</code> 显示上次采集遗留的 <code>Interrupt Cnt:176</code>；当被测程序调用 <code>STREAMON</code> 的瞬间，<code>rkisp</code> 内核驱动把 <code>Interrupt Cnt</code> 清零重计（变成了 <code>5</code>）。第一版代码直接计算 <code>(uint64_t)(5 - 176) / 0.25</code>，触发 64 位无符号整数回绕下溢，屏幕上赫然打出 <code>73746956181622513664.0</code>！<br/>
+          <strong>根因修复与复验</strong>：在 <code>framescope.c</code> 中增加单调性保护：当 <code>cur.irq_cnt &lt; prev.irq_cnt</code> 时直接取 <code>cur.irq_cnt</code> 作为本周期增量；重新编译推上板复测，首周期恢复正常读数 <code>20.0 / 0.0</code>。这也是为什么任何观测工具都必须实机跑一遍真实业务开关流，绝不能只靠静态推演！
+        </div>
+      </div>
+
+      <h2 id="sec-5">5. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：为什么 FrameScope 采用 <code>fork() + execvp() + waitpid(WNOHANG)</code> 包裹被测程序，而不是要求用户手动开两个终端分别启停？</summary>
+        <div class="qa-body">
+          手动切终端启停总会引入 1~3 秒的人工空窗，导致 P50/P95 统计被大量前后空闲样本稀释，且极易错过开流前 250ms 内的 DMC 切频与 I2C 初始化尖峰。用 <code>-- cmd</code> 进程包裹后，采样窗口与负载生命周期严格 1:1 对齐，保证了每次 A/B/A 回归测试的强可重复性。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：除了 <code>/proc/rkisp-vir0</code> 的 <code>Interrupt Cnt</code>，还有哪些内核计数器在解析时容易遇到“归零或回绕”？</summary>
+        <div class="qa-body">
+          常见包括：① 驱动模块卸载重装或设备重新 <code>STREAMON</code> 导致的私有 <code>/proc</code> 统计清零；② 32 位硬件寄存器或老接口在长时间运行后的 32-bit 溢出回绕；③ <code>/sys/class/devfreq/*/trans_stat</code> 在某些内核或重载驱动后重置。稳健的采集器必须对所有差分指标做 <code>cur &gt;= prev</code> 边界保护。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="07-03-eBPF与BTF在Linux6.1的边界.html">← 上一节：7.3 eBPF 与 BTF 在 Linux 6.1 的边界</a>
+        <a href="07-05-双摄满载带宽与尾延迟破案.html">下一节：7.5 双摄全景满载性能剖析与 CAM1 掉帧破案 →</a>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>

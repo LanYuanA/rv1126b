@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>7.1 内核观测接口与测量口径：proc/sysfs/debugfs 与 CMA/DMA-BUF · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第七篇 · 内核观测工具 FrameScope</div>
+        <a class="nav-link active" href="07-01-内核观测接口与测量口径.html"><span>7.1 proc/sysfs/debugfs 口径</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="07-02-ftrace与跨层时间线剖析.html"><span>7.2 ftrace 与跨层时间线</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="07-03-eBPF与BTF在Linux6.1的边界.html"><span>7.3 eBPF/BTF 在 6.1 的前提</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="07-04-自研内核观测工具FrameScope.html"><span>7.4 FrameScope 观测工具研发</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="07-05-双摄满载带宽与尾延迟破案.html"><span>7.5 双摄满载带宽与延迟剖析</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. 为什么要先造“听诊器”再做拼接与裁剪？</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. Linux 三大伪文件系统与核心指标口径</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 回归 RV1126B：全链路观测路径实测地图</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 常见统计错觉与测量工程铁律</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第七篇：嵌入式内核观测工具研发（FrameScope）与双摄并发性能分析 / <strong>7.1 内核观测接口与测量口径</strong>
+      </div>
+
+      <section class="hero">
+        <h1>7.1 内核观测接口与测量口径：proc/sysfs/debugfs 与 CMA/DMA-BUF</h1>
+        <p>
+          第四篇 4.4 节实测结束时，我们留下了一个真实悬案：双路 4K 并发采帧时，即使收帧线程不做任何像素计算，CAM0 跑在 <code>29.0 fps</code>，CAM1（<code>rkisp-vir1</code>）却掉帧到了 <code>21~23 fps</code>。如果靠猜去调优（改 CPU 亲和度、改 DDR 频率、改 CMA 大小），不仅南辕北辙，后续做第五篇 AVS 拼接与第八篇无屏内核裁剪时更会失去量化基准。本篇先把嵌入式内核“听诊器”<strong>FrameScope</strong> 造出来——本节打通 Linux 三大伪文件系统（<code>procfs</code> / <code>sysfs</code> / <code>debugfs</code>）的底层语义、精确测量口径与本板 RV1126B 实测观测地图。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">procfs / sysfs / debugfs</span>
+          <span class="hero-tag">CMA vs IOMMU DMA-BUF 口径</span>
+          <span class="hero-tag">DMC / cpufreq / rkisp-vir 节点</span>
+          <span class="hero-tag">实机验证：全部路径逐一核实</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 工程方法论：为什么要先造观测工具，再做拼接、调频与内核裁剪？</h2>
+      <p>
+        在嵌入式音视频系统中，一帧 4K 画面从 Sensor 走到网络推流，先后跨越 <strong>MIPI D-PHY → RKCIF → DDR → RKISP → RKVPSS/AVS → VENC → Socket/磁盘</strong>，涉及 CPU 调度、硬中断/软中断、IOMMU 页表、DDR 带宽（DMC）和片上热功耗（Thermal）五条耦合链路。缺乏统一观测工具时，性能排错往往陷入“盲人摸象”：
+      </p>
+      <ul>
+        <li>看 <code>top</code> 显示 CPU 只有 3%，就误以为系统很闲——其实硬件 ISP 时钟或 DDR 带宽已经顶满；</li>
+        <li>看 <code>free</code> 显示 <code>MemFree</code> 剩很少，就误以为内存泄漏——其实是 Linux Page Cache 缓存；</li>
+        <li>裁剪完内核后只说“感觉启动快了、内存省了”，没有同负载、同口径的 <strong>A/B/A 量化账本</strong>，完全无法证明优化是否带来隐蔽回退（例如关错配置导致 DMC 不升频或 IRQ 暴涨）。</li>
+      </ul>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 900 200" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 11.5px;">
+          <defs>
+            <marker id="arr71" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
+            </marker>
+          </defs>
+          <rect x="12" y="18" width="200" height="162" rx="8" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.4"/>
+          <text x="112" y="42" text-anchor="middle" font-weight="bold" fill="#1e3a8a">① procfs (/proc)</text>
+          <text x="112" y="64" text-anchor="middle" fill="#475569">/proc/stat (CPU/IRQ/ctxt)</text>
+          <text x="112" y="84" text-anchor="middle" fill="#475569">/proc/interrupts (硬中断)</text>
+          <text x="112" y="104" text-anchor="middle" fill="#475569">/proc/meminfo (CMA/Avail)</text>
+          <text x="112" y="124" text-anchor="middle" fill="#475569">/proc/rkisp-vir0 / vir1</text>
+          <text x="112" y="144" text-anchor="middle" fill="#475569">/proc/rk_dmabuf/{size,peak}</text>
+          <text x="112" y="166" text-anchor="middle" fill="#1d4ed8">低开销轮询 · 生产常驻可用</text>
+
+          <rect x="234" y="18" width="200" height="162" rx="8" fill="#ecfdf5" stroke="#10b981" stroke-width="1.4"/>
+          <text x="334" y="42" text-anchor="middle" font-weight="bold" fill="#065f46">② sysfs (/sys)</text>
+          <text x="334" y="68" text-anchor="middle" fill="#475569">devfreq/dmc/cur_freq</text>
+          <text x="334" y="88" text-anchor="middle" fill="#475569">devfreq/dmc/trans_stat</text>
+          <text x="334" y="108" text-anchor="middle" fill="#475569">devfreq/22000000.npu</text>
+          <text x="334" y="128" text-anchor="middle" fill="#475569">cpufreq/scaling_cur_freq</text>
+          <text x="334" y="148" text-anchor="middle" fill="#475569">thermal_zone0/temp</text>
+          <text x="334" y="166" text-anchor="middle" fill="#047857">强结构化 · 一文件一数值</text>
+
+          <rect x="456" y="18" width="200" height="162" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.4"/>
+          <text x="556" y="42" text-anchor="middle" font-weight="bold" fill="#92400e">③ debugfs &amp; tracefs</text>
+          <text x="556" y="68" text-anchor="middle" fill="#475569">/sys/kernel/debug/clk</text>
+          <text x="556" y="88" text-anchor="middle" fill="#475569">/sys/kernel/debug/gpio</text>
+          <text x="556" y="108" text-anchor="middle" fill="#475569">/sys/kernel/debug/tracing</text>
+          <text x="556" y="128" text-anchor="middle" fill="#475569">v4l2 / vb2 / irq / devfreq</text>
+          <text x="556" y="148" text-anchor="middle" fill="#475569">微秒级跨层事件时间线</text>
+          <text x="556" y="166" text-anchor="middle" fill="#b45309">按需抓取 · 查微秒级根因</text>
+
+          <rect x="688" y="34" width="200" height="130" rx="8" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.6"/>
+          <text x="788" y="62" text-anchor="middle" font-weight="bold" fill="#5b21b6">FrameScope 统一汇总</text>
+          <text x="788" y="84" text-anchor="middle" fill="#475569">单二进制 30 KB · &lt;0.6% CPU</text>
+          <text x="788" y="104" text-anchor="middle" fill="#475569">实时表 + CSV + JSON 账本</text>
+          <text x="788" y="124" text-anchor="middle" fill="#475569">P50 / P95 / Max 统计</text>
+          <text x="788" y="144" text-anchor="middle" fill="#6d28d9">支撑 AVS / DMC / 裁剪回归</text>
+
+          <line x1="212" y1="98" x2="232" y2="98" stroke="#64748b" marker-end="url(#arr71)"/>
+          <line x1="434" y1="98" x2="454" y2="98" stroke="#64748b" marker-end="url(#arr71)"/>
+          <line x1="656" y1="98" x2="686" y2="98" stroke="#7c3aed" stroke-width="1.6" marker-end="url(#arr71)"/>
+        </svg>
+      </div>
+
+      <h2 id="sec-2">2. Linux 三大伪文件系统与核心指标的精确计算口径</h2>
+      <table>
+        <thead>
+          <tr><th>伪文件系统</th><th>内核设计定位</th><th>核心指标与必须注意的计算口径</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong><code>procfs</code>（<code>/proc</code>）</strong></td>
+            <td>早期进程与内核全局统计快照（由 <code>seq_file</code> 按需动态生成，不占磁盘）</td>
+            <td>
+              • <strong><code>/proc/stat</code></strong>：第 1 行 <code>cpu</code> 的 8 列都是自开机起的累计 <code>jiffies</code>（<code>user nice sys idle iowait irq softirq steal</code>），必须取<strong>相邻两次采样差值</strong>算 <code>CPU% = (Δtotal - Δidle) / Δtotal</code>；<code>ctxt</code> 差值除以 <code>Δt</code> 即系统上下文切换速率（次/秒）。<br/>
+              • <strong><code>/proc/meminfo</code></strong>：严禁拿 <code>MemFree</code> 判断内存是否够用！应看 <strong><code>MemAvailable</code></strong>（包含了可回收 Page Cache 与 Slab）；CMA 消耗应算 <code>CmaTotal - CmaFree</code>。<br/>
+              • <strong><code>/proc/interrupts</code></strong>：每行按 CPU 核分列累计硬中断数，采样需把多核计数求和再求 <code>Δ/Δt</code>。
+            </td>
+          </tr>
+          <tr>
+            <td><strong><code>sysfs</code>（<code>/sys</code>）</strong></td>
+            <td>与 Linux 设备模型（<code>kobject</code>）1:1 绑定的稳定 ABI，遵循“一文件一值”原则</td>
+            <td>
+              • <strong><code>/sys/class/devfreq/dmc/cur_freq</code></strong>：单位 Hz（本板 <code>780000000</code> = 780 MHz，满载升至 <code>1332000000</code> = 1332 MHz）；<code>trans_stat</code> 给出各频点跳转次数与毫秒驻留时间。<br/>
+              • <strong><code>/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq</code></strong>：注意单位是 <strong>kHz</strong>（<code>1608000</code> = 1608 MHz）而非 Hz！<br/>
+              • <strong><code>/sys/class/thermal/thermal_zone0/temp</code></strong>：单位毫摄氏度（<code>34630</code> = 34.63 °C）。
+            </td>
+          </tr>
+          <tr>
+            <td><strong><code>debugfs</code> / <code>tracefs</code></strong></td>
+            <td>内核开发者调试与高频事件追踪接口（非稳定 ABI，生产裁剪可关闭）</td>
+            <td>
+              • <code>/sys/kernel/debug/clk/clk_summary</code> 查看完整时钟树；<br/>
+              • <code>/sys/kernel/debug/tracing/</code>（本板挂载的 <code>tracefs</code>）支持静态 Tracepoint 与函数图追踪（7.2 节详讲）。
+            </td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2 id="sec-3">3. 回归项目：RV1126B 板端全部观测节点实机核验</h2>
+      <p>
+        在写一行观测工具代码之前，必须先在目标板上逐项验证路径是否存在、单位是什么、空闲态基线值是多少。以下是本板 RV1126B（Linux 6.1.141）实机只读勘察输出：
+      </p>
+      <div class="code-header">
+        <span>RV1126B 实机观测接口基线核验（空闲态）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code># 1. 内存、CMA 与 Rockchip DMA-BUF 专属统计
+$ grep -E 'MemTotal|MemAvailable|CmaTotal|CmaFree' /proc/meminfo
+MemTotal:         992856 kB      # 总可用物理内存 ~970 MiB
+MemAvailable:     831196 kB      # 当前可用 ~812 MiB
+CmaTotal:          49152 kB      # 预留 CMA 48 MiB
+CmaFree:           48976 kB      # 空闲 CMA 仅用了 0.17 MiB！
+
+$ cat /proc/rk_dmabuf/size /proc/rk_dmabuf/peak
+Total: 37872 KiB                 # 当前活跃 DMA-BUF 37.0 MiB（主要是 rkaiq_3A_server/ISP 内部缓冲）
+Peak: 97 MiB                     # 历史峰值 97 MiB（双路 4K 并发时达到！）
+
+# 2. DMC (DDR 动态调频) 频点档位与跳转统计
+$ cat /sys/class/devfreq/dmc/available_frequencies
+324000000 528000000 780000000 1332000000
+$ cat /sys/class/devfreq/dmc/cur_freq /sys/class/devfreq/dmc/governor
+780000000
+dmc_ondemand
+
+# 3. 媒体核心硬中断号映射（/proc/interrupts）
+IRQ  97: 21120000.i2c  (CAM0 I2C3)
+IRQ  98: 21130000.i2c  (CAM1 I2C4)
+IRQ 100: rkaiisp_hw    (AI ISP)
+IRQ 101: rkcifhw       (RKCIF 接收引擎)
+IRQ 110~114: rkisp_hw  (RKISP 5 条硬件中断线！统计必须求和)
+IRQ 115~116: rkvpss_hw (RKVPSS 2 条硬件中断线)
+
+# 4. ISP 虚拟通道状态（/proc/rkisp-vir0 &amp; /proc/rkisp-vir1）
+rkisp-vir0 ISP:0xb0 Version:v03.02.00
+clk_isp_core 100000000           # 空闲降频至 100 MHz，开流自动拉升到 500 MHz
+Interrupt  Cnt:176 ErrCnt:0</code></pre>
+      <div class="callout info">
+        <strong>实机勘察直接打破两个常见认知误区</strong>
+        <ul>
+          <li><strong>误区 1：“双摄 4K 肯定把 48 MiB CMA 吃爆了”</strong>——实测打脸！双路 4K 满载时 DMA-BUF 峰值飙到 <strong><code>97.1 MiB</code></strong>，但 <code>CmaTotal - CmaFree</code> 始终只有 <strong><code>0.17 MiB</code></strong>！原因正是第二、三篇学过的 <strong><code>&amp;rkisp_mmu</code>（IOMMU SG 离散映射）</strong>：几乎全部 4K 帧缓冲都是从普通系统内存散页分配再由 IOMMU 拼成连续 IOVA，几乎不碰 48 MiB CMA 池！</li>
+          <li><strong>误区 2：“查 <code>rkisp_hw</code> 中断数只抓第一行 <code>IRQ 110</code> 就行”</strong>——实测 <code>/proc/interrupts</code> 中 <code>rkisp_hw</code> 横跨 <strong>5 条中断线（IRQ 110~114）</strong>，分别对应 ISP 主链路、MI DMA 输出、3A 统计等不同硬件子单元，并且会被 <code>irqbalance</code> 分配到不同 CPU 核心；工具统计必须将全部 <code>rkisp_hw</code> 行跨所有 CPU 列求和。</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-4">4. 科学性能观测的四条测量铁律</h2>
+      <ol>
+        <li><strong>测量必须汇报观察者自身开销（Self-Overhead）</strong>：观测工具本身也在消耗 CPU 与内存。如果一个采样脚本每 50ms 调一次 Python 或 <code>awk</code> 衍生十几个子进程，它自己就能吃掉 20% CPU 并扭曲 <code>ctxt/s</code>。因此 FrameScope 采用纯 C 单进程直接 <code>open/read</code>，必须自报 <code>getrusage()</code> CPU 占比与 RSS。</li>
+        <li><strong>不能只看均值，必须同时看 P50 / P95 / Max</strong>：视频丢帧和音画卡顿永远不是由“平均延迟”引起的，而是由 <strong>P95/P99 尾延迟毛刺</strong>（例如 DMC 切频停顿、页回收抖动或中断风暴）触发的。</li>
+        <li><strong>必须记录“开流重置计数器”等边界特性</strong>：例如实机验证发现，<code>/proc/rkisp-vir0</code> 的 <code>Interrupt Cnt</code> 每次 <code>STREAMON</code> 会归零；统计脚本若直接做无符号整数减法会瞬间溢出成 <code>1.8×10¹⁹</code>，必须在工具里显式防护。</li>
+        <li><strong>A/B/A 回归原则</strong>：对比任何优化（如第八篇裁剪内核）时，必须在相同分辨率、相同场景光照、相同预热帧数下跑“基线 A → 优化 B → 回退复核 A”，杜绝环境漂移干扰。</li>
+      </ol>
+
+      <h2 id="sec-5">5. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：为什么判断嵌入式 Linux 内存是否紧张要看 <code>MemAvailable</code> 而不是 <code>MemFree</code>？本板双摄 4K 时为什么 DMA-BUF 占了 97 MiB 而 CMA 只用了 0.17 MiB？</summary>
+        <div class="qa-body">
+          Linux 会把暂时空闲的物理内存积极用作文件页缓存（Page Cache）加速读写，这部分内存记在已用里导致 <code>MemFree</code> 看起来很小，但一旦应用申请内存即可瞬间回收，因此 <code>MemAvailable</code> 才反映真实可用余量。至于本板 DMA-BUF 占 97 MiB 而 CMA 仅用 0.17 MiB，是因为设备树启用了 <code>&amp;rkcif_mmu</code>、<code>&amp;rkisp_mmu</code>、<code>&amp;rkvpss_mmu</code>，驱动走 <code>vb2_dma_sg</code> 从普通分散物理页分配大帧缓冲并由 IOMMU 映射为连续 IOVA，无需占用稀缺的物理连续 CMA 池。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：<code>/proc/stat</code> 里的 CPU 时间计数为什么不能单次读取就得出当前 CPU 利用率？</summary>
+        <div class="qa-body">
+          <code>/proc/stat</code> 第一行记录的是系统自开机以来的累计时钟节拍（jiffies）。单次读取算出来的是“开机至今的平均占用率”，对瞬时负载毫无意义；必须间隔 <code>Δt</code> 读取两次，对 <code>user/sys/idle/irq/softirq</code> 各项求差值，才能得出该采样窗口内的真实瞬时 CPU 利用率及硬/软中断占比。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q3：读取 <code>/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq</code> 与 <code>/sys/class/devfreq/dmc/cur_freq</code> 时最容易踩什么单位坑？</summary>
+        <div class="qa-body">
+          Linux <code>cpufreq</code> 暴露的频率单位是 <strong>kHz</strong>（例如 <code>1608000</code> 表示 1608 MHz，需除以 1000），而 <code>devfreq</code> 暴露的频率单位是 <strong>Hz</strong>（例如 <code>1332000000</code> 表示 1332 MHz，需除以 1,000,000），<code>thermal_zone</code> 温度单位是 <strong>m°C</strong>（需除以 1000）。写观测工具时必须按子系统分别换算并标注明确单位。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="04-06-进阶-单路多流与动态照片.html">← 上一篇：4.6 [进阶] 单路多流与动态照片</a>
+        <a href="07-02-ftrace与跨层时间线剖析.html">下一节：7.2 ftrace、静态 Tracepoint 与跨层时间线剖析 →</a>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>
