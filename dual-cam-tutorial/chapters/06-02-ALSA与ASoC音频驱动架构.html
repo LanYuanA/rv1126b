@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>6.2 ALSA 与 ASoC 三层音频驱动架构 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第六篇 · DMC 调频与音画同步</div>
+        <a class="nav-link" href="06-01-devfreq与RockchipDMC调频.html"><span>6.1 devfreq 与 Rockchip DMC</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="06-02-ALSA与ASoC音频驱动架构.html"><span>6.2 ALSA / ASoC 三层音频驱动</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="06-03-音频采集编码与PTS音画同步.html"><span>6.3 AI/AENC 与 PTS 音画同步</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. 音频基础与 Linux ALSA 环形缓冲（period / hw_ptr / xrun）</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 嵌入式 ASoC 三层解耦：Machine / Platform / Codec</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 本板设备树与三层驱动源码逐段剖析（ES8389 + SAI0）</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. RV1126B 实机核验：/proc/asound、DAPM、Mixer 与 48 kHz 实录</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第六篇：DMC 驱动、DDR 动态调频与音频驱动 / 音视频同步 / <strong>6.2 ALSA 与 ASoC 三层音频驱动架构</strong>
+      </div>
+
+      <section class="hero">
+        <h1>6.2 ALSA 与 ASoC 三层音频驱动架构（Machine / Platform / Codec）</h1>
+        <p>
+          摄像头子系统有 V4L2 + Media Controller 来解耦“Sensor / D-PHY / ISP”，音频子系统同样面临“几十款 SoC × 上百款音频编解码芯片”的组合爆炸问题。Linux 嵌入式音频用 <strong>ALSA（Advanced Linux Sound Architecture）</strong> 统一用户态 PCM/Mixer 接口，再在底层用 <strong>ASoC（ALSA System on Chip）</strong> 将声卡拆成 <strong>Machine、Platform（CPU DAI + DMA）、Codec</strong> 三层独立驱动。本节结合 RV1126B 实机在役声卡 <strong><code>card 0: rockchip-es8390</code>（<code>20960000.sai</code> + <code>es8389.5-0011</code>）</strong> 的真实设备树、三层内核源码与实机录音数据，把嵌入式音频全链路彻底讲透。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">实机声卡：rockchip-es8390 (I2C5 0x11)</span>
+          <span class="hero-tag">CPU DAI：20960000.sai (I2S · 12.288 MHz)</span>
+          <span class="hero-tag">三层源码：multicodecs / sai / es8389</span>
+          <span class="hero-tag">实测：48 kHz S16_LE 0 xrun 录采</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 音频硬件接口与 Linux ALSA 环形缓冲原理</h2>
+      <p>
+        在看内核代码前，先把音频硬件信号和 ALSA 缓冲区最容易混淆的 4 个核心概念理清楚：
+      </p>
+      <ul>
+        <li><strong>I2S 四线时序（本板 <code>sai0</code> ↔ <code>es8390</code>）</strong>：
+          <ul>
+            <li><strong><code>MCLK</code>（主时钟）</strong>：给 Codec 内部 ADC/DAC 过采样提供基准，本板配置 <code>rockchip,mclk-fs = &lt;256&gt;</code>，48 kHz 采样率下实测 <code>MCLK = 256 × 48,000 = 12.288 MHz</code>；</li>
+            <li><strong><code>SCLK / BCLK</code>（位时钟）</strong>：逐位移出采样点，<code>48 kHz × 2 声道 × 16 bit = 1.536 MHz</code>；</li>
+            <li><strong><code>LRCK / WS</code>（帧同步时钟）</strong>：高/低电平区分左右声道，频率等于采样率 <code>48 kHz</code>；</li>
+            <li><strong><code>SDI / SDO</code>（串行数据线）</strong>：<code>SDI0</code> 把 ES8389 采集的麦克风 PCM 送进 SoC，<code>SDO0</code> 把 SoC 的播放 PCM 送往耳机/扬声器。</li>
+          </ul>
+        </li>
+        <li><strong>ALSA 字符设备节点（主设备号 116）</strong>：本板实机 <code>/dev/snd/</code> 下包含 <code>controlC0</code>（混音器音量/通路开关）、<code>pcmC0D0c</code>（声卡 0 设备 0 <strong>Capture 录音</strong>）和 <code>pcmC0D0p</code>（<strong>Playback 播放</strong>）。</li>
+        <li><strong>环形 DMA 缓冲（<code>buffer_size</code>、<code>period_size</code>、<code>hw_ptr</code>、<code>appl_ptr</code> 与 <code>XRUN</code>）</strong>：
+          ALSA 在内存中开辟一块连续 DMA 环形缓冲（大小 <code>buffer_size</code>，例如 <code>4096</code> 帧），均匀切成若干个 <strong>周期（<code>period_size</code>，例如 <code>1024</code> 帧，共 4 个 period）</strong>。
+          <ul>
+            <li><strong>录音（Capture）</strong>：DMA 硬件每写满 1 个 <code>period</code>（<code>1024 / 48000 = 21.33 ms</code>）就发一次中断（本板 <code>IRQ 60: 20b80000.dma-controller</code>），推进硬件指针 <code>hw_ptr</code> 并唤醒用户态 <code>snd_pcm_readi()</code>；用户态读走数据推进应用指针 <code>appl_ptr</code>。</li>
+            <li><strong><code>XRUN（Overrun / Underrun）</code></strong>：如果用户态线程卡顿超过 <code>buffer_size</code>（85.3 ms）没来读，<code>hw_ptr</code> 绕一圈追上并覆盖 <code>appl_ptr</code>，即发生 <strong>Overrun（录音丢音爆音）</strong>；播放方向反之叫 <strong>Underrun</strong>。缩短 <code>period_size</code> 能降延迟，但会加大中断频率和 XRUN 风险。</li>
+          </ul>
+        </li>
+      </ul>
+
+      <h2 id="sec-2">2. 嵌入式 ASoC 三层解耦：Machine / Platform / Codec</h2>
+      <p>
+        标准桌面 ALSA 驱动把控制器和编解码器写在一个文件里；但嵌入式板子上，同一颗 RV1126B 既可以外挂 Everest ES8389/ES8390，也可以用片内 <code>audio_codec</code> 或外挂 PDM 麦阵。ASoC 通过 <strong><code>snd_soc_dai_link</code>（数字音频接口链）</strong> 把驱动解耦成互相独立的三层：
+      </p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 900 220" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 11.5px;">
+          <defs>
+            <marker id="arr62" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
+            </marker>
+          </defs>
+          <!-- Machine Layer -->
+          <rect x="20" y="14" width="860" height="54" rx="8" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.5"/>
+          <text x="450" y="36" text-anchor="middle" font-weight="bold" fill="#1e3a8a">① Machine 层（板级胶水）：sound/soc/rockchip/rockchip_multicodecs.c</text>
+          <text x="450" y="56" text-anchor="middle" fill="#475569">解析 DTS es8390-sound · 组装 snd_soc_dai_link（绑定 CPU + Platform + Codec）· 管理耳机插入检测与功放 GPIO</text>
+
+          <!-- Platform Layer -->
+          <rect x="20" y="96" width="405" height="106" rx="8" fill="#ecfdf5" stroke="#10b981" stroke-width="1.5"/>
+          <text x="222" y="118" text-anchor="middle" font-weight="bold" fill="#065f46">② Platform 层（SoC 端）：rockchip_sai.c</text>
+          <rect x="38" y="130" width="175" height="58" rx="6" fill="#ffffff" stroke="#059669"/>
+          <text x="125" y="152" text-anchor="middle" font-weight="bold" fill="#065f46">CPU DAI (20960000.sai)</text>
+          <text x="125" y="172" text-anchor="middle" font-size="10.5" fill="#475569">I2S/TDM 寄存器与 MCLK</text>
+          <rect x="232" y="130" width="175" height="58" rx="6" fill="#ffffff" stroke="#059669"/>
+          <text x="319" y="152" text-anchor="middle" font-weight="bold" fill="#065f46">PCM DMA (dmaengine)</text>
+          <text x="319" y="172" text-anchor="middle" font-size="10.5" fill="#475569">IRQ 60 · 环形缓冲搬运</text>
+
+          <!-- Codec Layer -->
+          <rect x="475" y="96" width="405" height="106" rx="8" fill="#fef3c7" stroke="#f59e0b" stroke-width="1.5"/>
+          <text x="677" y="118" text-anchor="middle" font-weight="bold" fill="#92400e">③ Codec 层（芯片端）：sound/soc/codecs/es8389.c</text>
+          <rect x="493" y="130" width="175" height="58" rx="6" fill="#ffffff" stroke="#d97706"/>
+          <text x="580" y="152" text-anchor="middle" font-weight="bold" fill="#92400e">Codec DAI (ES8389 HiFi)</text>
+          <text x="580" y="172" text-anchor="middle" font-size="10.5" fill="#475569">I2C5 (5-0011) regmap</text>
+          <rect x="687" y="130" width="175" height="58" rx="6" fill="#ffffff" stroke="#d97706"/>
+          <text x="774" y="152" text-anchor="middle" font-weight="bold" fill="#92400e">DAPM + Mixer Controls</text>
+          <text x="774" y="172" text-anchor="middle" font-size="10.5" fill="#475569">按需供电防爆音 + 增益</text>
+
+          <!-- Connections -->
+          <line x1="222" y1="68" x2="222" y2="92" stroke="#475569" stroke-width="1.5" marker-end="url(#arr62)"/>
+          <line x1="677" y1="68" x2="677" y2="92" stroke="#475569" stroke-width="1.5" marker-end="url(#arr62)"/>
+          <line x1="425" y1="158" x2="471" y2="158" stroke="#dc2626" stroke-width="2" marker-end="url(#arr62)"/>
+          <text x="448" y="148" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#dc2626">I2S</text>
+        </svg>
+        <div class="diagram-caption">图 6.2-1 RV1126B ASoC 三层解耦架构：Machine 驱动把 SAI0（SoC 端）与 I2C5 上的 ES8389（Codec 端）组装为 /dev/snd/pcmC0D0*</div>
+      </div>
+
+      <h2 id="sec-3">3. 本板设备树与三层驱动源码逐段剖析（ES8389 + SAI0）</h2>
+
+      <h3>3.1 设备树全貌：为什么片内 <code>acodec</code> 关闭而外挂 <code>es8390</code> 生效？</h3>
+      <p>
+        查阅 <code>kernel-6.1/arch/arm64/boot/dts/rockchip/rv1126b-alientek.dtsi</code>（L17–46、L349–399）可见，本板把片内 <code>&amp;acodec_sound</code> / <code>&amp;audio_codec</code> 置为 <code>"disabled"</code>，正式启用了外部音频编解码芯片 <strong>Everest ES8389/ES8390</strong>（挂载在 <code>&amp;i2c5</code> 地址 <code>0x11</code>，由 <code>&amp;sai0</code> 提供 I2S 数据线与 <code>12.288 MHz</code> 主时钟）：
+      </p>
+      <pre><code>/* rv1126b-alientek.dtsi (L17-40, L349-384 关键片段) */
+es8390_sound: es8390-sound {                         /* Machine 层节点 */
+    status = "okay";
+    compatible = "rockchip,multicodecs-card";
+    rockchip,card-name = "rockchip-es8390";
+    spk-con-gpio = &lt;&amp;gpio0 RK_PA0 GPIO_ACTIVE_HIGH&gt;; /* 外接功放使能脚 */
+    hp-det-gpio  = &lt;&amp;gpio0 RK_PA4 GPIO_ACTIVE_HIGH&gt;; /* 耳机插入检测脚 */
+    rockchip,format = "i2s";
+    rockchip,mclk-fs = &lt;256&gt;;                        /* MCLK = 256 * Fs */
+    rockchip,cpu = &lt;&amp;sai0&gt;;                          /* 指向 CPU DAI + DMA */
+    rockchip,codec = &lt;&amp;es8390&gt;;                      /* 指向 I2C Codec */
+    rockchip,audio-routing =                         /* DAPM 模拟通路连线图 */
+        "Headphone", "HPOL",  "Headphone", "HPOR",
+        "Speaker",   "HPOL",  "Speaker",   "HPOR",
+        "Main Mic",  "INPUT2",                       /* 板载主麦接 Codec INPUT2 */
+        "Headset Mic", "INPUT1";
+};
+
+&amp;sai0 { status = "okay"; /* 20960000.sai：lrck / sclk / sdi0 / sdo0 引脚复用 */ };
+&amp;i2c5 {
+    es8390: es8390@11 {                              /* Codec 层节点 */
+        compatible = "everest,es8389", "everest,es8390";
+        reg = &lt;0x11&gt;;
+        #sound-dai-cells = &lt;0&gt;;
+        clocks = &lt;&amp;sai0_mclkout&gt;;
+        clock-names = "mclk";
+        assigned-clock-rates = &lt;12288000&gt;;           /* 上电即输出 12.288 MHz MCLK */
+    };
+};</code></pre>
+      <div class="callout info">
+        <strong>设备树三大核心约束（移植新 Codec 必查）</strong>
+        <ul>
+          <li><strong><code>#sound-dai-cells = &lt;0&gt;</code></strong>：缺少该属性会导致 Machine 层解析 <code>rockchip,codec = &lt;&amp;es8390&gt;</code> 时 <code>of_parse_phandle_with_fixed_args()</code> 返回 <code>-EINVAL</code>，声卡注册静默失败；</li>
+          <li><strong><code>assigned-clock-rates = &lt;12288000&gt;</code></strong>：许多 I2C 音频 Codec（含 ES8389）在没有收到有效 <code>MCLK</code> 时 I2C 寄存器无应答或内部数字核无法复位；务必保证 <code>&amp;sai0_mclkout</code> 和 <code>sai0m0_mclk_pins</code> 在 Codec probe 前就绪；</li>
+          <li><strong><code>rockchip,audio-routing</code> 与 DAPM</strong>：DAPM（Dynamic Audio Power Management）根据这里的成对连线（<code>Sink, Source</code>）自动构建音频供电图——只有当用户打开录音且 <code>Main Mic Switch</code> 打开时，内核才会自动给 <code>INPUT2 → PGA → ADC</code> 上电，停止录音后自动断电省功耗并防 Pop 爆音。</li>
+        </ul>
+      </div>
+
+      <h3>3.2 三层核心驱动源码对照</h3>
+      <pre><code>/* ① Machine 层：sound/soc/rockchip/rockchip_multicodecs.c (L783-854, L954) */
+snd_soc_of_parse_card_name(card, "rockchip,card-name");     /* 声卡名 "rockchip-es8390" */
+mc_data-&gt;dai_link[0].ops = &amp;rk_ops;                         /* 统一协调 CPU/Codec hw_params */
+codecs[idx].of_node = node;                                 /* 绑定 es8390@11 */
+snd_soc_get_dai_name(&amp;args, &amp;codecs[idx].dai_name);         /* 拿到 "ES8389 HiFi" */
+mc_data-&gt;dai_link[0].cpus-&gt;of_node = of_parse_phandle(np, "rockchip,cpu", 0);      /* sai0 */
+mc_data-&gt;dai_link[0].platforms-&gt;of_node = mc_data-&gt;dai_link[0].cpus-&gt;of_node;      /* 复用 sai0 DMA */
+ret = devm_snd_soc_register_card(&amp;pdev-&gt;dev, card);         /* 任一组件未就绪则返回 -EPROBE_DEFER */
+
+/* ② Platform 层：sound/soc/rockchip/rockchip_sai.c (L868-920, L2032) */
+static int rockchip_sai_trigger(struct snd_pcm_substream *substream, int cmd, struct snd_soc_dai *dai)
+{
+    switch (cmd) {
+    case SNDRV_PCM_TRIGGER_START:  rockchip_sai_start(sai, substream-&gt;stream); break; /* 启 TX/RX FIFO+DMA */
+    case SNDRV_PCM_TRIGGER_STOP:   rockchip_sai_stop(sai, substream-&gt;stream);  break;
+    }
+}
+/* 彩蛋能力：硬件音频 PLL ppm 微调补偿（6.3 节音画时钟漂移治理的关键武器！） */
+static int rockchip_sai_set_mclk_root_ppm(struct rk_sai_dev *sai, int ppm)
+{
+    ret = rockchip_pll_clk_compensation(sai-&gt;mclk_root, ppm); /* 硬件拉偏音频 PLL ±ppm 消除长时音画漂移 */
+    ...
+}
+/* probe 中一句注册通用 dmaengine 环形缓冲驱动 */
+ret = devm_snd_dmaengine_pcm_register(dev, NULL, 0);
+
+/* ③ Codec 层：sound/soc/codecs/es8389.c (L623-648) */
+static const struct snd_soc_dai_ops es8389_ops = {
+    .hw_params   = es8389_pcm_hw_params, /* 经 I2C regmap 写 ES8389 采样率/位宽寄存器 */
+    .set_fmt     = es8389_set_dai_fmt,   /* 配置 I2S 主从模式与极性 */
+    .set_sysclk  = es8389_set_dai_sysclk,
+    .mute_stream = es8389_mute,          /* 启停流瞬间软静音防 Pop 爆音 */
+};
+static struct snd_soc_dai_driver es8389_dai = {
+    .name = "ES8389 HiFi",
+    .capture = { .channels_min = 1, .channels_max = 2, .rates = SNDRV_PCM_RATE_8000_96000,
+                 .formats = SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_LE | SNDRV_PCM_FMTBIT_S32_LE },
+    .ops = &amp;es8389_ops,
+};</code></pre>
+      <div class="callout info">
+        <strong>用户态调用一次 <code>arecord</code> 时，内核三层是如何联动的？</strong>
+        <ol>
+          <li><code>open("/dev/snd/pcmC0D0c")</code> → 触发 ASoC <code>soc_pcm_open()</code>，依次调用 SAI 与 ES8389 的 <code>.startup</code>，合并二者支持的参数交集；</li>
+          <li><code>ioctl(SNDRV_PCM_IOCTL_HW_PARAMS)</code> → Machine <code>rk_ops.hw_params</code> 算出 <code>MCLK = 256 × 48000</code>，分别下发 <code>es8389_pcm_hw_params</code>（写 I2C 寄存器）与 <code>rockchip_sai_hw_params</code>（配分频器与 DMA 突发宽度），<code>dmaengine</code> 分配物理连续的 4-period 环形缓冲；</li>
+          <li><code>ioctl(SNDRV_PCM_IOCTL_START)</code> → <strong>原子上下文（关中断）</strong>调用 <code>rockchip_sai_trigger(START)</code> 启动 SAI 接收 FIFO 与 DMA 搬运，同时 DAPM 解除 <code>es8389_mute(0)</code>，音频数据开始源源不断写入环形缓冲。</li>
+        </ol>
+      </div>
+
+      <h2 id="sec-4">4. RV1126B 实机核验：<code>/proc/asound</code>、DAPM、Mixer 与 48 kHz 实录</h2>
+      <p>
+        我们在 RV1126B 实机上依次核查了 ASoC 绑定拓扑、Mixer 控件与 <code>arecord</code> 实录时的实时内核状态：
+      </p>
+      <pre><code># 1. 核对声卡与 ASoC debugfs 绑定组件
+$ adb shell "cat /proc/asound/cards; ls /sys/kernel/debug/asoc/rockchip-es8390/"
+ 0 [rockchipes8390 ]: rockchip-es8390 - rockchip-es8390
+20960000.sai   dapm   dapm_pop_time   dma:20960000.sai   es8389.5-0011
+
+# 2. 查看关键录音 Mixer 控件（通路开关与 PGA 增益）
+$ adb shell "amixer -c 0 controls | grep -iE 'mic|adc|sai0'"
+numid=34,iface=MIXER,name='SAI0 Clk Auto Switch'
+numid=37,iface=MIXER,name='ADCL Capture Volume'
+numid=39,iface=MIXER,name='ADCL PGA Volume'
+numid=59,iface=MIXER,name='Main Mic Switch'
+numid=65,iface=MIXER,name='ADC MUX'   # Item #0 'AMIC' / Item #1 'DMIC'
+
+# 3. 实机 48 kHz 立体声 S16_LE 录音 2 秒，同时抓拍内核实时 PCM 状态
+$ adb shell "arecord -D hw:0,0 -f S16_LE -r 48000 -c 2 -d 2 /tmp/test_48k.wav &amp; sleep 0.5; \
+             cat /proc/asound/card0/pcm0c/sub0/hw_params; cat /proc/asound/card0/pcm0c/sub0/status"
+access: RW_INTERLEAVED   format: S16_LE   channels: 2   rate: 48000
+period_size: 1024        buffer_size: 4096      # 4 periods × 21.33 ms = 85.33 ms 环形缓冲
+state: RUNNING
+trigger_time: 7346.988422210                    # CLOCK_MONOTONIC 硬件精确起采时间！
+delay       : 264                               # 当前尚未被用户态读走的滞留帧数 (5.5 ms)
+hw_ptr      : 17680
+appl_ptr    : 17416                             # hw_ptr - appl_ptr = 264 帧，零 XRUN！
+-rw-r--r-- 1 root root 376K /tmp/test_48k.wav   # 48000 * 2ch * 2B * 2s = 384,000 B 精确匹配</code></pre>
+      <div class="callout ok">
+        <strong>实机排错铁律：录音静音（全零或只有 -93 dBFS 底噪）时查哪 4 步？</strong>
+        <ol>
+          <li>查 <code>/proc/asound/card0/pcm0c/sub0/status</code> 的 <code>hw_ptr</code> 是否在持续增长——若不动，说明 SAI0 没收到 <code>SCLK/LRCK</code> 或 DMA 未触发（重点查引脚 pinmux 与 I2S 主从模式冲突）；</li>
+          <li>查 <code>amixer -c 0 contents</code> 中 <code>Main Mic Switch</code>、<code>ADC MUX (AMIC)</code>、<code>ADCL/ADCR PGA Volume</code> 是否打开或被静音；</li>
+          <li>查 <code>/sys/kernel/debug/asoc/rockchip-es8390/es8389.5-0011/dapm/</code> 下 <code>ADC / PGA</code> 节点在录音瞬间是否显示 <code>On</code>；</li>
+          <li>查 <code>/proc/interrupts</code> 中 <code>IRQ 60 (20b80000.dma-controller)</code> 计数是否随录音按每秒 <code>rate / period_size ≈ 47 次/秒</code> 稳定递增。</li>
+        </ol>
+      </div>
+
+      <h2 id="sec-5">5. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：ASoC 为什么要拆成 Machine、Platform、Codec 三层？如果以后把板子上的 ES8389 换成 WM8960，哪些层需要改，哪些层一行代码不用动？</summary>
+        <div class="qa-body">
+          三层解耦的目的是最大化驱动复用：<strong>Platform 层（<code>rockchip_sai.c</code> 与 <code>dmaengine</code>）</strong>只认 RV1126B 的 SAI 控制器，<strong>一行不用改</strong>；<strong>Codec 层</strong>只需在内核选中现成的 <code>snd-soc-wm8960</code>；唯一需要改动的是 <strong>设备树（板级 I2C 节点与 <code>audio-routing</code>）</strong>，若沿用通用的 <code>rockchip,multicodecs-card</code> Machine 驱动，甚至连 Machine C 代码都无需重写。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：为什么 <code>rockchip_sai_trigger()</code> 里面绝对不能调用 <code>msleep()</code>、<code>mutex_lock()</code> 或 <code>i2c_transfer()</code>？</summary>
+        <div class="qa-body">
+          因为 ALSA PCM 核心层在调用 <code>.trigger(START/STOP)</code> 时持有底层自旋锁（<code>snd_pcm_stream_lock_irq</code>），此时处于 <strong>关闭本地中断的原子上下文</strong>。任何可能导致睡眠调度的操作（包括走 I2C 总线配 Codec 寄存器、申请 mutex）都会立刻触发内核 <code>BUG: scheduling while atomic</code> 甚至死锁。因此所有 I2C 慢操作必须放在 <code>.hw_params</code>、<code>.prepare</code> 或异步工作队列（如 <code>es8389_mute</code> 里的 <code>queue_delayed_work</code>）里完成。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q3：录音实测里 <code>period_size = 1024, buffer_size = 4096 (@ 48 kHz)</code>，如果把 <code>period_size</code> 调成 <code>128</code>、<code>buffer_size = 256</code>，对低延迟语音和系统稳定性各有什么影响？</summary>
+        <div class="qa-body">
+          单周期延迟会从 <code>21.3 ms</code> 骤降到 <code>2.67 ms</code>，实时性极佳；但副作用也很明显：① DMA 中断频率从 <code>47 次/秒</code> 暴涨到 <code>375 次/秒</code>；② 整个环形缓冲只能兜住 <code>5.33 ms</code> 的调度抖动——在双摄 4K 全景满载时，只要用户态录音线程被抢占超过 5.3 ms，就会立刻爆出 <code>XRUN (-EPIPE)</code> 咔嗒爆音。工业实时音视频通常选 <strong><code>period = 10~20 ms</code>（480~960 帧 @ 48 kHz）、<code>4 periods</code>（40~80 ms buffer）</strong> 作为黄金平衡点。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="06-01-devfreq与RockchipDMC调频.html">← 上一节：6.1 Linux devfreq 框架与 Rockchip DMC 动态调频驱动</a>
+        <a href="06-03-音频采集编码与PTS音画同步.html">下一节：6.3 音频采集编码（AI/AENC）与全景视频 PTS 音视频同步 →</a>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>

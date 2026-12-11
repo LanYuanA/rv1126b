@@ -62,10 +62,10 @@
           为了在第五篇（AVS 双摄全景拼接）、第六篇（DMC 动态调频与音画同步）以及第八篇（无屏内核裁剪）中，都能用<strong>同一套低开销、机器可比对的量化账本</strong>评价每一次改动，我们从零编写并交叉编译了纯 C 零依赖观测工具 <a href="../examples/framescope/framescope.c" style="color:#bfdbfe;"><code>examples/framescope/framescope.c</code></a>。产物仅 <strong>30 KB</strong>，无需 Python 或第三方库，自身 CPU 开销实测仅 <strong>0.48%~0.58% 单核</strong>，支持实时终端表、逐帧 CSV 以及供自动化回归比对的 P50/P95 JSON 汇总输出。
         </p>
         <div class="hero-tags">
-          <span class="hero-tag">单二进制 35 KB (v1.1) · 零外部依赖</span>
-          <span class="hero-tag">自测开销：0.5% CPU / 1.2 MiB RSS</span>
+          <span class="hero-tag">单二进制 39 KB (v1.2) · 零外部依赖</span>
+          <span class="hero-tag">自测开销：0.55% CPU / 1.3 MiB RSS</span>
           <span class="hero-tag">三模式：monitor / boot-snap / diff</span>
-          <span class="hero-tag">覆盖双摄 AVS、DMC 与内核裁剪全周期</span>
+          <span class="hero-tag">覆盖双摄 AVS、DMC 驻留、ALSA xrun 与内核裁剪</span>
         </div>
       </section>
 
@@ -259,7 +259,7 @@ dmabuf_p95_mb         |       36.98 |       96.50 |      +59.52 |  +161.0%</code
         <strong>字段解析与 FrameScope 演进路线（v1.0 → v1.3）</strong>
         <ul>
           <li><strong>为什么 <code>boot-snap</code> 同时记录 <code>kernel_static_kb (32100 KiB)</code> 与 <code>slab_kb (58788 KiB)</code>？</strong>：静态裁剪（例如剥离 DRM/DSI、未用 Wi-Fi/USB/声音/文件系统驱动）会直接把 <code>kernel_static_kb</code> 与 <code>boot_init_done_ms (2539.1 ms)</code> 往下压；而运行时内存收益则体现在 <code>slab_unreclaim_kb</code>、<code>kthreads (99)</code> 和 <code>active_irqs (74)</code> 的同步缩减——这些指标将在第八篇用 <code>framescope diff</code> 给出铁证。</li>
-          <li><strong>后续迭代规划</strong>：<strong><code>v1.2</code>（第六篇）</strong>将扩展 <code>dmc trans_stat</code> 频点停留占比解析与 ALSA PCM xrun/音频 PTS 漂移观测；<strong><code>v1.3</code>（第八篇）</strong>将加入自动化阈值断言（<code>--assert-max-cpu / --assert-min-fps</code>）与长稳压测内存泄漏斜率检测，使 FrameScope 成为贯穿整个项目生命周期的 CI 级回归守门员。</li>
+          <li><strong>持续演进记录</strong>：<strong><code>v1.2</code>（第六篇已落地，39 KB）</strong>已正式合入 <code>/sys/class/devfreq/dmc/trans_stat</code> 各频点驻留百分比（<code>dmc_mid780_pct / dmc_high1332_pct</code>）、<code>system_status</code> 掩码解析及 <code>/proc/asound/card0/pcm0c/sub0/status</code> 音频 <code>xrun</code> / <code>delay_max</code> 实时监控（已在 6.1 与 6.3 实机验证）；后续 <strong><code>v1.3</code>（第八篇）</strong>将加入自动化阈值断言（<code>--assert-max-cpu / --assert-min-fps</code>）与长稳压测内存泄漏斜率检测。</li>
         </ul>
       </div>
 

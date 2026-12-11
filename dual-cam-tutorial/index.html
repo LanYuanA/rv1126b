@@ -83,9 +83,9 @@
 
       <div class="nav-group">
         <div class="nav-group-title">第六篇 · DMC 调频与音画同步</div>
-        <a class="nav-link disabled" href="#part6"><span>6.1 devfreq 与 Rockchip DMC</span><span class="status-dot todo"></span></a>
-        <a class="nav-link disabled" href="#part6"><span>6.2 ALSA / ASoC 三层音频驱动</span><span class="status-dot todo"></span></a>
-        <a class="nav-link disabled" href="#part6"><span>6.3 AI/AENC 与 PTS 音画同步</span><span class="status-dot todo"></span></a>
+        <a class="nav-link" href="chapters/06-01-devfreq与RockchipDMC调频.html"><span>6.1 devfreq 与 Rockchip DMC</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/06-02-ALSA与ASoC音频驱动架构.html"><span>6.2 ALSA / ASoC 三层音频驱动</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/06-03-音频采集编码与PTS音画同步.html"><span>6.3 AI/AENC 与 PTS 音画同步</span><span class="status-dot done"></span></a>
       </div>
 
       <div class="nav-group">
@@ -127,8 +127,8 @@
         </div>
         <div class="stat-card">
           <div class="stat-label">撰写进度</div>
-          <div class="stat-value">32 / 38 节</div>
-          <div class="stat-sub">第一至五篇 + 第七篇（FrameScope v1.1）全部完成并实机验证</div>
+          <div class="stat-value">35 / 38 节</div>
+          <div class="stat-sub">第一至七篇（含 FrameScope v1.2）全部完成并实机验证，仅余第八篇内核裁剪</div>
         </div>
         <div class="stat-card">
           <div class="stat-label">板端验证基线</div>
@@ -483,30 +483,30 @@
       <section class="part-card" id="part6">
         <div class="part-header">
           <h3 class="part-title">第六篇：DMC 驱动、DDR 动态调频与音频驱动 / 音视频同步</h3>
-          <span class="badge todo">待开始</span>
+          <span class="badge done">已完成</span>
         </div>
-        <p class="part-desc">深入内存动态调频驱动与 ALSA/ASoC 音频驱动框架，补齐音画同步能力。</p>
+        <p class="part-desc">深入 devfreq + Rockchip DMC 动态调频源码与实机 A/B 对照、ALSA/ASoC 三层音频架构（ES8389 + SAI0），并以自研 C 基准程序实测音画 PTS 同步精度与音频 PLL 漂移。</p>
         <ul class="lesson-list">
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">6.1 Linux devfreq 框架与 Rockchip DMC 动态调频驱动</span>
-              <span class="lesson-meta">源码入口：drivers/devfreq/ · rockchip_dmc.c · OPP 频点表、governor 与消隐期切频防花屏机制</span>
+              <a class="lesson-name" href="chapters/06-01-devfreq与RockchipDMC调频.html" style="text-decoration:none;color:var(--accent);">6.1 Linux devfreq 框架与 Rockchip DMC 动态调频驱动 →</a>
+              <span class="lesson-meta">实机 A/B：4 档 OPP (324~1332MHz)、system_status 0x1→0x4101 与 FrameScope v1.2 驻留比对照</span>
             </div>
-            <span class="badge todo">未开始</span>
+            <span class="badge done">已完成</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">6.2 ALSA 与 ASoC 三层音频驱动架构（Machine / Platform / Codec）</span>
-              <span class="lesson-meta">源码入口：sound/soc/ · rv1126b-alientek.dtsi（acodec / es8390 / pdm-mic-array）与 DAPM 路由</span>
+              <a class="lesson-name" href="chapters/06-02-ALSA与ASoC音频驱动架构.html" style="text-decoration:none;color:var(--accent);">6.2 ALSA 与 ASoC 三层音频驱动架构（Machine / Platform / Codec） →</a>
+              <span class="lesson-meta">实机核验：rockchip-es8390 (I2C5 0x11) + 20960000.sai 三层源码、DAPM 路由与 48 kHz 实录</span>
             </div>
-            <span class="badge todo">未开始</span>
+            <span class="badge done">已完成</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">6.3 音频采集编码（AI/AENC）与全景视频 PTS 音视频同步</span>
-              <span class="lesson-meta">源码入口：simple_ai_bind_aenc.c · 单调时钟基准、时钟漂移补偿、MP4/RTSP 同步与拍手延迟实测</span>
+              <a class="lesson-name" href="chapters/06-03-音频采集编码与PTS音画同步.html" style="text-decoration:none;color:var(--accent);">6.3 音频采集编码（AI/AENC）与全景视频 PTS 音视频同步 →</a>
+              <span class="lesson-meta">实编上板：av_pts_sync_lab.c 实测 |V-A| P50=0.014 ms、SAI0 漂移 +4.1 ppm、0 xruns</span>
             </div>
-            <span class="badge todo">未开始</span>
+            <span class="badge done">已完成</span>
           </li>
         </ul>
       </section>
@@ -541,8 +541,8 @@
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <a class="lesson-name" href="chapters/07-04-自研内核观测工具FrameScope.html" style="text-decoration:none;color:var(--accent);">7.4 自主研发可复用内核观测工具（FrameScope v1.1） →</a>
-              <span class="lesson-meta">工程产出：examples/framescope/framescope.c（35 KB、0.5% CPU、monitor + boot-snap + diff + VENC/AVSP IRQ）</span>
+              <a class="lesson-name" href="chapters/07-04-自研内核观测工具FrameScope.html" style="text-decoration:none;color:var(--accent);">7.4 自主研发可复用内核观测工具（FrameScope v1.2） →</a>
+              <span class="lesson-meta">工程产出：examples/framescope/framescope.c（39 KB、0.55% CPU、boot-snap + diff + DMC 驻留 + ALSA xrun）</span>
             </div>
             <span class="badge done">已完成</span>
           </li>
@@ -589,7 +589,7 @@
 
       <div class="footer">
         <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
-        <span>更新日期：2026-12-12（第一至五篇 + 第七篇 FrameScope v1.1 共 32/38 节实机验证完成）</span>
+        <span>更新日期：2026-12-12（第一至七篇 + FrameScope v1.2 共 35/38 节实机验证完成）</span>
       </div>
     </main>
   </div>

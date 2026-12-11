@@ -1,18 +1,15 @@
 /*
- * framescope.c (v1.1) - Reusable Embedded Linux Kernel Observability & Pruning Audit Tool
+ * framescope.c (v1.2) - Reusable Embedded Linux Kernel Observability & Pruning Audit Tool
  *
  * Subcommands:
  *   1. framescope [monitor] [-i ms] [-d sec] [-o csv] [-j json] [-- cmd args...]
- *      Samples CPU/IRQ/ctxt, media IRQs (rkcif/rkisp/rkvpss/rga/rkvenc/i2c),
- *      rkisp-vir0/1 clk & IRQ/s, DMC DDR freq & transitions, CPU freq, thermal,
- *      CMA & DMA-BUF with <0.6% CPU self-overhead; outputs table, CSV, and P50/P95 JSON.
+ *      Samples CPU/IRQ/ctxt, media IRQs (rkcif/rkisp/rkvpss/rga/rkvenc/avsp/rkfec/i2c),
+ *      rkisp-vir0/1 clk & IRQ/s, DMC DDR freq / trans_stat OPP residency / system_status,
+ *      ALSA PCM capture state & xrun count, CPU freq, thermal, CMA & DMA-BUF with <0.6%
+ *      CPU self-overhead; outputs table, CSV, and P50/P95 JSON.
  *
  *   2. framescope boot-snap [-j boot.json]
- *      Captures complete Kernel Pruning & Boot Baseline snapshot:
- *      - Static kernel sections from dmesg Memory: (code, rodata, rwdata, init, bss, reserved, cma)
- *      - Boot milestones (imx415 CAM0/CAM1 probe ms, Freeing unused kernel memory ms)
- *      - Kernel runtime memory (MemTotal, MemAvailable, Slab, SUnreclaim, KernelStack, PageTables)
- *      - Loaded modules count/KiB, kthread count, active IRQ count, dsi@22120000 DT status
+ *      Captures complete Kernel Pruning & Boot Baseline snapshot.
  *
  *   3. framescope diff <before.json> <after.json>
  *      Compares any two FrameScope JSON snapshots (monitor or boot-snap) and prints
@@ -34,7 +31,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define FRAMESCOPE_VER "1.1"
+#define FRAMESCOPE_VER "1.2"
 #define MAX_SAMPLES 4096
 
 struct cpu_stat {
@@ -176,21 +173,97 @@ static int read_isp_vir(const char *path, struct isp_vir_stat *st)
     return 0;
 }
 
-static int read_dmc_transitions(void)
+struct dmc_res_stat {
+    int transitions;
+    uint64_t ms_low;   /* <= 528 MHz */
+    uint64_t ms_mid;   /* 780 MHz */
+    uint64_t ms_high;  /* >= 1000 MHz (1332 MHz) */
+};
+
+static void read_dmc_residency(struct dmc_res_stat *r)
 {
+    memset(r, 0, sizeof(*r));
     FILE *fp = fopen("/sys/class/devfreq/dmc/trans_stat", "r");
-    if (!fp) return -1;
+    if (!fp) return;
     char line[256];
-    int trans = 0;
     while (fgets(line, sizeof(line), fp)) {
         if (strstr(line, "Total transition")) {
             const char *p = strchr(line, ':');
-            if (p) trans = atoi(p + 1);
+            if (p) r->transitions = atoi(p + 1);
             break;
+        }
+        const char *colon = strchr(line, ':');
+        if (!colon) continue;
+        /* Parse frequency on left of ':' (skip optional leading '*') */
+        const char *p = line;
+        while (*p && (*p == ' ' || *p == '*')) p++;
+        if (!isdigit((unsigned char)*p)) continue;
+        long hz = strtol(p, NULL, 10);
+        if (hz < 100000000L) continue;
+        /* Last integer token on line is time(ms) */
+        const char *q = colon + 1;
+        uint64_t last_val = 0;
+        while (*q) {
+            while (*q && !isdigit((unsigned char)*q)) q++;
+            if (!*q) break;
+            char *endp = NULL;
+            last_val = strtoull(q, &endp, 10);
+            q = endp;
+        }
+        long mhz = hz / 1000000L;
+        if (mhz >= 1000) r->ms_high += last_val;
+        else if (mhz >= 700) r->ms_mid += last_val;
+        else r->ms_low += last_val;
+    }
+    fclose(fp);
+}
+
+static int read_dmc_transitions(void)
+{
+    struct dmc_res_stat r;
+    read_dmc_residency(&r);
+    return r.transitions;
+}
+
+static void read_dmc_gov_and_status(char *gov, size_t gsz, char *sys_st, size_t ssz)
+{
+    snprintf(gov, gsz, "unknown");
+    snprintf(sys_st, ssz, "0x0");
+    FILE *fp = fopen("/sys/class/devfreq/dmc/governor", "r");
+    if (fp) {
+        if (fgets(gov, (int)gsz, fp)) {
+            char *nl = strpbrk(gov, "\r\n");
+            if (nl) *nl = '\0';
+        }
+        fclose(fp);
+    }
+    fp = fopen("/sys/class/devfreq/dmc/system_status", "r");
+    if (fp) {
+        if (fgets(sys_st, (int)ssz, fp)) {
+            char *nl = strpbrk(sys_st, "\r\n");
+            if (nl) *nl = '\0';
+        }
+        fclose(fp);
+    }
+}
+
+static void read_alsa_pcm_capture(int *is_running, int *is_xrun, long *delay_frames)
+{
+    *is_running = 0;
+    *is_xrun = 0;
+    *delay_frames = 0;
+    FILE *fp = fopen("/proc/asound/card0/pcm0c/sub0/status", "r");
+    if (!fp) return;
+    char line[256];
+    while (fgets(line, sizeof(line), fp)) {
+        if (strstr(line, "state: RUNNING")) *is_running = 1;
+        else if (strstr(line, "state: XRUN")) *is_xrun = 1;
+        else if (strncmp(line, "delay", 5) == 0) {
+            const char *c = strchr(line, ':');
+            if (c) *delay_frames = strtol(c + 1, NULL, 10);
         }
     }
     fclose(fp);
-    return trans;
 }
 
 static void read_mem_dmabuf(double *avail_mb, double *cma_used_mb,
@@ -532,8 +605,14 @@ static int run_monitor(int argc, char **argv)
     read_irq_stat(&prev_irq);
     read_isp_vir("/proc/rkisp-vir0", &prev_isp0);
     read_isp_vir("/proc/rkisp-vir1", &prev_isp1);
-    int start_dmc_trans = read_dmc_transitions();
+    struct dmc_res_stat start_dmc_res, end_dmc_res;
+    read_dmc_residency(&start_dmc_res);
+    int start_dmc_trans = start_dmc_res.transitions;
     int prev_dmc_trans = start_dmc_trans;
+    int alsa_active_samples = 0, alsa_xrun_hits = 0;
+    long alsa_delay_max = 0;
+    char dmc_gov[64], dmc_sys_st[32];
+    read_dmc_gov_and_status(dmc_gov, sizeof(dmc_gov), dmc_sys_st, sizeof(dmc_sys_st));
 
     struct sample *samps = calloc(MAX_SAMPLES, sizeof(struct sample));
     int n_samp = 0;
@@ -600,6 +679,15 @@ static int run_monitor(int argc, char **argv)
 
         read_mem_dmabuf(&s->mem_avail_mb, &s->cma_used_mb, &s->dmabuf_mb, &s->dmabuf_peak_mb);
 
+        int a_run = 0, a_xrun = 0;
+        long a_delay = 0;
+        read_alsa_pcm_capture(&a_run, &a_xrun, &a_delay);
+        if (a_run) alsa_active_samples++;
+        if (a_xrun) alsa_xrun_hits++;
+        if (a_delay > alsa_delay_max) alsa_delay_max = a_delay;
+        if (s->isp0_clk > 100)
+            read_dmc_gov_and_status(dmc_gov, sizeof(dmc_gov), dmc_sys_st, sizeof(dmc_sys_st));
+
         printf("%5.2f | %5.1f (%4.1f/%3.1f/%3.1f) | %7.0f | %5.0f %5.0f %6.0f %6.0f %5.0f | %4dM | %6.1f / %6.1f | %4d (+%d) | %4.1fC | %4.1f / %5.1f\n",
                s->t_sec, s->cpu_tot, s->cpu_sys, s->cpu_irq, s->cpu_sirq,
                s->ctxt_s, s->irq_cif_s, s->irq_isp_s, s->irq_vpss_s, s->irq_rgavenc_s, s->irq_i2c_s,
@@ -650,7 +738,14 @@ static int run_monitor(int argc, char **argv)
         double *arr_rgavenc = malloc((size_t)n_samp * sizeof(double));
         double *arr_dmabuf = malloc((size_t)n_samp * sizeof(double));
         int dmc_min = 999999, dmc_max = 0, ispclk_max = 0;
-        int total_dmc_trans = read_dmc_transitions() - start_dmc_trans;
+        read_dmc_residency(&end_dmc_res);
+        int total_dmc_trans = end_dmc_res.transitions - start_dmc_trans;
+        uint64_t d_low  = (end_dmc_res.ms_low  >= start_dmc_res.ms_low)  ? (end_dmc_res.ms_low  - start_dmc_res.ms_low)  : 0;
+        uint64_t d_mid  = (end_dmc_res.ms_mid  >= start_dmc_res.ms_mid)  ? (end_dmc_res.ms_mid  - start_dmc_res.ms_mid)  : 0;
+        uint64_t d_high = (end_dmc_res.ms_high >= start_dmc_res.ms_high) ? (end_dmc_res.ms_high - start_dmc_res.ms_high) : 0;
+        uint64_t d_sum  = d_low + d_mid + d_high;
+        double dmc_mid_pct  = d_sum ? (100.0 * (double)d_mid  / (double)d_sum) : 0.0;
+        double dmc_high_pct = d_sum ? (100.0 * (double)d_high / (double)d_sum) : 0.0;
         double dmabuf_peak = 0.0, temp_max = 0.0, cma_max = 0.0;
 
         for (int i = 0; i < n_samp; i++) {
@@ -677,7 +772,11 @@ static int run_monitor(int argc, char **argv)
         printf("  CPU Total%%   : P50=%.1f%%  P95=%.1f%%\n", cpu_p50, cpu_p95);
         printf("  Media IRQ/s  : RKISP P50=%.1f P95=%.1f (Max_clk=%d MHz) | RGA/VENC/AVSP P95=%.1f\n",
                isp_p50, isp_p95, ispclk_max, rgavenc_p95);
-        printf("  DMC DDR Freq : min=%d MHz  max=%d MHz  transitions=%d\n", dmc_min, dmc_max, total_dmc_trans);
+        printf("  DMC DDR Freq : gov=%s sys=%s min=%d MHz max=%d MHz trans=%d | residency: 780M=%.1f%% 1332M=%.1f%%\n",
+               dmc_gov, dmc_sys_st, dmc_min, dmc_max, total_dmc_trans, dmc_mid_pct, dmc_high_pct);
+        if (alsa_active_samples > 0 || alsa_xrun_hits > 0)
+            printf("  ALSA Capture : active_samples=%d/%d  xrun_hits=%d  delay_max=%ld frames\n",
+                   alsa_active_samples, n_samp, alsa_xrun_hits, alsa_delay_max);
         printf("  Memory/DMA   : CMA_used_max=%.2f MiB  DMABUF_P95=%.2f MiB  DMABUF_Peak=%.1f MiB\n",
                cma_max, dmabuf_p95, dmabuf_peak);
         printf("  Thermal      : max=%.1f C\n", temp_max);
@@ -699,6 +798,10 @@ static int run_monitor(int argc, char **argv)
                             "  \"dmc_min_mhz\": %d,\n"
                             "  \"dmc_max_mhz\": %d,\n"
                             "  \"dmc_transitions\": %d,\n"
+                            "  \"dmc_mid780_pct\": %.1f,\n"
+                            "  \"dmc_high1332_pct\": %.1f,\n"
+                            "  \"alsa_xrun_hits\": %d,\n"
+                            "  \"alsa_delay_max\": %ld,\n"
                             "  \"cma_used_max_mb\": %.2f,\n"
                             "  \"dmabuf_p95_mb\": %.2f,\n"
                             "  \"dmabuf_peak_mb\": %.1f,\n"
@@ -707,7 +810,8 @@ static int run_monitor(int argc, char **argv)
                             "  \"self_rss_kb\": %ld\n"
                             "}\n",
                         n_samp, wall, cpu_p50, cpu_p95, isp_p50, isp_p95, rgavenc_p95, ispclk_max,
-                        dmc_min, dmc_max, total_dmc_trans, cma_max, dmabuf_p95, dmabuf_peak,
+                        dmc_min, dmc_max, total_dmc_trans, dmc_mid_pct, dmc_high_pct,
+                        alsa_xrun_hits, alsa_delay_max, cma_max, dmabuf_p95, dmabuf_peak,
                         temp_max, self_cpu_pct, ru1.ru_maxrss);
                 fclose(jf);
             }

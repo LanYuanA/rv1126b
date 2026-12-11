@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>6.1 Linux devfreq 框架与 Rockchip DMC 动态调频驱动 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第六篇 · DMC 调频与音画同步</div>
+        <a class="nav-link active" href="06-01-devfreq与RockchipDMC调频.html"><span>6.1 devfreq 与 Rockchip DMC</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="06-02-ALSA与ASoC音频驱动架构.html"><span>6.2 ALSA / ASoC 三层音频驱动</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="06-03-音频采集编码与PTS音画同步.html"><span>6.3 AI/AENC 与 PTS 音画同步</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. 为什么非 CPU 外设需要 devfreq？DDR 调频的物理挑战</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. Linux devfreq 子系统架构与核心对象</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 源码逐段剖析：rockchip_dmc.c 策略、安全升压与消隐期切频</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 本板设备树（OPP / system_status）与 FrameScope v1.2 实机 A/B 实验</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第六篇：DMC 驱动、DDR 动态调频与音频驱动 / 音视频同步 / <strong>6.1 Linux devfreq 框架与 Rockchip DMC 动态调频驱动</strong>
+      </div>
+
+      <section class="hero">
+        <h1>6.1 Linux <code>devfreq</code> 框架与 Rockchip DMC 动态调频驱动</h1>
+        <p>
+          双摄 4K 全景并发时，VICAP、RKISP、FEC/AVSP、VENC 与 RKNPU 五大硬件核同时以每秒超过 <strong>2.3 GB/s</strong> 的吞吐冲刷 DDR 总线；而设备待机时，如果 DDR 一直锁死在最高频 <strong>1332 MHz</strong>，整机待机功耗与温升又会白白浪费。Linux 内核用 <strong><code>devfreq</code>（Generic Dynamic Voltage and Frequency Scaling Framework）</strong> 统一管理 GPU、NPU 与 DDR 控制器（DMC）的动态调频调压（DVFS）。本节先讲透通用 <code>devfreq</code> 架构与 DDR 切频防崩溃原理，再逐行剖析 <code>drivers/devfreq/rockchip_dmc.c</code>，最后将自研 <strong><code>FrameScope</code> 升级至 v1.2</strong>，在 RV1126B 实机完成 <code>dmc_ondemand</code> 与 <code>performance</code> 的受控 A/B 实测对照。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">实机 4 档 OPP：324 / 528 / 780 / 1332 MHz</span>
+          <span class="hero-tag">实证 system_status：0x1 → 0x4101</span>
+          <span class="hero-tag">先升压后升频 · 自刷新 SRAM 切频</span>
+          <span class="hero-tag">FrameScope v1.2 频点驻留比对照</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 为什么非 CPU 外设需要 <code>devfreq</code>？DDR 切频的物理挑战</h2>
+      <p>
+        CPU 有 <code>cpufreq</code>，但嵌入式 SoC 里真正的功耗和带宽大户往往不在 CPU，而在 <strong>DDR 内存控制器（DMC）</strong>、<strong>NPU（本板 <code>22000000.npu</code>）</strong> 和 GPU。于是 Linux 在 <code>drivers/devfreq/</code> 下抽象出了与 <code>cpufreq</code> 对偶的通用框架 <code>devfreq</code>。
+      </p>
+      <p>
+        但给 DDR 动态改频率，难度比改 CPU 频率高出整整一个数量级——因为 <strong>Linux 内核代码本身就运行在 DDR 上</strong>！一旦你在修改 DDR PLL 频率时直接停掉 DDR 时钟，下一条 CPU 取指指令就会直接卡死总线。更麻烦的是，如果切频瞬间 VOP（屏幕扫描）或 ISP/VICAP 正在高速读取/写入 DDR，长达数百微秒的 DDR 暂停会直接导致<strong>屏幕花屏撕裂</strong>或<strong>摄像头 FIFO 溢出丢帧</strong>。因此，一套工业级 DMC 驱动必须同时解决三大硬问题：
+      </p>
+      <ol>
+        <li><strong>谁来量负载？</strong>——用硬件总线流量计数器 <strong>DFI（DDR PHY Interface Monitor，设备树节点 <code>&amp;dfi</code>）</strong> 无开销统计每个周期的读写占空比，而不是靠软件猜。</li>
+        <li><strong>在哪儿执行切频代码？</strong>——通过 ARM64 <strong><code>SMC（Secure Monitor Call）</code></strong> 陷入 TF-A（BL31）或片内 MCU，把切频程序放在 <strong>片内 SRAM</strong> 里执行：先让所有核暂停访问并令 DDR 进入 <strong>Self-Refresh（自刷新保数据）</strong> → 重配 DPLL 分频与 PHY 时序训练 → 退出自刷新恢复正常访问。</li>
+        <li><strong>什么时候切才不丢帧？</strong>——按场景加锁（<code>SYS_STATUS_ISP → 1332 MHz</code>）并在 <strong>消隐期（VOP VBLANK 或 <code>DMC_WAIT_MODE_ISP_VBANK</code>）</strong> 完成切换，同时严格遵守 <strong>“升频先升压、降频先降频”</strong> 的 DVFS 供电铁律。</li>
+      </ol>
+
+      <h2 id="sec-2">2. Linux <code>devfreq</code> 子系统架构与核心对象</h2>
+      <div class="diagram-box">
+        <svg viewBox="0 0 900 225" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 11.5px;">
+          <defs>
+            <marker id="arr61" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
+            </marker>
+          </defs>
+          <!-- Userspace -->
+          <rect x="20" y="14" width="860" height="36" rx="7" fill="#f8fafc" stroke="#94a3b8"/>
+          <text x="450" y="36" text-anchor="middle" font-weight="bold" fill="#0f172a">用户态 sysfs 接口：/sys/class/devfreq/dmc/ { governor, cur_freq, min_freq, max_freq, trans_stat, system_status }</text>
+
+          <!-- Core + Governor -->
+          <rect x="20" y="72" width="275" height="72" rx="7" fill="#eff6ff" stroke="#3b82f6"/>
+          <text x="157" y="94" text-anchor="middle" font-weight="bold" fill="#1e3a8a">devfreq 核心框架 (devfreq.c)</text>
+          <text x="157" y="114" text-anchor="middle" fill="#475569">周期轮询工作队列 (polling_ms=50)</text>
+          <text x="157" y="132" text-anchor="middle" fill="#475569">维护 OPP 表与 trans_stat 驻留统计</text>
+
+          <rect x="330" y="72" width="250" height="72" rx="7" fill="#fef3c7" stroke="#f59e0b"/>
+          <text x="455" y="94" text-anchor="middle" font-weight="bold" fill="#92400e">Governor 策略层 (dmc_ondemand)</text>
+          <text x="455" y="114" text-anchor="middle" fill="#475569">综合 DFI 负载 + system_status</text>
+          <text x="455" y="132" text-anchor="middle" fill="#475569">upthreshold=40 / downdiff=20</text>
+
+          <rect x="615" y="72" width="265" height="72" rx="7" fill="#ecfdf5" stroke="#10b981"/>
+          <text x="747" y="94" text-anchor="middle" font-weight="bold" fill="#065f46">devfreq_event 硬件监测 (&amp;dfi)</text>
+          <text x="747" y="114" text-anchor="middle" fill="#475569">统计 DDR 总线 busy_time / total_time</text>
+          <text x="747" y="132" text-anchor="middle" fill="#475569">零 CPU 开销硬件计数器</text>
+
+          <!-- Bottom Driver & TF-A -->
+          <rect x="20" y="166" width="420" height="46" rx="7" fill="#f5f3ff" stroke="#7c3aed"/>
+          <text x="230" y="186" text-anchor="middle" font-weight="bold" fill="#5b21b6">设备驱动：drivers/devfreq/rockchip_dmc.c</text>
+          <text x="230" y="203" text-anchor="middle" fill="#475569">vdd_logic 调压 + rwsem 锁 + clk_set_rate(SCLK_DDR)</text>
+
+          <rect x="475" y="166" width="405" height="46" rx="7" fill="#fee2e2" stroke="#ef4444"/>
+          <text x="677" y="186" text-anchor="middle" font-weight="bold" fill="#991b1b">TF-A (BL31) / SRAM 切频固件 (sip_smc_dram)</text>
+          <text x="677" y="203" text-anchor="middle" fill="#7f1d1d">等消隐窗口 → DDR 自刷新 → DPLL 重训练 → GIC SPI 121 完成</text>
+
+          <!-- Arrows -->
+          <line x1="295" y1="108" x2="326" y2="108" stroke="#475569" stroke-width="1.5" marker-end="url(#arr61)"/>
+          <line x1="615" y1="108" x2="584" y2="108" stroke="#475569" stroke-width="1.5" marker-end="url(#arr61)"/>
+          <line x1="157" y1="144" x2="157" y2="162" stroke="#475569" stroke-width="1.5" marker-end="url(#arr61)"/>
+          <line x1="440" y1="189" x2="471" y2="189" stroke="#dc2626" stroke-width="1.6" marker-end="url(#arr61)"/>
+          <line x1="450" y1="50" x2="450" y2="68" stroke="#64748b" stroke-width="1.4" marker-end="url(#arr61)"/>
+        </svg>
+        <div class="diagram-caption">图 6.1-1 Linux devfreq 与 Rockchip DMC 四层协作架构：sysfs 控制面 → 核心/策略层 → DFI 监测/DMC 驱动 → TF-A SRAM 原子切频</div>
+      </div>
+
+      <p>任何接入 Linux <code>devfreq</code> 的外设驱动，都只需围绕 3 个标准结构体展开：</p>
+      <ul>
+        <li><strong><code>struct devfreq_dev_profile</code></strong>：设备驱动向核心层注册的能力描述，包含采样周期 <code>polling_ms</code>、调频执行回调 <code>.target(dev, &amp;freq, flags)</code>、负载采样回调 <code>.get_dev_status(dev, &amp;stat)</code> 与当前频率查询 <code>.get_cur_freq</code>；</li>
+        <li><strong><code>struct devfreq_governor</code></strong>：调频决策策略插件，本板实测支持 6 种策略（<code>dmc_ondemand</code>、<code>rknpu_ondemand</code>、<code>simple_ondemand</code>、<code>performance</code>、<code>powersave</code>、<code>userspace</code>），核心函数 <code>.get_target_freq(df, &amp;freq)</code> 只负责“算目标频率”，不碰硬件寄存器；</li>
+        <li><strong><code>struct devfreq_event_dev</code></strong>：独立的硬件负载计数器抽象（对应 RV1126B 的 <code>&amp;dfi</code>），通过 <code>devfreq_event_get_event()</code> 返回上一周期的 <code>load_count</code> 与 <code>total_count</code>。</li>
+      </ul>
+
+      <h2 id="sec-3">3. 源码逐段剖析：<code>rockchip_dmc.c</code> 策略、安全升压与消隐期切频</h2>
+      <p>
+        打开本板 Linux 6.1 SDK 真实源码 <code>kernel-6.1/drivers/devfreq/rockchip_dmc.c</code>，最核心的逻辑集中在三大函数：<strong>① 负载与场景融合决策（<code>devfreq_dmc_ondemand_func</code>）</strong>、<strong>② 硬件计数器读取（<code>rockchip_dmcfreq_get_dev_status</code>）</strong> 以及 <strong>③ 原子调压切频与回滚保护（<code>rockchip_dmcfreq_opp_set_rate</code>）</strong>。
+      </p>
+
+      <h3>3.1 <code>dmc_ondemand</code> 策略：如何把“DFI 带宽负载”和“摄像头场景锁频”揉在一起？</h3>
+      <pre><code>/* kernel-6.1/drivers/devfreq/rockchip_dmc.c (L647-653, L2757-2846 精简关键路径) */
+static struct devfreq_dev_profile rockchip_devfreq_dmc_profile = {
+    .polling_ms        = 50,                            /* 默认每 50ms 触发一次策略评估 */
+    .target            = rockchip_dmcfreq_target,       /* 真正执行调压+切频 */
+    .get_dev_status    = rockchip_dmcfreq_get_dev_status, /* 读 &amp;dfi 计数器填充 busy/total */
+    .get_cur_freq      = rockchip_dmcfreq_get_cur_freq,
+    .is_cooling_device = true,                          /* 接入 thermal 温控降频框架 */
+};
+
+static int devfreq_dmc_ondemand_func(struct devfreq *df, unsigned long *freq)
+{
+    struct rockchip_dmcfreq *dmcfreq = dev_get_drvdata(df-&gt;dev.parent);
+    unsigned int upthreshold = dmcfreq-&gt;ondemand_data.upthreshold;           /* 本板 DTS = 40 */
+    unsigned int downdifferential = dmcfreq-&gt;ondemand_data.downdifferential; /* 本板 DTS = 20 */
+    unsigned long target_freq = 0, nocp_req_rate = 0;
+
+    /* 1. 先算“场景保底地板频”：system_status (如 SYS_STATUS_ISP) / NoC 带宽 / VOP 需求取三者最大 */
+    if (dmcfreq-&gt;info.auto_freq_en &amp;&amp; !dmcfreq-&gt;is_fixed) {
+        target_freq = dmcfreq-&gt;status_rate ? dmcfreq-&gt;status_rate : dmcfreq-&gt;auto_min_rate;
+        nocp_req_rate = get_nocp_req_rate(dmcfreq);
+        target_freq = max3(target_freq, nocp_req_rate, dmcfreq-&gt;info.vop_req_rate);
+    }
+
+    /* 2. 读取上一 50ms 周期的 DFI 硬件总线利用率 */
+    if (devfreq_update_stats(df))
+        goto reset_last_status;
+    stat = &amp;df-&gt;last_status;
+
+    /* 3. 负载超过 40% (upthreshold)：直接一步拉满到最高 OPP (1332 MHz) */
+    if (stat-&gt;busy_time * 100 &gt; stat-&gt;total_time * upthreshold) {
+        *freq = DEVFREQ_MAX_FREQ;
+        return 0;
+    }
+    /* 4. 负载在滞回区间 (20% ~ 40%]：保持当前频点，防止在阈值边缘频繁乒乓抖动 */
+    if (stat-&gt;busy_time * 100 &gt; stat-&gt;total_time * (upthreshold - downdifferential)) {
+        *freq = max(target_freq, stat-&gt;current_frequency);
+        return 0;
+    }
+    /* 5. 负载低于 20%：按比例下调，但绝不能低于场景保底地板 target_freq！ */
+    b = div_u64(stat-&gt;busy_time * stat-&gt;current_frequency, stat-&gt;total_time);
+    b = div_u64(b * 100, (upthreshold - downdifferential / 2));
+    *freq = max_t(unsigned long, target_freq, b);
+    return 0;
+}</code></pre>
+      <div class="callout info">
+        <strong>源码与滞回机制深度解读</strong>
+        <ul>
+          <li><strong>为什么同时有 <code>upthreshold = 40</code> 和 <code>downdifferential = 20</code>？</strong>：这就是经典的双门限滞回控制（Hysteresis）。DFI 利用率 &gt; 40% 立即一步冲顶（防止突发视频流丢帧）；利用率在 20%~40% 之间原地不动；只有连续掉到 20% 以下才允许降频。如果没有这个 20% 缓冲带，38%↔41% 的正常波动会让 DDR 每秒切频十几次，极大损害实时性。</li>
+          <li><strong><code>target_freq</code> 场景地板的决定性作用</strong>：看最后一行 <code>*freq = max_t(unsigned long, target_freq, b)</code>。只要 <code>rkisp</code> 驱动开流并上报了 <code>SYS_STATUS_ISP</code>（见下节实机 <code>0x4101</code>），<code>dmcfreq-&gt;status_rate</code> 会立刻查表命中 <code>DMC_FREQ_LEVEL_HIGH (1332 MHz)</code>——此时即使画面静止、DFI 负载暂时低于 20%，DDR 也会稳稳钉死在 1332 MHz 绝不降频！</li>
+        </ul>
+      </div>
+
+      <h3>3.2 <code>rockchip_dmcfreq_opp_set_rate</code>：先升压后升频与异常回滚铁律</h3>
+      <pre><code>/* kernel-6.1/drivers/devfreq/rockchip_dmc.c (L404-545 核心执行序列) */
+opp = dev_pm_opp_find_freq_ceil(dev, freq);          /* 向上对齐到合法的 OPP 频点 */
+dev_pm_opp_get_supplies(opp, supplies);              /* 查出目标频点所需 vdd_logic 电压 */
+
+cpus_read_lock();                                    /* ① 禁止切频期间发生 CPU 热插拔 */
+
+/* ② 升频铁律：先抬高 vdd_logic 供电电压，再提 DDR 频率（防欠压死机） */
+if (new_freq &gt;= old_freq) {
+    ret = rockchip_dmcfreq_set_volt(dev, vdd_reg, &amp;supplies[0], &amp;dmcfreq-&gt;volt, "vdd");
+    if (ret) goto restore_voltage;
+}
+
+/* ③ 抢占全局 DMC 写锁（互斥 VOP/ISP/PMU 并发），下发消隐等待参数并切频 */
+while (!rockchip_dmcfreq_write_trylock())
+    cond_resched();
+if (dmcfreq-&gt;set_rate_params) {
+    dmcfreq-&gt;set_rate_params-&gt;lcdc_type  = rk_drm_get_lcdc_type();
+    dmcfreq-&gt;set_rate_params-&gt;wait_flag1 = 1;
+    dmcfreq-&gt;set_rate_params-&gt;wait_flag0 = 1;
+}
+ret = clk_set_rate(clk, new_freq);                   /* 底层触发 sip_smc_dram() 在 SRAM 切频 */
+rockchip_dmcfreq_write_unlock();
+
+/* ④ 读回硬件 DPLL 校验：若切频失败（例如等消隐超时），立刻回滚电压！ */
+dmcfreq-&gt;rate = clk_get_rate(clk);
+if (dmcfreq-&gt;rate != new_freq) {
+    ret = -EINVAL;
+    goto restore_voltage;
+}
+
+/* ⑤ 降频铁律：确认频率已经降下来之后，再降低 vdd_logic 省电 */
+if (new_freq &lt; old_freq) {
+    ret = rockchip_dmcfreq_set_volt(dev, vdd_reg, &amp;supplies[0], &amp;dmcfreq-&gt;volt, "vdd");
+    if (ret) goto restore_freq;
+}</code></pre>
+      <div class="callout warn">
+        <strong>关键并发细节与无屏模式差异</strong>
+        <ul>
+          <li><strong>为何用 <code>while (!rockchip_dmcfreq_write_trylock()) cond_resched();</code> 而不是直接 <code>down_write()</code>？</strong>：源码 L472–478 注释给出了极其真实的死锁教训——Linux 的 <code>rwsem</code> 写者排队时会阻塞后来读锁，而 <code>vop_lock()</code> 和 <code>rockchip_pmu_lock()</code> 在同一调用路径可能两次嵌套申请读锁，直接 <code>down_write</code> 会引发 AB-BA 死锁；改用 <code>trylock + cond_resched</code> 既让出 CPU 又彻底规避了死锁。</li>
+          <li><strong>有屏 vs 无屏的消隐期机制</strong>：有 MIPI-DSI 屏时，TF-A 固件必须死等 VOP 发出 VBLANK 消隐窗口（<code>DMC_WAIT_MODE_VOP_VBANK</code>）才敢暂停 DDR，若等待超时则本次切频放弃返回原频；而在本板无屏配置（<code>dsi@22120000 = disabled</code>）下不存在 VOP 阻塞，且驱动在 <code>include/dt-bindings/soc/rockchip-system-status.h</code> 中还定义了 <strong><code>DMC_WAIT_MODE_ISP_VBANK (0x1 &lt;&lt; 4)</code></strong> 专门用于无屏相机的 ISP 帧消隐协同。</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-4">4. 本板设备树（OPP / <code>system_status</code>）与 <code>FrameScope v1.2</code> 实机 A/B 实验</h2>
+      <p>
+        核对 <code>rv1126b.dtsi</code>（L602–653）与 <code>rv1126b-alientek.dtsi</code>（L235–238），本板 DMC 挂载在 <code>&amp;vdd_logic</code> 电源域下，通过 eFuse（<code>&amp;dmc_opp_info</code>、<code>&amp;log_leakage</code>）自动筛选出本颗芯片支持的 4 档实际工作频点：<strong><code>324 / 528 / 780 / 1332 MHz</code></strong>，并把场景映射写死在设备树里：
+      </p>
+      <pre><code>/* kernel-6.1/arch/arm64/boot/dts/rockchip/rv1126b.dtsi (L602-627) */
+dmc: dmc {
+    compatible = "rockchip,rv1126b-dmc";
+    interrupts = &lt;GIC_SPI 121 IRQ_TYPE_LEVEL_HIGH&gt;; /* TF-A/MCU 切频完成中断 */
+    devfreq-events = &lt;&amp;dfi&gt;;                        /* 绑定硬件总线流量计数器 */
+    clocks = &lt;&amp;cru SCLK_DDR&gt;;
+    operating-points-v2 = &lt;&amp;dmc_opp_table&gt;;
+    upthreshold = &lt;40&gt;;
+    downdifferential = &lt;20&gt;;
+    system-status-level = &lt;
+        SYS_STATUS_NORMAL       DMC_FREQ_LEVEL_MID_HIGH  /* 待机保底 780 MHz */
+        SYS_STATUS_SUSPEND      DMC_FREQ_LEVEL_LOW       /* 休眠降至 324 MHz */
+        SYS_STATUS_VIDEO_4K     DMC_FREQ_LEVEL_MID_HIGH
+        SYS_STATUS_ISP          DMC_FREQ_LEVEL_HIGH      /* 只要 ISP 开流即锁 1332 MHz! */
+        SYS_STATUS_PERFORMANCE  DMC_FREQ_LEVEL_HIGH
+    &gt;;
+    auto-min-freq = &lt;324000&gt;;
+    auto-freq-en = &lt;1&gt;;
+};</code></pre>
+      <div class="callout info">
+        <strong>设备树字段生效链核对</strong>
+        <ul>
+          <li><strong><code>SYS_STATUS_*</code> 掩码位定义（<code>include/dt-bindings/soc/rockchip-system-status.h</code>）</strong>：<code>SYS_STATUS_NORMAL = 0x0001 (bit 0)</code>、<code>SYS_STATUS_CIF0 = 0x0100 (bit 8)</code>、<code>SYS_STATUS_ISP = 0x4000 (bit 14)</code>。</li>
+          <li><strong>实机核查验证</strong>：在板子空闲态读 <code>/sys/class/devfreq/dmc/system_status</code> 得到 <strong><code>0x1</code></strong>（仅 NORMAL 置位，因此稳态停在 <code>780 MHz</code>）；一旦启动双摄，<code>rkcif</code> 和 <code>rkisp</code> 驱动分别通过 <code>rockchip_set_system_status()</code> 置位 bit 8 与 bit 14，掩码瞬间变为 <strong><code>0x4101</code></strong>（<code>0x0001 | 0x0100 | 0x4000</code>），命中 <code>SYS_STATUS_ISP → DMC_FREQ_LEVEL_HIGH</code>，DDR 立即拉升至 <strong><code>1332 MHz</code></strong>！</li>
+        </ul>
+      </div>
+
+      <h3>4.1 升级 <code>FrameScope v1.2</code> 并在 RV1126B 实机执行 DMC 受控 A/B 实验</h3>
+      <p>
+        我们将自研工具 <a href="../examples/framescope/framescope.c"><code>examples/framescope/framescope.c</code></a> 迭代升级至 <strong><code>v1.2</code></strong>（39 KB 零警告），新增了对 <code>/sys/class/devfreq/dmc/trans_stat</code> 各频点驻留时间百分比（<code>dmc_mid780_pct</code> / <code>dmc_high1332_pct</code>）、<code>governor</code>、<code>system_status</code> 以及 ALSA PCM 捕获状态/xrun 的原生解析。随后在 RV1126B 上做了严格的受控 A/B 实验（测试结束由 shell <code>trap</code> 强制恢复 <code>dmc_ondemand</code>）：
+      </p>
+      <pre><code># Group A：默认 dmc_ondemand 策略（动态切频）
+$ /tmp/dmc-lab/framescope -i 250 -j /tmp/dmc-lab/ondemand.json -- /tmp/dmc-lab/dual_pano_stitch ...
+  DMC DDR Freq : gov=dmc_ondemand sys=0x4101 min=780 MHz max=1332 MHz trans=2 | residency: 780M=35.7% 1332M=64.3%
+  Media IRQ/s  : RKISP P50=59.7 P95=103.4 (Max_clk=500 MHz)
+  Thermal      : max=36.7 C
+
+# Group B：临时切换 performance 策略（全程锁死 1332 MHz，trap 自动恢复）
+$ sh -c 'trap "echo dmc_ondemand &gt; /sys/class/devfreq/dmc/governor" EXIT; \
+         echo performance &gt; /sys/class/devfreq/dmc/governor; \
+         /tmp/dmc-lab/framescope -i 250 -j /tmp/dmc-lab/perf.json -- /tmp/dmc-lab/dual_pano_stitch ...'
+  DMC DDR Freq : gov=performance sys=0x4101 min=1332 MHz max=1332 MHz trans=0 | residency: 780M=0.0% 1332M=100.0%
+  Thermal      : max=36.8 C
+
+# 用 FrameScope v1.2 diff 自动输出 A/B 回归表
+$ /tmp/dmc-lab/framescope diff /tmp/dmc-lab/ondemand.json /tmp/dmc-lab/perf.json
+Metric                 |      Before |       After |       Delta |   Change%
+-----------------------+-------------+-------------+-------------+----------
+rkisp_irq_p95          |      103.37 |      103.35 |       -0.02 |     -0.0%
+dmc_min_mhz            |      780.00 |     1332.00 |     +552.00 |    +70.8%
+dmc_max_mhz            |     1332.00 |     1332.00 |       +0.00 |     +0.0%
+dmc_transitions        |        2.00 |        0.00 |       -2.00 |   -100.0%
+dmc_mid780_pct         |       35.70 |        0.00 |      -35.70 |   -100.0%
+dmc_high1332_pct       |       64.30 |      100.00 |      +35.70 |    +55.5%
+temp_max_c             |       36.66 |       36.81 |       +0.15 |     +0.4%</code></pre>
+      <div class="callout ok">
+        <strong>实验结论与量产工程选型</strong>
+        <ul>
+          <li><strong>为什么默认 <code>dmc_ondemand</code> 在本板双摄场景下已经非常优秀？</strong>：因为 <code>rv1126b.dtsi</code> 已经把 <code>SYS_STATUS_ISP</code> 绑定到了 <code>DMC_FREQ_LEVEL_HIGH (1332 MHz)</code>。实测表明：整个双摄推流期间仅在<strong>开流瞬间（<code>t=0.25s</code>）升频 1 次</strong>、<strong>停流后（<code>t=1.51s</code>）降频 1 次</strong>（<code>trans=2</code>），推流稳态过程 0 次抖动切频，同时待机时又能自动回落 <code>780 MHz</code> 省电降温。</li>
+          <li><strong>什么时候需要切 <code>performance</code> 或调 <code>min_freq</code>？</strong>：当产品需要频繁“短时启停抓拍”（例如每秒启停一次 ISP/RKNPU）或出现多核突发性尾延迟毛刺时，可把 <code>governor</code> 锁为 <code>performance</code> 或写入 <code>1332000000 &gt; min_freq</code> 彻底消除 2 次切频过渡态（本板温升仅多 <code>0.15 ℃</code>）。</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-5">5. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：为什么 DDR 动态调频不能直接在 Linux 内核态像改外设时钟一样 <code>writel()</code> 改 PLL，而必须经 <code>SMC</code> 陷入 TF-A 在片内 SRAM 中执行？</summary>
+        <div class="qa-body">
+          因为 Linux 内核代码段、页表和内核栈本身全部存放在 DDR 内存中。修改 DDR PLL 频率与重新训练 PHY 时序期间，DDR 控制器必须先让颗粒进入 <strong>Self-Refresh（自刷新）</strong> 状态并暂停所有读写访问；如果切频代码放在 DDR 里，CPU 在切频中途取下一条指令就会直接挂死总线。因此必须陷入 EL3（TF-A/BL31）或交给片内 MCU，把切频代码加载到不依赖 DDR 的 <strong>片内 SRAM</strong> 中原子执行完毕后再返回内核。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：在 <code>rockchip_dmcfreq_opp_set_rate()</code> 中，升频与降频时“调电压”和“调频率”的顺序有什么严格区别？反了会怎样？</summary>
+        <div class="qa-body">
+          必须严格遵守<strong>“升频先升压、降频先降频”</strong>：升频时先调用 <code>rockchip_dmcfreq_set_volt()</code> 把 <code>vdd_logic</code> 抬到高频所需的目标电压，再调 <code>clk_set_rate()</code> 提频；降频时则先确认 DDR 频率已经降下来，再下调电压。如果顺序做反（先提频后升压，或先降压后降频），电路会在瞬间处于“高频低压”的时序违例区间，直接导致 DDR 读写位翻转、内核 Panic 或直接硬死机。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q3：我们在 RV1126B 实机打开双摄时，<code>/sys/class/devfreq/dmc/system_status</code> 为什么从 <code>0x1</code> 变成了 <code>0x4101</code>？它如何影响 DDR 频率？</summary>
+        <div class="qa-body">
+          对照 <code>rockchip-system-status.h</code>：<code>0x4101 = (1&lt;&lt;0) | (1&lt;&lt;8) | (1&lt;&lt;14) = SYS_STATUS_NORMAL | SYS_STATUS_CIF0 | SYS_STATUS_ISP</code>。当 <code>rkcif</code> 与 <code>rkisp</code> 开流上报这两个状态位后，DMC 驱动查 <code>rv1126b.dtsi</code> 的 <code>system-status-level</code> 表，发现 <code>SYS_STATUS_ISP</code> 对应 <code>DMC_FREQ_LEVEL_HIGH</code>，因此把策略地板频 <code>status_rate</code> 直接拉到 <strong><code>1332 MHz</code></strong>，确保双摄运行期间哪怕短暂低负载也不会误降频。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="05-06-进阶-全景多路分流与零拷贝.html">← 上一篇：5.6 [进阶] 全景多路分流、DMABUF 零拷贝与 DDR 带宽核算</a>
+        <a href="06-02-ALSA与ASoC音频驱动架构.html">下一节：6.2 ALSA 与 ASoC 三层音频驱动架构 →</a>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>
