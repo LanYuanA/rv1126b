@@ -12,7 +12,6 @@
     .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
     .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
     .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
-    .chapter-nav a.disabled { color: #94a3b8; pointer-events: none; background: var(--surface-alt); }
   </style>
 </head>
 <body>
@@ -29,10 +28,7 @@
 
       <div class="nav-group">
         <div class="nav-group-title">总览</div>
-        <a class="nav-link" href="../index.html">
-          <span>文档首页与总览</span>
-          <span class="status-dot done"></span>
-        </a>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
       </div>
 
       <div class="nav-group">
@@ -45,12 +41,12 @@
 
       <div class="nav-group">
         <div class="nav-group-title">本节目录</div>
-        <a class="nav-link" href="#sec-1"><span>1. 上电到 PID 1 全链路</span></a>
-        <a class="nav-link" href="#sec-2"><span>2. 实机 /proc/cmdline 解读</span></a>
-        <a class="nav-link" href="#sec-3"><span>3. eMMC 分区表与 parameter.txt</span></a>
-        <a class="nav-link" href="#sec-4"><span>4. FIT boot.its 打包机制</span></a>
-        <a class="nav-link" href="#sec-5"><span>5. 实机核对当前运行 DTB</span></a>
-        <a class="nav-link" href="#sec-6"><span>6. 烧录前备份与恢复策略</span></a>
+        <a class="nav-link" href="#sec-1"><span>1. 为什么需要多级启动（SRAM 到 DDR）</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. ARM64 异常级交接与寄存器约定</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 实机 /proc/cmdline 与 GPT 分区</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. FIT 容器（boot.its）与 resource.img</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 实机核对运行 DTB 与安全恢复</span></a>
+        <a class="nav-link" href="#sec-6"><span>6. 工程实战卡点与排查记录</span></a>
         <a class="nav-link" href="#sec-7"><span>7. 本节复盘</span></a>
       </div>
     </aside>
@@ -63,20 +59,36 @@
       <section class="hero">
         <h1>1.3 从上电到 PID 1：BootROM、U-Boot、FIT/DTB 匹配与恢复方案</h1>
         <p>
-          结合 RV1126B 实机采集的 <code>/proc/cmdline</code>、eMMC GPT 分区表、SDK <code>boot.its</code> 与 <code>/proc/device-tree/</code>，完整串联芯片上电到 BusyBox <code>init</code> 启动的每一级交接，并明确新内核部署前的安全恢复边界。
+          先从通用 ARM64 嵌入式启动架构（片上 SRAM 限制 → DDR 初始化 → ATF EL3 安全固件 → U-Boot → ARM64 内核 <code>x0=DTB</code> 交接协议 → BusyBox PID 1）讲起，再结合 RV1126B 实机采集的 <code>/proc/cmdline</code>、eMMC 8 分区表、<code>boot.its</code> 与 <code>/proc/device-tree/</code>，彻底吃透固件打包、运行 DTB 鉴别与无损救砖边界。
         </p>
         <div class="hero-tags">
-          <span class="hero-tag">存储：eMMC (mmcblk0 · 8 分区)</span>
-          <span class="hero-tag">镜像：FIT boot.img (mmcblk0p3)</span>
-          <span class="hero-tag">PID 1：/sbin/init → busybox</span>
-          <span class="hero-tag">实机验证：2026-12-10</span>
+          <span class="hero-tag">BootROM → DDR/BL31 → U-Boot → Kernel → PID 1</span>
+          <span class="hero-tag">FIT boot.img (mmcblk0p3)</span>
+          <span class="hero-tag">GPT PARTUUID · BusyBox init</span>
+          <span class="hero-tag">实测：dsi@22120000 = okay</span>
         </div>
       </section>
 
-      <h2 id="sec-1">1. RV1126B 上电到 PID 1 全链路</h2>
+      <h2 id="sec-1">1. 为什么嵌入式 Linux 不能一步直接跑内核？——多级引导的本质</h2>
       <p>
-        嵌入式 ARM64 处理器上电后并不会直接运行 Linux 内核。芯片内部先运行固化在片上 ROM 的 BootROM，再逐级初始化 DDR、安全固件、U-Boot，最终由 U-Boot 将内核映像与设备树搬入 DDR 并移交控制权：
+        芯片刚上电的瞬间，板载的 1 GiB 外部 DDR 内存还没有完成时序训练（未初始化，<strong>根本无法读写</strong>），此时 CPU 只能运行固化在硅片里的只读代码，并使用片上极小的内部 <strong>SRAM（通常仅几十~几百 KB）</strong>。这就是嵌入式系统必须分五级“接力棒”启动的根本原因：
       </p>
+      <ol>
+        <li><strong>第一级：BootROM（片上只读掩膜 ROM）</strong>——出厂烧死在芯片里，永远不会被刷坏。它负责初始化最基础时钟，按固定顺序扫描 eMMC / SPI Flash / SD 卡加载引导程序；如果存储为空或按下 Recovery/MaskROM 按键，就进入 USB 下载模式（<strong>救砖的终极底牌</strong>）。</li>
+        <li><strong>第二级：TPL/SPL（DDR 初始化 + ARM Trusted Firmware <code>BL31</code>）</strong>——体积很小，放进片上 SRAM 运行。先做 DDR 颗粒初始化与频率训练（实测本板版本 <code>ddr-v1.09</code>），DDR 可用后立刻把安全监控固件 <code>BL31</code>（<code>bl31-v1.13</code>，常驻最高特权级 <strong>EL3</strong>，负责后续多核唤醒 PSCI、安全开关机与 DMC 调频辅助）和完整的 U-Boot 搬进 DDR。</li>
+        <li><strong>第三级：U-Boot（通用引导加载器，实测 <code>uboot-g085bb77</code>）</strong>——运行在 DDR 中，拥有完整 eMMC/USB/串口驱动与交互命令行。它读取 <code>boot</code> 分区的 FIT 镜像、校验 SHA-256、把内核 <code>Image</code> 与选中 DTB 放到 DDR 指定物理地址，并修改 DTB 里的 <code>/chosen/bootargs</code> 注入启动命令行。</li>
+        <li><strong>第四级：Linux 内核（<code>Linux 6.1.141</code>）</strong>——接管 CPU（运行在 <strong>EL1</strong>），开启 MMU 页表、解析 DTB 实例化所有设备、按 <code>initcall</code> 顺序完成驱动 <code>probe</code>、依据 <code>root=</code> 参数挂载 ext4 根文件系统。</li>
+        <li><strong>第五级：用户态 PID 1（<code>/sbin/init</code>）</strong>——内核在 <code>kernel_init()</code> 末尾通过 <code>execve</code> 启动第一个用户态进程（本板为 BusyBox <code>init</code>），再由启动脚本（<code>/etc/init.d/rcS</code> 等）挂载 <code>/oem</code>、<code>/userdata</code> 并拉起 ADB 与 <code>rkaiq_3A_server</code>。</li>
+      </ol>
+
+      <h2 id="sec-2">2. U-Boot 移交控制权给 ARM64 Linux 内核的硬约定</h2>
+      <p>
+        根据 Linux 官方文档 <code>Documentation/arm64/booting.rst</code>，U-Boot 在跳进内核 <code>Image</code> 第一条指令前必须严格满足以下寄存器与硬件前提：
+      </p>
+      <ul>
+        <li><strong><code>x0</code> 寄存器</strong>：存放设备树二进制（DTB）在 DDR 中的<strong>物理地址</strong>（<code>x1 = x2 = x3 = 0</code> 保留）；</li>
+        <li><strong>CPU 状态</strong>：关闭 MMU、关闭 Data Cache、屏蔽所有外部中断（DAIF），从主核 CPU0 进入（其余从核处于休眠态，等待内核通过 PSCI 向 EL3 的 BL31 请求唤醒）。</li>
+      </ul>
 
       <div class="diagram-box">
         <svg viewBox="0 0 880 155" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 12px;">
@@ -85,42 +97,39 @@
               <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
             </marker>
           </defs>
+          <rect x="10" y="34" width="120" height="72" rx="8" fill="#f8fafc" stroke="#64748b"/>
+          <text x="70" y="58" text-anchor="middle" font-weight="bold" fill="#0f172a">1. BootROM</text>
+          <text x="70" y="76" text-anchor="middle" fill="#475569">片上 ROM</text>
+          <text x="70" y="94" text-anchor="middle" fill="#475569">SRAM 引导/救砖</text>
 
-          <rect x="10" y="34" width="115" height="72" rx="8" fill="#f8fafc" stroke="#64748b"/>
-          <text x="67" y="60" text-anchor="middle" font-weight="bold" fill="#0f172a">1. BootROM</text>
-          <text x="67" y="78" text-anchor="middle" fill="#475569">片上只读 ROM</text>
-          <text x="67" y="94" text-anchor="middle" fill="#475569">检测 eMMC/MaskROM</text>
+          <rect x="155" y="34" width="135" height="72" rx="8" fill="#eff6ff" stroke="#3b82f6"/>
+          <text x="222" y="58" text-anchor="middle" font-weight="bold" fill="#1e3a8a">2. DDR + BL31</text>
+          <text x="222" y="76" text-anchor="middle" fill="#475569">ddr-v1.09 训 DDR</text>
+          <text x="222" y="94" text-anchor="middle" fill="#475569">bl31-v1.13 (EL3)</text>
 
-          <rect x="152" y="34" width="130" height="72" rx="8" fill="#eff6ff" stroke="#3b82f6"/>
-          <text x="217" y="60" text-anchor="middle" font-weight="bold" fill="#1e3a8a">2. DDR + BL31</text>
-          <text x="217" y="78" text-anchor="middle" fill="#475569">ddr-v1.09</text>
-          <text x="217" y="94" text-anchor="middle" fill="#475569">ATF bl31-v1.13</text>
+          <rect x="315" y="34" width="135" height="72" rx="8" fill="#eff6ff" stroke="#3b82f6"/>
+          <text x="382" y="58" text-anchor="middle" font-weight="bold" fill="#1e3a8a">3. U-Boot</text>
+          <text x="382" y="76" text-anchor="middle" fill="#475569">uboot-g085bb77</text>
+          <text x="382" y="94" text-anchor="middle" fill="#475569">x0=DTB → 跳 Image</text>
 
-          <rect x="309" y="34" width="130" height="72" rx="8" fill="#eff6ff" stroke="#3b82f6"/>
-          <text x="374" y="60" text-anchor="middle" font-weight="bold" fill="#1e3a8a">3. U-Boot</text>
-          <text x="374" y="78" text-anchor="middle" fill="#475569">uboot-g085bb77</text>
-          <text x="374" y="94" text-anchor="middle" fill="#475569">解析 FIT boot.img</text>
+          <rect x="475" y="34" width="175" height="72" rx="8" fill="#ecfdf5" stroke="#10b981" stroke-width="1.5"/>
+          <text x="562" y="58" text-anchor="middle" font-weight="bold" fill="#065f46">4. Linux 6.1 (EL1)</text>
+          <text x="562" y="76" text-anchor="middle" fill="#475569">开 MMU · 析 DTB</text>
+          <text x="562" y="94" text-anchor="middle" fill="#475569">驱动 probe · 挂 ext4</text>
 
-          <rect x="466" y="34" width="175" height="72" rx="8" fill="#ecfdf5" stroke="#10b981" stroke-width="1.5"/>
-          <text x="553" y="60" text-anchor="middle" font-weight="bold" fill="#065f46">4. Linux 6.1.141</text>
-          <text x="553" y="78" text-anchor="middle" fill="#475569">解析 DTB + cmdline</text>
-          <text x="553" y="94" text-anchor="middle" fill="#475569">驱动 probe · 挂 ext4 rootfs</text>
+          <rect x="675" y="34" width="192" height="72" rx="8" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.5"/>
+          <text x="771" y="58" text-anchor="middle" font-weight="bold" fill="#5b21b6">5. PID 1 (EL0)</text>
+          <text x="771" y="76" text-anchor="middle" fill="#475569">/sbin/init → busybox</text>
+          <text x="771" y="94" text-anchor="middle" fill="#475569">拉起 ADB / 3A 服务</text>
 
-          <rect x="668" y="34" width="198" height="72" rx="8" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.5"/>
-          <text x="767" y="60" text-anchor="middle" font-weight="bold" fill="#5b21b6">5. PID 1 (/sbin/init)</text>
-          <text x="767" y="78" text-anchor="middle" fill="#475569">BusyBox init 启动脚本</text>
-          <text x="767" y="94" text-anchor="middle" fill="#475569">拉起 rkaiq_3A_server / ADB</text>
-
-          <line x1="125" y1="70" x2="149" y2="70" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
-          <line x1="282" y1="70" x2="306" y2="70" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
-          <line x1="439" y1="70" x2="463" y2="70" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
-          <line x1="641" y1="70" x2="665" y2="70" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="130" y1="70" x2="152" y2="70" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="290" y1="70" x2="312" y2="70" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="450" y1="70" x2="472" y2="70" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="650" y1="70" x2="672" y2="70" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
         </svg>
       </div>
 
-      <h2 id="sec-2">2. 实机采集：<code>/proc/cmdline</code> 逐字段解读</h2>
-      <p>在开发板上只读执行 <code>cat /proc/cmdline</code>，拿到 U-Boot 传给 Linux 内核的真实启动参数：</p>
-
+      <h2 id="sec-3">3. 实机采集：<code>/proc/cmdline</code> 与 eMMC 8 分区表对照</h2>
       <div class="code-header">
         <span>板端实测：cat /proc/cmdline</span>
         <button class="copy-btn">复制</button>
@@ -131,174 +140,96 @@ root=PARTUUID=614e0000-0000 rootfstype=ext4 \
 snd_soc_core.prealloc_buffer_size_kbytes=16 coherent_pool=32K \
 androidboot.fwver=ddr-v1.09-6d04c3b809,bl31-v1.13,uboot-g085bb77</code></pre>
 
-      <table>
-        <thead>
-          <tr>
-            <th>启动参数</th>
-            <th>含义与工程作用</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td><code>storagemedia=emmc</code></td>
-            <td>确认当前从板载 eMMC 启动（对应 <code>/dev/mmcblk0</code>）。</td>
-          </tr>
-          <tr>
-            <td><code>earlycon=uart8250,mmio32,0x20810000 console=ttyFIQ0</code></td>
-            <td>早期串口控制台（UART 物理基址 <code>0x20810000</code>）与 FIQ 调试串口；内核尚未挂根文件系统前全靠它打印崩溃日志。</td>
-          </tr>
-          <tr>
-            <td><code>root=PARTUUID=614e0000-0000 rootfstype=ext4 rw rootwait</code></td>
-            <td>按 GPT 分区 UUID 挂载 ext4 根文件系统（与 SDK <code>parameter.txt</code> L13 的 <code>uuid:rootfs=614e0000-0000-...</code> 严格对应）；<code>rootwait</code> 等待 eMMC 初始化完成再挂载。</td>
-          </tr>
-          <tr>
-            <td><code>androidboot.fwver=ddr-v1.09-...,bl31-v1.13,uboot-g085bb77</code></td>
-            <td>实机直接暴露前三级引导固件版本：DDR 初始化、ARM Trusted Firmware (BL31) 与 U-Boot 提交号。</td>
-          </tr>
-          <tr>
-            <td><code>snd_soc_core.prealloc_buffer_size_kbytes=16 coherent_pool=32K</code></td>
-            <td>内核音频子系统 DMA 预分配缓冲与原子一致性内存池参数。</td>
-          </tr>
-        </tbody>
-      </table>
-
-      <h2 id="sec-3">3. eMMC GPT 分区表与 SDK <code>parameter.txt</code> 对照</h2>
-      <p>
-        通过板端 <code>ls -la /dev/block/by-name/</code> 与 <code>cat /proc/partitions</code> 实测，并对照 <code>device/rockchip/.chips/rv1126b/parameter.txt</code>（L12–14），本板 eMMC（总容量约 7.48 GiB）共划分 8 个 GPT 分区：
-      </p>
+      <ul>
+        <li><strong>为什么用 <code>root=PARTUUID=614e0000-0000</code> 而不是写死 <code>root=/dev/mmcblk0p6</code>？</strong> 当板子同时插了 TF 卡和 eMMC 时，内核枚举顺序可能导致 <code>mmcblk0</code> 与 <code>mmcblk1</code> 编号互换；用 GPT 分区表里唯一固定的 <code>PARTUUID</code>（对应 SDK <code>parameter.txt</code> L13 的 <code>uuid:rootfs=614e0000-0000-...</code>）能确保永远准确挂载到 eMMC 的 <code>rootfs</code> 分区；</li>
+        <li><strong><code>earlycon=uart8250,mmio32,0x20810000</code></strong>：在常规串口驱动甚至设备树还未完全初始化之前就启用早期打印，如果新内核一启动就黑屏卡死，靠它就能从串口看到第一行崩溃栈；</li>
+        <li><strong><code>rootwait</code></strong>：指示内核耐心等待异步探测的 eMMC 块设备就绪后再挂载根文件系统，避免因为驱动初始化稍慢直接报 <code>VFS: Cannot open root device</code> 导致 Kernel Panic。</li>
+      </ul>
 
       <table>
         <thead>
-          <tr>
-            <th>分区名</th>
-            <th>块设备节点</th>
-            <th>大小（实测）</th>
-            <th>用途与挂载点</th>
-          </tr>
+          <tr><th>GPT 分区名</th><th>设备节点</th><th>实测大小</th><th>用途与挂载点</th></tr>
         </thead>
         <tbody>
           <tr><td><code>uboot</code></td><td><code>/dev/mmcblk0p1</code></td><td>4 MiB</td><td>存放 U-Boot 与 BL31 等引导镜像</td></tr>
-          <tr><td><code>misc</code></td><td><code>/dev/mmcblk0p2</code></td><td>4 MiB</td><td>启动模式控制标志（normal / recovery）</td></tr>
-          <tr><td><code>boot</code></td><td><code>/dev/mmcblk0p3</code></td><td>64 MiB</td><td><strong>FIT 格式 <code>boot.img</code>（内含内核 <code>Image</code> + <code>fdt</code> + <code>resource</code>）</strong></td></tr>
-          <tr><td><code>recovery</code></td><td><code>/dev/mmcblk0p4</code></td><td>128 MiB</td><td>恢复模式内核与 ramdisk</td></tr>
-          <tr><td><code>backup</code></td><td><code>/dev/mmcblk0p5</code></td><td>32 MiB</td><td>系统备份分区</td></tr>
-          <tr><td><code>rootfs</code></td><td><code>/dev/mmcblk0p6</code></td><td>~6.0 GiB</td><td>ext4 根文件系统，挂载于 <code>/</code>（当前已用 1.1G / 19%）</td></tr>
-          <tr><td><code>oem</code></td><td><code>/dev/mmcblk0p7</code></td><td>128 MiB</td><td>厂商应用与配置，挂载于 <code>/oem</code></td></tr>
-          <tr><td><code>userdata</code></td><td><code>/dev/mmcblk0p8</code></td><td>~1.12 GiB</td><td>用户数据区，挂载于 <code>/userdata</code></td></tr>
+          <tr><td><code>misc</code></td><td><code>/dev/mmcblk0p2</code></td><td>4 MiB</td><td>启动模式标志（normal / recovery / loader）</td></tr>
+          <tr><td><code>boot</code></td><td><code>/dev/mmcblk0p3</code></td><td>64 MiB</td><td><strong>FIT 格式 <code>boot.img</code>（<code>Image</code> + <code>fdt</code> + <code>resource</code>）</strong></td></tr>
+          <tr><td><code>recovery</code></td><td><code>/dev/mmcblk0p4</code></td><td>128 MiB</td><td>恢复模式独立小系统</td></tr>
+          <tr><td><code>backup</code></td><td><code>/dev/mmcblk0p5</code></td><td>32 MiB</td><td>系统备份区</td></tr>
+          <tr><td><code>rootfs</code></td><td><code>/dev/mmcblk0p6</code></td><td>~6.0 GiB</td><td>ext4 根文件系统（<code>/</code>，当前已用 1.1G / 19%）</td></tr>
+          <tr><td><code>oem</code></td><td><code>/dev/mmcblk0p7</code></td><td>128 MiB</td><td>厂商应用/固件资源（<code>/oem</code>）</td></tr>
+          <tr><td><code>userdata</code></td><td><code>/dev/mmcblk0p8</code></td><td>~1.12 GiB</td><td>用户可读写数据区（<code>/userdata</code>）</td></tr>
         </tbody>
       </table>
 
-      <p>内核挂载 <code>rootfs</code> 后启动的第一个用户态进程为 <code>/sbin/init</code>（实测指向 <code>../bin/busybox</code>），随后由 BusyBox 启动脚本拉起 ADB、网络与 <code>rkaiq_3A_server</code> 等系统服务。</p>
-
-      <h2 id="sec-4">4. 为什么 <code>Image</code> 不能直接写进 <code>boot</code> 分区？——FIT <code>boot.its</code> 剖析</h2>
+      <h2 id="sec-4">4. FIT 容器（<code>boot.its</code>）与多屏 <code>resource.img</code> 打包机制</h2>
       <p>
-        查看板级配置 <code>01_atk_dlrv1126b_automipi_defconfig</code> 可见 <code>RK_USE_FIT_IMG=y</code>。Rockchip RV1126B 的 <code>boot</code> 分区（<code>mmcblk0p3</code>）存放的不是裸 <code>Image</code>，而是 U-Boot <strong>FIT（Flattened Image Tree）</strong> 复合镜像，其打包蓝图位于 <code>device/rockchip/.chips/rv1126b/boot.its</code>：
+        板级配置 <code>01_atk_dlrv1126b_automipi_defconfig</code> 中设置了 <code>RK_USE_FIT_IMG=y</code>。<strong>FIT（Flattened Image Tree）</strong> 是 U-Boot 采用的基于设备树格式的复合镜像容器，通过 <code>mkimage -f boot.its boot.img</code> 将三大部件合并成一个带 SHA-256 哈希和 RSA 签名结构的 <code>boot.img</code>（见 <code>device/rockchip/.chips/rv1126b/boot.its</code>）：
       </p>
-
-      <div class="code-header">
-        <span>device/rockchip/.chips/rv1126b/boot.its（L11–65 节选）</span>
-        <button class="copy-btn">复制</button>
-      </div>
-      <pre><code>11:     images {
-12:         fdt {
-13:             data = /incbin/("@KERNEL_DTB@");
-14:             type = "flat_dt";
-15:             arch = "arm64";
-16:             hash { algo = "sha256"; };
-17:         };
-24:         kernel {
-25:             data = /incbin/("@KERNEL_IMG@");
-26:             type = "kernel";
-27:             arch = "arm64";
-28:             os = "linux";
-29:             hash { algo = "sha256"; };
-36:         };
-38:         resource {
-39:             data = /incbin/("@RESOURCE_IMG@");
-40:             type = "multi";
-47:         };
-48:     };
-50:     configurations {
-51:         default = "conf";
-53:         conf {
-55:             fdt = "fdt";
-56:             kernel = "kernel";
-57:             multi = "resource";
-59:             signature { algo = "sha256,rsa2048"; padding = "pss"; ... };
-64:         };
-65:     };</code></pre>
-
       <ul>
-        <li>一次 <code>boot.img</code> 打包会把 <strong>内核 <code>Image</code></strong>、<strong>主设备树 <code>fdt</code>（<code>*.dtb</code>）</strong> 和 <strong><code>resource.img</code></strong>（内含开机 Logo 及多屏自动适配的多个候选 DTB）封装进同一个 FIT 容器，并附加 SHA-256 校验与签名元数据。</li>
-        <li>这也是为什么<strong>只替换或编译了 <code>Image</code>/<code>.dtb</code>，却没有重新打包 <code>boot.img</code> 并更新 <code>mmcblk0p3</code> 时，开发板重启后完全看不到任何改动</strong>。</li>
+        <li><strong><code>kernel</code></strong>：编译出的 <code>arch/arm64/boot/Image</code>；</li>
+        <li><strong><code>fdt</code></strong>：默认板级主设备树 <code>*.dtb</code>；</li>
+        <li><strong><code>resource</code>（<code>resource.img</code>）</strong>：Rockchip 特有资源包，内部装有开机 Logo 与多个候选屏幕 DTB（如 <code>720x1280</code>、<code>800x1280</code>、<code>1080x1920</code>），U-Boot 可在启动时动态探测屏幕并覆盖主 DTB。</li>
       </ul>
 
-      <h2 id="sec-5">5. 实机核对当前运行 DTB：别猜，查 <code>/proc/device-tree/</code></h2>
-      <p>
-        SDK 里存在 <code>mipi720x1280</code>、<code>mipi800x1280</code>、<code>mipi1080x1920</code> 和 <code>nodisplay</code> 等多个候选 DTS。想知道开发板<strong>此刻到底加载了哪一份设备树</strong>，最可靠的办法是直接读内核展开到内存的 <code>/proc/device-tree/</code>：
-      </p>
-
+      <h2 id="sec-5">5. 实机核对当前运行 DTB 与刷机前恢复准备</h2>
+      <p>想知道开发板此刻真正生效的是哪份 DTB，直接读取内核在内存里展开的 <code>/proc/device-tree/</code>：</p>
       <div class="code-header">
-        <span>板端实测：核对当前生效的设备树属性</span>
+        <span>板端实测：鉴别当前加载的活跃 DTB</span>
         <button class="copy-btn">复制</button>
       </div>
-      <pre><code># 1. 板型与 compatible 实测输出
-cat /proc/device-tree/model
-# -> Alientek RV1126B Board
+      <pre><code>cat /proc/device-tree/model                       # -&gt; Alientek RV1126B Board
+tr '\0' ' ' &lt; /proc/device-tree/compatible; echo  # -&gt; rockchip,rv1126b-evb4-v10 rockchip,rv1126b
+cat /proc/device-tree/dsi@22120000/status; echo   # -&gt; okay（证实当前原厂固件尚未切换到 nodisplay DTB）</code></pre>
+      <p><strong>安全刷写三原则（后续部署自定义/裁剪内核前必做）</strong>：① 先只读备份原厂 <code>/dev/block/by-name/boot</code>（64 MiB）到本地并校验 <code>sha256sum</code>；② 接好 <code>ttyFIQ0</code> 调试串口；③ 确认可通过按键进入 Loader/MaskROM 模式用 <code>rktool/Linux_Upgrade_Tool</code> 单独回刷 <code>boot</code> 分区。</p>
 
-tr '\0' ' ' &lt; /proc/device-tree/compatible; echo
-# -> rockchip,rv1126b-evb4-v10 rockchip,rv1126b
-
-# 2. 检查 MIPI-DSI 节点状态（验证当前是否为无屏 DTB）
-cat /proc/device-tree/dsi@22120000/status; echo
-# -> okay</code></pre>
-
+      <h2 id="sec-6">6. 工程实战卡点、排查思路与解决记录</h2>
       <div class="callout warn">
-        <div class="callout-title">实测基线结论</div>
+        <div class="callout-title">卡点 1：改了 <code>.dts</code> 重新 <code>make dtbs</code> 甚至只替换了 <code>Image</code>，重启后发现改动完全没生效</div>
         <div>
-          开发板当前原厂固件加载的 DTB 中，<code>dsi@22120000/status</code> 为 <code>okay</code>（仍启用了 MIPI-DSI 显示控制器）。后续在第八篇做无屏内核裁剪时，我们将切换到 <code>rv1126b-alientek-nodisplay.dts</code>（将 <code>&amp;dsi</code> 设为 <code>disabled</code>）并对照内存与启动耗时变化。
+          <strong>根因</strong>：本板 <code>boot</code> 分区运行的是 FIT <code>boot.img</code>（且 <code>automipi</code> 固件还会从 <code>resource.img</code> 加载 DTB）。仅编译出新的 <code>Image</code> 或 <code>*.dtb</code> 并不会自动更新 <code>boot.img</code> 和 <code>mmcblk0p3</code>。<br/>
+          <strong>验证</strong>：每次部署新内核/DTB 后，先查 <code>uname -v</code>（确认编译序号变化）再查 <code>/proc/device-tree/</code> 对应节点属性确认新 DTB 真正落地。
         </div>
       </div>
 
-      <h2 id="sec-6">6. 刷写新内核前的备份与恢复策略</h2>
-      <p>在后续章节需要部署自编译内核（例如 eBPF 实验内核或无屏裁剪内核）之前，必须遵守以下安全边界：</p>
-      <ol>
-        <li><strong>先备份原厂 <code>boot</code> 分区</strong>：只读导出 <code>/dev/block/by-name/boot</code>（64 MiB）到本地并计算 <code>sha256sum</code>，确保随时可以无损回退原厂内核；</li>
-        <li><strong>保持串口连接（<code>ttyFIQ0</code>）</strong>：一旦新内核因配置错误或 DTB 不匹配导致无法启动 ADB，串口是观察崩溃点与进入 U-Boot 命令行的唯一通道；</li>
-        <li><strong>确认救砖通道</strong>：RV1126B 支持通过按键进入 <strong>Loader / MaskROM</strong> 下载模式，配合 <code>rktool/Linux_Upgrade_Tool</code> 单独重刷 <code>boot</code> 分区，不会影响 <code>rootfs</code> 与 <code>userdata</code>。</li>
-      </ol>
+      <div class="callout warn">
+        <div class="callout-title">卡点 2：把裸 <code>arch/arm64/boot/Image</code> 直接 <code>dd</code> 写入 <code>/dev/mmcblk0p3</code> 导致无法启动</div>
+        <div>
+          <strong>根因</strong>：U-Boot 期望从 <code>boot</code> 分区读到 FIT 魔数头（<code>0xd00dfeed</code>），写入裸 <code>Image</code> 后 U-Boot 报 <code>Wrong Image Format</code> 直接拒启。<br/>
+          <strong>恢复</strong>：按住板卡 Recovery/MaskROM 键上电进入下载模式，用原厂备份的 64 MiB <code>boot.img</code> 单分区恢复即可无损救回，不影响 <code>rootfs</code>。
+        </div>
+      </div>
 
       <h2 id="sec-7">7. 本节复盘</h2>
-
       <details class="qa">
-        <summary>Q1：为什么不能把编译出来的 <code>arch/arm64/boot/Image</code> 直接 <code>dd</code> 写入 <code>/dev/mmcblk0p3</code>（boot 分区）？</summary>
+        <summary>Q1：为什么芯片上电后不能让 BootROM 直接把几十 MB 的 Linux 内核从 eMMC 读进 DDR 运行，而必须经过 SPL/TPL？</summary>
         <div class="qa-body">
-          因为本板 U-Boot 配置为 <code>RK_USE_FIT_IMG=y</code>，要求 <code>boot</code> 分区存放 FIT 格式容器（包含 <code>Image</code>、<code>fdt</code>、<code>resource</code> 及哈希校验头）。直接写入裸 <code>Image</code> 会导致 U-Boot 解析 FIT 头失败而无法启动内核。
+          因为刚上电时外部 DDR 尚未初始化，根本不能读写；不同板卡焊接的 DDR3/DDR4/LPDDR4 颗粒型号、容量和时序千差万别，无法固化进只读的 BootROM。必须由 BootROM 先把几十 KB 的板级 DDR 初始化代码（SPL/TPL）读进片上 SRAM 执行，把 DDR 训好之后才能加载 U-Boot 和内核。
         </div>
       </details>
 
       <details class="qa">
-        <summary>Q2：开发板 <code>uname -a</code> 版本号和本地源码一致，就能断定板子上运行的是本地刚改过的 DTB 吗？</summary>
+        <summary>Q2：U-Boot 跳进 ARM64 内核入口时，是怎么把 DTB 和 <code>cmdline</code> 传给内核的？</summary>
         <div class="qa-body">
-          不能。<code>uname -a</code> 只反映内核镜像的编译版本，不反映 DTB 内容。必须直接读取板端 <code>/proc/device-tree/</code> 下的具体节点属性（例如 <code>dsi@22120000/status</code> 或对应 sensor 节点）或反编译运行设备树来核对。
+          U-Boot 先把命令行字符串写进 DTB 内存副本的 <code>/chosen/bootargs</code> 属性里，然后把该 DTB 的物理首地址放入 ARM64 通用寄存器 <code>x0</code>，关掉 MMU/Cache 后跳转到内核 <code>Image</code> 入口；内核启动早期直接从 <code>x0</code> 读出 DTB 完成硬件解析。
         </div>
       </details>
 
       <details class="qa">
-        <summary>Q3：换了自己编的新内核后，系统能启动但原来 <code>/lib/modules/</code> 下的驱动模块 <code>insmod</code> 全部失败，最常见的原因是什么？</summary>
+        <summary>Q3：换了自己编的新内核能正常启动，但板子原来的 <code>.ko</code> 驱动模块全部 <code>insmod</code> 失败，原因和解决办法是什么？</summary>
         <div class="qa-body">
-          模块版本魔数（<code>vermagic</code>）或导出符号 CRC（<code>CONFIG_MODVERSIONS</code>）不匹配。每次重新编译内核并变更配置/提交号后，需要同步安装新内核编译出的 <code>modules</code> 到目标根文件系统，或将关键驱动内建（<code>=y</code>）。
+          原因是模块内嵌的版本魔数（<code>vermagic</code>，包含内核版本字符串、SMP/PREEMPT 标志）或符号校验 CRC 与新内核不一致。必须同步把新内核编出的 <code>modules</code> 安装到板端 <code>/lib/modules/$(uname -r)/</code>，或将核心驱动直接改为 <code>=y</code> 内建。
         </div>
       </details>
 
       <div class="chapter-nav">
         <a href="01-02-Kconfig与Kbuild机制.html">← 上一节：1.2 Kconfig、Kbuild 与内核配置机制</a>
-        <a href="01-04-双路IMX415上电基线.html">下一节：1.4 本板双路 IMX415 上电基线与无屏配置核对 →</a>
+        <a href="01-04-双路IMX415上电基线.html">下一节：1.4 本板双路 IMX415 上电基线与双摄并发实测 →</a>
       </div>
 
       <div class="footer">
         <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
-        <span>章节：1.3 · 更新日期：2026-12-10（含实机测试证据）</span>
+        <span>章节：1.3 · 深度重构版 · 更新日期：2026-12-11</span>
       </div>
     </main>
   </div>
