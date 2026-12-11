@@ -137,8 +137,73 @@
       </div>
 
       <p>
-        开流时，下游 <code>rkcif</code> 会逐级向上回调 <code>v4l2_subdev_call(sd, video, s_stream, 1)</code>：先启动接收端 <code>csi2_dphy_s_stream_start()</code>（<code>phy-rockchip-csi2-dphy.c</code> L527，根据 Sensor 的 <code>link_freq</code> 设置 HS 接收均衡与结算时间 <code>hs_settle</code>）和 <code>mipi_csi2</code>，最后才调用 <code>imx415_s_stream(1)</code> 让 Sensor 输出第一帧，确保接收端已经准备好捕捉首个 <code>LP-11 → HS</code> 边沿。
+        开流时，下游 <code>rkcif</code> 会逐级向上回调 <code>v4l2_subdev_call(sd, video, s_stream, 1)</code>：先启动接收端 <code>csi2_dphy_s_stream_start()</code> 和 <code>mipi_csi2</code>，最后才调用 <code>imx415_s_stream(1)</code> 让 Sensor 输出第一帧，确保接收端已经准备好捕捉首个 <code>LP-11 → HS</code> 边沿。下面直接剖开本地内核源码 <code>drivers/phy/rockchip/phy-rockchip-csi2-dphy.c</code>，看懂移植一颗新摄像头时 D-PHY 到底从你的 Sensor 驱动里读取了哪些致命参数：
       </p>
+
+      <div class="code-header">
+        <span>kernel-6.1/drivers/phy/rockchip/phy-rockchip-csi2-dphy.c（L84–117, L627–670 核心源码）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* 1. D-PHY 从上游 Sensor Subdev 的 ctrl_handler 动态拉取链路频率 */
+static int csi2_dphy_get_sensor_data_rate(struct v4l2_subdev *sd)
+{
+	struct csi2_dphy *dphy = to_csi2_dphy(sd);
+	struct v4l2_subdev *sensor_sd = get_remote_sensor(sd);
+	struct v4l2_ctrl *link_freq;
+	struct v4l2_querymenu qm = { .id = V4L2_CID_LINK_FREQ, };
+
+	if (!sensor_sd)
+		return -ENODEV;
+
+	/* 移植新 Sensor 必踩坑点：没注册 V4L2_CID_LINK_FREQ 直接 -EPIPE 失败！ */
+	link_freq = v4l2_ctrl_find(sensor_sd-&gt;ctrl_handler, V4L2_CID_LINK_FREQ);
+	if (!link_freq) {
+		v4l2_warn(sd, "No pixel rate control in subdev\n");
+		return -EPIPE;
+	}
+	qm.index = v4l2_ctrl_g_ctrl(link_freq);
+	ret = v4l2_querymenu(sensor_sd-&gt;ctrl_handler, &amp;qm);
+	if (ret &lt; 0 || !qm.value)
+		return ret &lt; 0 ? ret : -EINVAL;
+
+	/* DDR 双沿采样：单 Lane 比特率(Mbps) = link_freq(Hz) * 2 / 1e6 */
+	dphy-&gt;data_rate_mbps = qm.value * 2;
+	do_div(dphy-&gt;data_rate_mbps, 1000 * 1000);
+	v4l2_info(sd, "dphy%d, data_rate_mbps %lld\n", dphy-&gt;phy_index, dphy-&gt;data_rate_mbps);
+	return 0;
+}
+
+/* 2. D-PHY 开流总入口：先查速率与 Lane 数，再配硬件寄存器与时钟，最后启动接收 */
+static int csi2_dphy_s_stream(struct v4l2_subdev *sd, int on)
+{
+	struct csi2_dphy *dphy = to_csi2_dphy(sd);
+	mutex_lock(&amp;dphy-&gt;mutex);
+	if (on) {
+		if (dphy-&gt;is_streaming) { mutex_unlock(&amp;dphy-&gt;mutex); return 0; }
+		ret = csi2_dphy_get_sensor_data_rate(sd); /* ① 读 V4L2_CID_LINK_FREQ */
+		if (ret &lt; 0) goto out;
+		csi2_dphy_update_sensor_mbus(sd);         /* ② 读 g_mbus_config 拿有效 Lane 数 */
+		ret = csi2_dphy_update_config(sd);        /* ③ 按 data_rate_mbps 查表算 hs_settle */
+		if (ret &lt; 0) goto out;
+		ret = csi2_dphy_enable_clk(dphy);         /* ④ 打开 D-PHY 接收器时钟 */
+		if (ret) goto out;
+		ret = csi2_dphy_s_stream_start(sd);       /* ⑤ 写 PHY 模拟前端校准寄存器使能接收 */
+	} else {
+		ret = csi2_dphy_s_stream_stop(sd);
+		csi2_dphy_disable_clk(dphy);
+	}
+out:
+	mutex_unlock(&amp;dphy-&gt;mutex);
+	return ret;
+}</code></pre>
+      <div class="callout info">
+        <strong>源码组件、调用链与移植新 Sensor 必查契约</strong>
+        <ul>
+          <li><strong>核心对象</strong>：<code>struct csi2_dphy</code>（封装 PHY 索引 <code>phy_index</code>、速率 <code>data_rate_mbps</code> 与互斥锁 <code>mutex</code>），通过 <code>get_remote_sensor(sd)</code> 顺着 Media Controller 链路反向找到上游 Sensor 的 <code>struct v4l2_subdev *sensor_sd</code>；</li>
+          <li><strong>两条强制驱动契约</strong>：移植一颗未适配的新 Sensor 时，你的驱动里<strong>必须</strong>实现：① 在 <code>v4l2_ctrl_handler</code> 注册 <code>V4L2_CID_LINK_FREQ</code> 菜单控件（填真实 MIPI 时钟 Hz，如 IMX415 线性 10-bit 填 <code>445500000</code> / <code>446000000</code>），否则 L98 直接返回 <code>-EPIPE</code>；② 正确响应 <code>pad.get_mbus_config</code> 上报 <code>data-lanes</code>（4-lane 或 2-lane），否则 D-PHY 只开了错误数量的物理通道；</li>
+          <li><strong><code>hs_settle</code> 查表失配后果</strong>：若驱动里瞎填了 <code>link_freq</code>（例如实际输出 1782 Mbps 却上报 891 Mbps），<code>csi2_dphy_update_config()</code> 会查出错误的 <code>hsfreqrange</code> 结算窗口，导致硬件接收端对高速 <code>Sync(00011101)</code> 采样偏移，表现为 <code>STREAMON</code> 返回 0 但 <code>DQBUF</code> 永久超时或狂刷 <code>CSI2 ECC/CRC error</code>。</li>
+        </ul>
+      </div>
 
       <h2 id="sec-4">4. 架构关键取舍：RKCIF 的 Online 直连模式 vs Offline 内存中转</h2>
       <table>

@@ -138,13 +138,66 @@
         </svg>
       </div>
 
-      <h2 id="sec-3">3. 源码逐级追踪：本板 5 级硬件如何级联绑定</h2>
-      <p>在 RV1126B SDK 中，绑定并非只有一层，而是形成了<strong>子通知器（Sub-notifier）级联</strong>：</p>
-      <ol>
-        <li><strong>IMX415</strong>（<code>drivers/media/i2c/imx415.c</code> L3319）：调用 <code>v4l2_async_register_subdev_sensor(sd)</code> 宣布自己上线；</li>
-        <li><strong>CSI2 D-PHY</strong>（<code>drivers/phy/rockchip/phy-rockchip-csi2-dphy.c</code> L1031）：调用 <code>v4l2_async_subdev_nf_register(&amp;dphy-&gt;sd, &amp;dphy-&gt;notifier)</code> 监听 DTS 里 <code>csi_dphy_input0</code> 指向的 <code>imx415_out0</code>；匹配成功时打印我们实机见过的日志：<code>dphy0 matches m00_b_imx415 3-001a:bus type 5</code>；</li>
-        <li><strong>RKCIF</strong>（<code>drivers/media/platform/rockchip/cif/dev.c</code> L2277）：调用 <code>v4l2_async_nf_register(&amp;cif_dev-&gt;v4l2_dev, ntf)</code>，沿着 <code>rkcif ← mipi0_csi2 ← csi2_dphy0 ← imx415</code> 全部匹配完毕后，触发 <code>complete()</code> 创建所有 <code>media_link</code> 并向用户态注册 <code>/dev/v4l-subdev*</code> 节点。</li>
-      </ol>
+      <h2 id="sec-3">3. 源码逐级追踪：内核 <code>v4l2-async</code> 匹配引擎与 RKCIF 5 秒超时真相</h2>
+      <p>在 RV1126B SDK 中，绑定并非只有一层，而是形成了<strong>子通知器（Sub-notifier）级联</strong>。先看 Linux 6.1 通用核心 <code>drivers/media/v4l2-core/v4l2-async.c</code>（L315–349）与 Rockchip 桥接驱动 <code>drivers/media/platform/rockchip/cif/dev.c</code>（L2258–2294）的真实源码：</p>
+
+      <div class="code-header">
+        <span>kernel-6.1/drivers/media/v4l2-core/v4l2-async.c (L315–349) &amp; rockchip/cif/dev.c (L2258–2294)</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* ① 通用 V4L2 核心：当 subdev 的 fwnode 与 notifier waiting 队列里的 asd 匹配命中时 */
+static int v4l2_async_match_notify(struct v4l2_async_notifier *notifier,
+                                   struct v4l2_device *v4l2_dev,
+                                   struct v4l2_subdev *sd,
+                                   struct v4l2_async_subdev *asd)
+{
+	/* 将上游 subdev（如 IMX415 / D-PHY）注册进桥接驱动的 v4l2_device 大家庭 */
+	ret = v4l2_device_register_subdev(v4l2_dev, sd);
+	if (ret &lt; 0) return ret;
+
+	/* 触发驱动注册的 bound() 回调（D-PHY 会在此打印 dphy0 matches m00_b_imx415...） */
+	ret = v4l2_async_nf_call_bound(notifier, sd, asd);
+	if (ret &lt; 0) { v4l2_device_unregister_subdev(sd); return ret; }
+
+	/* 从 waiting 列表移除该期望项；一旦 waiting 列表清空，v4l2_async_try_complete() 触发 complete() */
+	list_del(&amp;asd-&gt;list);
+	sd-&gt;asd = asd;
+	sd-&gt;notifier = notifier;
+	...
+}
+
+/* ② RKCIF 桥接驱动：解析 DTS remote-endpoint 建等待表，并起线程等绑定完成后再向 RKISP 注册 sditf */
+static int cif_subdev_notifier(struct rkcif_device *cif_dev)
+{
+	struct v4l2_async_notifier *ntf = &amp;cif_dev-&gt;notifier;
+	v4l2_async_nf_init(ntf);
+	/* 沿 DTS port/endpoint 收集上游 remote-endpoint（如 &lt;&amp;mipi0_csi2_output&gt;）加入 waiting 列表 */
+	ret = v4l2_async_nf_parse_fwnode_endpoints(
+		cif_dev-&gt;dev, ntf, sizeof(struct rkcif_async_subdev), rkcif_fwnode_parse);
+	if (ret &lt; 0) return ret;
+	ntf-&gt;ops = &amp;subdev_notifier_ops;
+	return v4l2_async_nf_register(&amp;cif_dev-&gt;v4l2_dev, ntf);
+}
+
+static int notifier_isp_thread(void *data)
+{
+	struct rkcif_device *dev = data;
+	/* 关键超时机制：最多等待 5 秒等上游传感器整链完成绑定，才向下游 RKISP 注册 sditf 桥接子设备！ */
+	if (wait_for_completion_timeout(&amp;dev-&gt;cmpl_ntf, msecs_to_jiffies(5000))) {
+		mutex_lock(&amp;rkcif_dev_mutex);
+		subdev_asyn_register_itf(dev);
+		mutex_unlock(&amp;rkcif_dev_mutex);
+	}
+	return 0;
+}</code></pre>
+      <div class="callout info">
+        <strong>源码级联绑定路线与“断链排错定位法”</strong>
+        <ul>
+          <li><strong>完整 4 级级联路线</strong>：<code>IMX415</code>（<code>imx415.c</code> L3319 调 <code>v4l2_async_register_subdev_sensor</code>）→ 命中 <code>csi2_dphy0</code> 的子通知器（<code>phy-rockchip-csi2-dphy.c</code> L1031 打印 <code>dphy0 matches m00_b_imx415 3-001a</code>）→ 命中 <code>mipi0_csi2</code> → 命中 <code>rkcif</code> 的 <code>cif_subdev_notifier()</code>，触发 <code>complete()</code> 建出 <code>media_link</code> 并唤醒 <code>dev-&gt;cmpl_ntf</code> → <code>notifier_isp_thread()</code> 向下游 <code>rkisp_vir0</code> 注册 <code>rkcif-mipi-lvds-sditf</code>，最终拉起整个 <code>/dev/media3 (rkisp0)</code>；</li>
+          <li><strong>为什么移植新摄像头时只错一个 DTS 箭头，连 <code>rkisp</code> 都一起“失踪”？</strong> 看 <code>notifier_isp_thread()</code> L2287 就明白了——如果上游任意一跳（Sensor ↔ D-PHY ↔ CSI2 ↔ CIF）没配通，<code>dev-&gt;cmpl_ntf</code> 5 秒后超时直接静默退出，<code>subdev_asyn_register_itf()</code> 永远不会被调用，下游 <code>rkisp_vir0</code> 也就永远收不到上游绑定完成信号；</li>
+          <li><strong>秒级定位断链卡在哪一跳的命令</strong>：<code>dmesg | grep -E "imx415|dphy|mipi.*csi2|rkcif|rkisp|async"</code>，顺着日志从上游往下游看哪一级最后有打印、下一级没出现 <code>matches</code>，断链就在那一跳的 DTS <code>remote-endpoint</code> 或 <code>status = "okay"</code>。</li>
+        </ul>
+      </div>
 
       <h2 id="sec-4">4. 回归项目：本板 <code>/dev/media0~6</code> 与 13 个 Subdev 实测全表</h2>
       <div class="code-header">

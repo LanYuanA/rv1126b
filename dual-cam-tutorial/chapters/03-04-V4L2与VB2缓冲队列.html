@@ -151,16 +151,98 @@
         </div>
       </div>
 
-      <h2 id="sec-4">4. 驱动侧 <code>vb2_ops</code> 回调与开流门槛</h2>
-      <p>当应用调上述 <code>ioctl</code> 时，VB2 框架会回调具体平台驱动（如 <code>rkisp</code>）注册的 <code>struct vb2_ops</code>：</p>
-      <ul>
-        <li><strong><code>queue_setup</code></strong>：响应 <code>REQBUFS</code>，告诉 VB2 本格式需要几个平面（1 个）以及每平面多少字节（<code>12,441,600</code> B）；</li>
-        <li><strong><code>buf_prepare</code></strong>：<code>QBUF</code> 前校验缓冲大小是否足够，并在流式 DMA 模式下刷 Cache；</li>
-        <li><strong><code>buf_queue</code></strong>：把就绪的空缓冲挂入驱动私有 <code>active</code> 链表（需加 <code>spin_lock_irqsave</code>）；</li>
-        <li><strong><code>start_streaming</code></strong>：响应 <code>STREAMON</code>（当已入队缓冲数 ≥ <code>min_buffers_needed</code>，通常为 1~2 帧时触发），把缓冲 IOVA 填入 ISP DMA 寄存器，再回调上游 <code>s_stream(1)</code>；</li>
-        <li><strong>硬件帧完成 IRQ</strong>：ISP 写完一帧触发中断，ISR 写入单调时间戳 <code>vb-&gt;vb2_buf.timestamp</code> 和递增帧序号 <code>sequence++</code>，调用 <code>vb2_buffer_done(vb, VB2_BUF_STATE_DONE)</code> 将缓冲移入 <code>done_list</code> 并唤醒用户态 <code>poll()</code>；</li>
-        <li><strong><code>stop_streaming</code></strong>：响应 <code>STREAMOFF</code> 或进程异常崩溃触发的 <code>release()</code>，停硬件 DMA、逐一归还仍在队列里的所有 buffer（<code>VB2_BUF_STATE_ERROR</code>），防止内存永久卡死。</li>
-      </ul>
+      <h2 id="sec-4">4. 驱动侧 <code>vb2_ops</code> 真实源码剖析（RV1126B ISP35 <code>capture_v35.c</code>）</h2>
+      <p>光背概念容易忘，直接打开本板 RV1126B ISP35 真正运行的内核采集驱动 <code>kernel-6.1/drivers/media/platform/rockchip/isp/capture_v35.c</code>（L1272–1345, L1717–1744），把 <code>REQBUFS → QBUF → STREAMON → 硬件 DMA 填址</code> 的每一行代码看穿：</p>
+
+      <div class="code-header">
+        <span>kernel-6.1/drivers/media/platform/rockchip/isp/capture_v35.c（L1717–1744：VB2 队列初始化）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* 1. 向 VB2 框架注册驱动的 6 大生命周期回调 */
+static const struct vb2_ops rkisp_vb2_ops = {
+	.queue_setup     = rkisp_queue_setup,      /* 响应 VIDIOC_REQBUFS：算平面数与每平面字节大小 */
+	.buf_queue       = rkisp_buf_queue,        /* 响应 VIDIOC_QBUF：取 DMA/IOVA 地址并挂入驱动队列 */
+	.wait_prepare    = vb2_ops_wait_prepare,   /* 阻塞等待 DQBUF 前释放 stream->apilock 防死锁 */
+	.wait_finish     = vb2_ops_wait_finish,    /* 唤醒后重新加锁 */
+	.start_streaming = rkisp_start_streaming,  /* 响应 VIDIOC_STREAMON：写硬件 DMA + 开上游流 */
+	.stop_streaming  = rkisp_stop_streaming,   /* 响应 VIDIOC_STREAMOFF / 异常 close：停 DMA 归还缓冲 */
+};
+
+static int rkisp_init_vb2_queue(struct vb2_queue *q, struct rkisp_stream *stream,
+                                enum v4l2_buf_type buf_type)
+{
+	q-&gt;type               = buf_type;                            /* V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE */
+	q-&gt;io_modes           = VB2_MMAP | VB2_USERPTR | VB2_DMABUF; /* 同时支持 3 种内存模型 */
+	q-&gt;drv_priv           = stream;
+	q-&gt;ops                = &amp;rkisp_vb2_ops;
+	q-&gt;mem_ops            = stream-&gt;ispdev-&gt;hw_dev-&gt;mem_ops;     /* IOMMU SG 或 CMA Contig 分配器 */
+	q-&gt;buf_struct_size    = sizeof(struct rkisp_buffer);         /* 嵌套 vb2_v4l2_buffer 的驱动私有缓冲壳 */
+	q-&gt;min_buffers_needed = CIF_ISP_REQ_BUFS_MIN;                /* 开流前最少需 QBUF 的帧数门槛 */
+	q-&gt;timestamp_flags    = V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC;   /* 强制单调时钟，防 NTP 校时跳变 */
+	q-&gt;gfp_flags          = GFP_DMA32;                           /* 限制在 ISP DMA 32-bit 可寻址区 */
+	return vb2_queue_init(q);
+}</code></pre>
+      <div class="callout info">
+        <strong>队列初始化关键字段解析</strong>
+        <ul>
+          <li><strong><code>q-&gt;buf_struct_size = sizeof(struct rkisp_buffer)</code></strong>：VB2 按此大小分配内核缓冲描述符，<code>rkisp_buffer</code> 首成员嵌套 <code>struct vb2_v4l2_buffer vb</code>，从而在 <code>rkisp_buf_queue()</code> 里可通过 <code>container_of</code>（<code>to_rkisp_buffer(vbuf)</code>）直接拿到挂在上面的私有 DMA 地址数组 <code>buff_addr[]</code>；</li>
+          <li><strong><code>q-&gt;timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC</code></strong>：所有帧时间戳都取自系统单调时钟 <code>CLOCK_MONOTONIC</code>，即使系统开机后同步了网络时间（NTP），双摄时间差和音视频 PTS 也绝不会突然倒退。</li>
+        </ul>
+      </div>
+
+      <div class="code-header">
+        <span>kernel-6.1/drivers/media/platform/rockchip/isp/capture_v35.c（L1272–1345：内存对齐与 DMA 填址）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* 2. REQBUFS 回调：决定每帧物理内存大小（注意隐藏的 16 行对齐与 WrapBuf 省内存逻辑！） */
+static int rkisp_queue_setup(struct vb2_queue *queue, unsigned int *num_buffers,
+                             unsigned int *num_planes, unsigned int sizes[],
+                             struct device *alloc_ctxs[])
+{
+	struct rkisp_stream *stream = queue-&gt;drv_priv;
+	struct rkisp_device *dev    = stream-&gt;ispdev;
+	const struct v4l2_pix_format_mplane *pixm = &amp;stream-&gt;out_fmt;
+	const struct capture_fmt *isp_fmt = &amp;stream-&gt;out_isp_fmt;
+
+	*num_planes = isp_fmt-&gt;mplanes;
+	for (u32 i = 0; i &lt; isp_fmt-&gt;mplanes; i++) {
+		u32 height = pixm-&gt;height;
+		if (dev-&gt;cap_dev.wrap_line &amp;&amp; stream-&gt;id == RKISP_STREAM_MP)
+			height = dev-&gt;cap_dev.wrap_line;         /* RV1126B WrapBuf 模式仅按行数分配 */
+		/* 关键注释：YUV 高度强制 16 对齐，确保 Rockchip VENC 编码器可直接零拷贝复用该 DMABUF */
+		sizes[i] = (isp_fmt-&gt;fmt_type == FMT_YUV) ?
+			pixm-&gt;plane_fmt[i].sizeimage / height * ALIGN(height, 16) : ...;
+	}
+	return 0;
+}
+
+/* 3. QBUF 回调：把用户归还的空缓冲解析出硬件 DMA 总线地址，挂入 active 链表等待 ISP 写入 */
+static void rkisp_buf_queue(struct vb2_buffer *vb)
+{
+	struct rkisp_buffer *ispbuf = to_rkisp_buffer(to_vb2_v4l2_buffer(vb));
+	struct rkisp_stream *stream = vb-&gt;vb2_queue-&gt;drv_priv;
+
+	for (int i = 0; i &lt; stream-&gt;out_isp_fmt.mplanes; i++) {
+		ispbuf-&gt;vaddr[i] = vb2_plane_vaddr(vb, i);
+		if (stream-&gt;ispdev-&gt;hw_dev-&gt;is_dma_sg_ops) {
+			/* 开启 rkisp_mmu (IOMMU) 时：取分散聚集表映射后的连续 IOVA */
+			struct sg_table *sgt = vb2_dma_sg_plane_desc(vb, i);
+			ispbuf-&gt;buff_addr[i] = sg_dma_address(sgt-&gt;sgl);
+		} else {
+			/* 未开 IOMMU 时：直接取 CMA 物理连续地址 */
+			ispbuf-&gt;buff_addr[i] = vb2_dma_contig_plane_dma_addr(vb, i);
+		}
+	}
+	/* 加 spin_lock_irqsave(&amp;stream-&gt;vbq_lock, flags) 将 ispbuf 挂入 stream-&gt;buf_queue 链表 ... */
+}</code></pre>
+      <div class="callout info">
+        <strong>源码逐行拆解：从用户态 <code>ioctl</code> 到 ISP 硬件寄存器的最后 1 公里</strong>
+        <ul>
+          <li><strong>为什么 4.6 节实测 <code>640×360</code> 分配了 <code>353,280 B</code>？</strong> 答案直接写在 <code>rkisp_queue_setup()</code> L1295 的原厂注释里——Rockchip 硬件视频编码器按 16×16 宏块编码，驱动层在 <code>queue_setup</code> 时主动对 YUV 高度做 <code>ALIGN(height, 16)</code>，保证任意分配出来的帧缓冲都能直接作为 DMABUF 零拷贝喂给 VENC；</li>
+          <li><strong>IOMMU（<code>is_dma_sg_ops</code>）与 CMA 的无缝切换</strong>：<code>rkisp_buf_queue()</code> 根据 <code>&amp;rkisp_mmu</code> 是否启用，自动选择 <code>sg_dma_address(sgt-&gt;sgl)</code>（IOVA 虚拟总线地址）或 <code>vb2_dma_contig_plane_dma_addr()</code>（CMA 物理地址），上层 V4L2 应用完全无感；</li>
+          <li><strong>完整帧中断回传链</strong>：<code>VIDIOC_STREAMON</code> → <code>rkisp_start_streaming()</code> 将链表头两块 <code>ispbuf-&gt;buff_addr[]</code> 写入 ISP DMA 影子寄存器并回调上游 <code>s_stream(1)</code> → 硬件写完一整帧触发 IRQ → ISR 填 <code>timestamp</code> 与 <code>sequence++</code> → 调 <code>vb2_buffer_done(vb, VB2_BUF_STATE_DONE)</code> 唤醒用户态 <code>poll()</code> → 应用 <code>VIDIOC_DQBUF</code> 零拷贝取出。</li>
+        </ul>
+      </div>
 
       <h2 id="sec-5">5. 工程实战卡点、排查思路与解决记录</h2>
       <div class="callout warn">

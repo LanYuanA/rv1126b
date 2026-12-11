@@ -451,10 +451,43 @@ imx415_1@1a {
 };
 dsi@22120000 { ... status = "disabled"; };  /* 确认 rv1126b-alientek-nodisplay.dts 覆盖生效 */</code></pre>
       <div class="callout info">
-        <strong>验证范围如实说明</strong>
+        <strong>实机打包、备份、在线刷写 <code>boot</code> 分区与重启验收全实录</strong>
+        <p>
+          拆包原厂 <code>boot</code> 分区发现一个极关键的板级细节：原厂 <code>resource.img</code> 内含 <code>rk-kernel.dtb</code> 以及 3 个带 <code>_saradc_ch5=xxx</code> 后缀的屏幕自动识别 DTB，U-Boot 会优先从 <code>resource.img</code> 匹配加载 DTB。因此只改 FIT 的 <code>fdt</code> 节还不够，必须同步把新编出的 <code>rv1126b-alientek-nodisplay.dtb</code> 打包进 <code>resource.img</code> 里的 <code>rk-kernel.dtb</code>！以下是本板完整实测流程与前后对照实证：
+        </p>
+      </div>
+      <div class="code-header">
+        <span>RV1126B 实机备份 → 打包 FIT boot.img → 写入校验 → 重启验收完整记录</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code># 1. 先完整备份原厂 64 MiB boot 分区（救砖兜底，双端 sha256 一致）
+$ adb shell "dd if=/dev/block/by-name/boot of=/tmp/factory_boot.img bs=1M conv=fsync &amp;&amp; sha256sum /tmp/factory_boot.img"
+758a8302474bf7dff855b5cbafce3658894a620f9a0fdd8ae080b5ae2df3d3a5  factory_boot.img (64 MiB)
+
+# 2. 用 resource_tool 打包无屏 DTB + 原厂 Logo，再用 mkimage -E -p 0x800 打包 FIT boot.img (40 MiB)
+$ resource_tool --pack --image=resource.img rk-kernel.dtb logo.bmp logo_kernel.bmp
+$ PATH="$KOUT/scripts/dtc:$PATH" mkimage -f boot.its -E -p 0x800 boot.img
+# 产物大小 41,472,512 B (40 MiB &lt; 64 MiB 分区上限)，sha256 = a78875e3...5456b22
+
+# 3. 写入 /dev/block/by-name/boot 并严格回读核对 sha256 一致后重启
+$ adb shell "dd if=/tmp/new_boot.img of=/dev/block/by-name/boot bs=1M conv=fsync &amp;&amp; sync"
+$ adb shell "head -c 41472512 /dev/block/by-name/boot | sha256sum"
+a78875e32ef73fd7ca574d928b4430cfb2750c1a96b022d4106db560f5456b22   # 与本地完全一致 -&gt; reboot!
+
+# 4. 重启后实机验收（刷机前 vs 刷机后）：
+# [刷机前] Linux ATK-DLRV1126B 6.1.141 #14 SMP Sat Apr 25 2026 | dsi@22120000 status: okay
+# [刷机后]
+$ cat /proc/version
+Linux version 6.1.141 (lanyuana@LanYuanA) (aarch64-none-linux-gnu-gcc 10.3.1) #2 SMP Sun Nov  8 18:00:53 CST 2026
+$ tr '\0' '\n' &lt; /proc/device-tree/dsi@22120000/status
+disabled
+# 双路 IMX415 均自动 probe 成功（/dev/video23 + /dev/video31），rkaiq_3A_server 自动拉起，
+# 回归跑通 isp_metrics_ab 双路 4K 采帧与 rkvpss_multistream 三路 30.00 fps 0 丢帧！</code></pre>
+      <div class="callout tip">
+        <strong>刷机踩坑提醒（两个必须记住的细节）</strong>
         <ul>
-          <li><strong>已完成实编验证</strong>：<code>rv1126b-alientek-nodisplay.dtb</code> 已由本机 Linux 6.1 构建树成功编译（180 KB），并通过 <code>dtc</code> 反编译确认了双路 IMX415 全部属性、phandle 与无屏禁用覆盖；</li>
-          <li><strong>[待授权刷写验证]</strong>：将新编出的 <code>.dtb</code> 打包进 <code>boot.img</code> 并刷入板端 eMMC <code>boot</code> 分区重启验证涉及修改持久启动镜像，将在第八篇“无屏内核裁剪与烧录回归”获得显式刷机授权后一并执行；当前板端运行中 DTB 可通过 <code>/sys/bus/i2c/devices/3-001a/modalias</code>（<code>of:Nimx415_0T(null)Csony,imx415</code>）与 <code>/proc/device-tree/</code> 做运行时对照。</li>
+          <li><strong><code>mkimage -E -p 0x800</code> 与 <code>dtc</code> 路径</strong>：Rockchip U-Boot 依赖外部数据偏移 FIT 格式（<code>-E -p 0x800</code>），且 <code>mkimage</code> 内部会调用 <code>dtc</code>，必须把内核构建目录的 <code>scripts/dtc</code> 加入 <code>PATH</code>；</li>
+          <li><strong>WSL2 编译内存保护</strong>：在内存受限的 WSL2 环境下重编内核务必加 <code>nice -n 10 make -j2</code>（严禁 <code>-j$(nproc)</code>），并注意不要触发 <code>scripts/basic/fixdep</code> 时间戳失效导致整颗内核全量重编。</li>
         </ul>
       </div>
 
