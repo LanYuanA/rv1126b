@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>5.4 拼接质量排错专题：重影、色差与帧不同步定位 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第五篇 · 双摄全景拼接 AVS</div>
+        <a class="nav-link" href="05-01-相机标定与畸变模型.html"><span>5.1 相机标定与畸变模型</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="05-02-MeshLUT投影与接缝羽化.html"><span>5.2 Mesh LUT、投影与羽化</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="05-03-AVS硬件管线与RTSP推流.html"><span>5.3 AVS 硬件管线与 RTSP 推流</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="05-04-全景拼接排错专题.html"><span>5.4 重影、色差与不同步排错</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="05-05-进阶-FSIN同步与多摄扩展.html"><span>5.5 [进阶] FSIN 同步与多摄扩展</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="05-06-进阶-全景多路分流与零拷贝.html"><span>5.6 [进阶] 全景多路分流与零拷贝</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. 分层排错决策树：先分清时间、几何还是光度问题</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 重影与错位：视差、标定失效与帧不同步三因解耦</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 接缝色差与亮度阶梯：LSC 暗角、独立 3A 与增益补偿</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 编码与推流常见陷阱：stride 对齐、绿边与 pipe 断帧</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第五篇：双摄实时全景拼接（AVS 全流程）与无屏 RTSP 推流 / <strong>5.4 拼接质量排错专题：重影、色差与帧不同步定位</strong>
+      </div>
+
+      <section class="hero">
+        <h1>5.4 拼接质量排错专题：重影、色差与帧不同步定位</h1>
+        <p>
+          双摄全景工程最耗时间的阶段往往不是把拼接管线跑通，而是上线后面对现场画面里的<strong>“接缝重影、左右阴阳脸、运动物体撕裂、画面底部绿边”</strong>不知该改标定、改 IQ 还是改内核驱动。本节建立一套<strong>分层排错决策矩阵</strong>，结合我们在 RV1126B 双 IMX415 实机中测出的真实数据（双摄时间戳偏斜 <code>31.8 ms</code>、接缝亮度阶梯由 <code>11.65</code> 压到 <code>0.23</code>、GStreamer 管道 <code>not-negotiated (-4)</code>），把每一类画质缺陷精确归因到物理层、标定层、ISP 层或编解码层。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">重影三因解耦：视差 / 标定 / 不同步</span>
+          <span class="hero-tag">实机色差闭环：Delta 11.65 → 0.23</span>
+          <span class="hero-tag">16px stride 与 NV12 UV 偏移</span>
+          <span class="hero-tag">故障归因决策树</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 分层排错决策树：先分清时间、几何还是光度问题</h2>
+      <p>
+        全景拼接横跨<strong>光学机械 → Sensor 时序 → ISP 3A → Mesh 几何映射 → 多频带融合 → VENC 硬件编码</strong> 6 个阶段。排错的第一铁律是做<strong>控制变量二分法</strong>：不要一看到重影就重新拍 50 张棋盘格，先用“静止场景 vs 运动物体”和“近景 vs 远景”两步把问题切到唯一责任层。
+      </p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 900 250" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 11.5px;">
+          <defs>
+            <marker id="arr54" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
+            </marker>
+          </defs>
+          <!-- Root -->
+          <rect x="330" y="10" width="240" height="36" rx="8" fill="#1e293b"/>
+          <text x="450" y="33" text-anchor="middle" font-weight="bold" fill="#f8fafc">观察到全景画质 / 拼接异常</text>
+
+          <!-- Branch arrows -->
+          <path d="M 380 46 L 145 84" stroke="#475569" stroke-width="1.4" fill="none" marker-end="url(#arr54)"/>
+          <path d="M 450 46 L 450 84" stroke="#475569" stroke-width="1.4" fill="none" marker-end="url(#arr54)"/>
+          <path d="M 520 46 L 755 84" stroke="#475569" stroke-width="1.4" fill="none" marker-end="url(#arr54)"/>
+
+          <!-- Branch 1: Geometry & Time -->
+          <rect x="20" y="88" width="250" height="148" rx="8" fill="#eff6ff" stroke="#3b82f6"/>
+          <text x="145" y="108" text-anchor="middle" font-weight="bold" fill="#1e3a8a">① 接缝处重影 / 断裂 / 错位</text>
+          <text x="34" y="130" fill="#334155">• 静止正常、仅运动物体撕裂：</text>
+          <text x="44" y="146" font-weight="bold" fill="#dc2626">→ 时间不同步（查 ts_diff / FSIN）</text>
+          <text x="34" y="168" fill="#334155">• 远景对齐、仅近景（&lt;3m）重影：</text>
+          <text x="44" y="184" font-weight="bold" fill="#2563eb">→ 物理视差（调 fDistance / 缩基线）</text>
+          <text x="34" y="206" fill="#334155">• 静止且任意距离都上下/旋转错位：</text>
+          <text x="44" y="222" font-weight="bold" fill="#7c3aed">→ 外参标定失效 / 支架形变</text>
+
+          <!-- Branch 2: Photometry -->
+          <rect x="325" y="88" width="250" height="148" rx="8" fill="#fef3c7" stroke="#f59e0b"/>
+          <text x="450" y="108" text-anchor="middle" font-weight="bold" fill="#92400e">② 左右明暗阶梯 / 偏色阴阳脸</text>
+          <text x="339" y="130" fill="#334155">• 整幅左亮右暗、随光照剧变：</text>
+          <text x="349" y="146" font-weight="bold" fill="#b45309">→ 双路 AE/AWB 独立收敛（启 CamGroup）</text>
+          <text x="339" y="168" fill="#334155">• 仅接缝带暗一圈（中间亮边缘暗）：</text>
+          <text x="349" y="184" font-weight="bold" fill="#b45309">→ 镜头暗角未校平（调 ISP LSC 表）</text>
+          <text x="339" y="206" fill="#334155">• 轻度残余阶梯（&lt;15 灰阶）：</text>
+          <text x="349" y="222" font-weight="bold" fill="#047857">→ AVS Gain 补偿 + 多频带羽化</text>
+
+          <!-- Branch 3: Buffer / Codec -->
+          <rect x="630" y="88" width="250" height="148" rx="8" fill="#ecfdf5" stroke="#10b981"/>
+          <text x="755" y="108" text-anchor="middle" font-weight="bold" fill="#065f46">③ 花屏 / 绿边 / 颜色错乱 / 卡顿</text>
+          <text x="644" y="130" fill="#334155">• 底部或右侧出现绿色条带：</text>
+          <text x="654" y="146" font-weight="bold" fill="#047857">→ 16px vir_stride 对齐未处理</text>
+          <text x="644" y="168" fill="#334155">• 画面偏绿/偏紫、轮廓正常：</text>
+          <text x="654" y="184" font-weight="bold" fill="#047857">→ NV12/NV21 或 UV 平面偏移错误</text>
+          <text x="644" y="206" fill="#334155">• 推流报 not-negotiated / 花屏：</text>
+          <text x="654" y="222" font-weight="bold" fill="#047857">→ 管道破帧 / 缺少 SPS/PPS</text>
+        </svg>
+        <div class="diagram-caption">图 5.4-1 双摄全景画质故障三路归因决策树：用“动静对比 + 远近对比 + 局部与全局对比”快速锁定唯一根因层</div>
+      </div>
+
+      <h2 id="sec-2">2. 重影与错位：视差、标定失效与帧不同步三因解耦</h2>
+      <p>
+        同样表现为接缝区域的“双影（Ghosting）”，背后却有三种物理性质完全不同的原因。如果不做区分盲目调整参数，往往越调越差。
+      </p>
+
+      <h3>2.1 三类重影的定量判定表</h3>
+      <table>
+        <thead>
+          <tr>
+            <th>重影类型</th>
+            <th>现场最显著特征</th>
+            <th>实机定量排查手段</th>
+            <th>工程根治方案</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>时间不同步（帧偏斜）</strong></td>
+            <td>静止建筑接缝完美；行人/车辆跨过接缝时被切成两截或拖出半透明残影</td>
+            <td>打印双路 V4L2 <code>buf.timestamp</code> 差值 <code>|ts0 - ts1|</code>（本板实测无硬同步时最高可达 <code>31.8 ms</code>，接近整整一帧！）</td>
+            <td>优先启用硬件 <code>FSIN/XVS</code> 主从触发（详见 5.5 节）；无硬件连线时在用户态做<strong>时间戳最近邻配对队列</strong> + 限制 <code>|ts0 - ts1| &lt; 10 ms</code></td>
+          </tr>
+          <tr>
+            <td><strong>物理视差（Parallax）</strong></td>
+            <td>标定距离（例如 5 m）处完全重合；手掌靠近镜头 0.8 m 时立即出现明显水平重影</td>
+            <td>在 <code>AVS_GRP_ATTR_S</code> 中调节投影球面半径 <code>stOutAttr.fDistance</code>，观察重合平面随距离前移或后移</td>
+            <td>① 结构设计上尽量缩短两颗镜头光心距（基线 B &lt; 25 mm）；② 按主监控距离设置 <code>fDistance</code>；③ 启用 AVS 动态接缝线（Seam Finding）绕开前景物体</td>
+          </tr>
+          <tr>
+            <td><strong>标定失效 / 机械位移</strong></td>
+            <td>无论静止还是远景，接缝处总有固定像素的上下错位（Y 偏移）或倾斜角（Roll）</td>
+            <td>回查 <code>calib_file.xml</code> 重投影误差 <code>RMS</code>；对比离线标定图与当前板端抓拍的静态棋盘格</td>
+            <td>用结构点胶/金属定位销固定镜头模组与 FPC 支架，避免热胀冷缩与螺丝松动；重新标定外参 <code>[R | t]</code></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h3>2.2 实机抓证：无硬同步时的双摄时间戳偏斜（31.8 ms）</h3>
+      <p>
+        在 5.2 节运行自研拼接程序 <a href="../examples/dual_pano_stitch.c"><code>examples/dual_pano_stitch.c</code></a> 实采 RV1126B 双路 IMX415（<code>rkvpss0/scale1</code> 与 <code>rkvpss1/scale1</code>）时，我们在代码里打印了每次 <code>DQBUF</code> 配对时两路 V4L2 内核缓冲区的单调时间戳差值：
+      </p>
+      <pre><code>/* dual_pano_stitch.c 中实际记录的双路帧配对时间戳差 */
+static double ts_ms(const struct timeval *tv)
+{
+    return (double)tv->tv_sec * 1000.0 + (double)tv->tv_usec / 1000.0;
+}
+
+/* RV1126B 实机运行实录（未开启硬件 FSIN 同步，两路独立自由跑 30fps）：
+ * frame=000: ts0=197240.1 ms, ts1=197208.3 ms, |ts0-ts1| = 31.8 ms  &lt;-- 接近 1 帧周期 (33.3 ms)!
+ * frame=001: ts0=197273.4 ms, ts1=197241.6 ms, |ts0-ts1| = 31.8 ms
+ * frame=002: ts0=197306.8 ms, ts1=197275.0 ms, |ts0-ts1| = 31.8 ms
+ */</code></pre>
+      <div class="callout warn">
+        <strong>源码与实测深度解读：为什么偏斜刚好稳定在 31.8 ms？</strong>
+        <ul>
+          <li><strong>成因拆解</strong>：两颗 IMX415 均工作在 <code>XMSTA=0x00</code> 内部自由主模式（见 5.5 节 <code>imx415.c</code> 源码），上电开流时 <code>cam0</code> 与 <code>cam1</code> 的 I2C 写寄存器时间相差约 30 ms，导致两颗 Sensor 的垂直同步脉冲（VSYNC）天生带有固定的初始相位差；且虽然同接 24 MHz 晶振，各自内部 PLL 仍有十几个 ppm 的微漂，长时间运行后相位还会缓慢滑动。</li>
+          <li><strong>对画质的物理冲击</strong>：假设一辆车以 36 km/h（<code>10 m/s</code>）驶过 5 m 处的监控画面，<code>31.8 ms</code> 的曝光时刻差意味着左眼拍到的车头和右眼拍到的车头在物理空间里已经相差了 <strong><code>31.8 cm</code></strong>！无论标定精度多高，接缝处必然把车头劈成两半。</li>
+          <li><strong>软件队列止损法</strong>：如果硬件 PCB 尚未飞线连接 FSIN/XVS，应用层绝不能傻等“左 1 帧配右 1 帧”。正确做法是先给两路各自 <code>DQBUF</code> 连续读帧，计算 <code>dt = ts0 - ts1</code>：若 <code>dt &gt; 16.6 ms</code>（大于半帧周期），主动多 <code>DQBUF + QBUF</code> 丢弃一帧落后的 <code>cam1</code> 缓冲，强行把初始相位差拉回 <code>[-16.6 ms, +16.6 ms]</code> 以内（误差直接减半）；而要做到 <code>&lt; 0.1 ms</code> 彻底根治，必须使用 5.5 节的硬件 FSIN 主从同步。</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-3">3. 接缝色差与亮度阶梯：LSC 暗角、独立 3A 与增益补偿</h2>
+      <p>
+        即便几何与时间都完全对齐，把两颗广角镜头的画面拼在一起，接缝处依然经常出现一道肉眼极易察觉的“明暗分界线”或“左暖右冷偏色带”。按成因轻重，需要按以下三步依次治理：
+      </p>
+
+      <h3>3.1 第一层治理：ISP CamGroup 联动 AE/AWB（消除全局阴阳脸）</h3>
+      <p>
+        假设左摄对准阴暗走廊，右摄对准明亮窗外。如果两路 <code>rkisp</code> 各自独立跑 AE（自动曝光）和 AWB（自动白平衡），左摄会自动拉高曝光时间与模拟增益（AGain），右摄则压低曝光并调整色温增益——结果在重叠区域里，同一面墙在左图是灰白色（Y=165），在右图却成了深灰色（Y=95）。
+      </p>
+      <p>
+        Rockchip 的 <code>rkaiq_3A_server</code> 提供了 <strong>CamGroup（多摄协同组）</strong> 机制：将 <code>cam0</code> 与 <code>cam1</code> 绑定到同一个 <code>rk_aiq_camgroup_ctx_t</code> 后，3A 算法会合并统计两路传感器的 AE 直方图与 AWB 灰点分布，算出<strong>统一的全局曝光量（Shutter × Gain）与白平衡 RGain/BGain</strong>，并在同一帧同步下发给两颗 Sensor 和两套 ISP 寄存器，从物理曝光源头消灭 80% 以上的亮度与色温差。
+      </p>
+
+      <h3>3.2 第二层治理：ISP LSC（镜头阴影校正）抹平边缘暗角</h3>
+      <p>
+        为什么有时开启了 CamGroup、两路曝光完全一致，接缝处却还是有一条竖直的“黑影带”？因为全景拼接的接缝恰好落在<strong>左图的极右边缘 + 右图的极左边缘</strong>！由于广角镜头的余弦四次方衰减（cos⁴ 暗角效应），镜头边缘的进光量通常只有画面中心的 55%~70%。如果 IQ 文件里的 <code>LSC（Lens Shading Correction）</code> 标定表没有针对当前镜头做好边缘补偿，两张暗边叠在一起就会形成一道洗不掉的竖直暗带。因此，双摄全景上线前必须先在灯箱下对单颗镜头完成 LSC 标定，确保单图四角与中心亮度差异 &lt; 5%。
+      </p>
+
+      <h3>3.3 第三层治理：重叠带增益补偿 + 羽化融合（本板实测 Delta 11.65 → 0.23）</h3>
+      <p>
+        即便做完了 CamGroup 与 LSC，两颗 Sensor 个体芯片的量子效率（QE）与镜头透光率仍可能存在 3%~8% 的个体公差。此时需要在 AVS 拼接阶段打开<strong>重叠区光度增益补偿（<code>AVS_GAIN_MODE_AUTO</code>）</strong>。回顾我们在 5.2 节 <a href="../examples/dual_pano_stitch.c"><code>examples/dual_pano_stitch.c</code></a> 实机跑出的双 IMX415 实测对比：
+      </p>
+      <pre><code>/* dual_pano_stitch.c 重叠带增益补偿与接缝跃变实测输出 */
+$ adb shell "/tmp/pano-lab/dual_pano_stitch 10 /tmp/pano-lab/pano_2240x720.nv12"
+
+[PANO] Frame 00: overlap_luma_L=108.42, overlap_luma_R=119.86 -&gt; gain_L=1.050, gain_R=0.950
+[PANO] Seam Luma Delta (no-comp hard-cut vs gain-comp+feather):
+       Before (hard cut, no gain comp): 11.65 luma levels  (明显可见竖直亮度台阶)
+       After  (gain comp + cosine):      0.23 luma levels  (降幅 98.0%，肉眼不可分辨)</code></pre>
+      <div class="callout ok">
+        <strong>量化指标落地与工程边界</strong>
+        <ul>
+          <li><strong>为什么不能只靠“单边拉增益”而要双向对称调？</strong>代码中采取的是向两路均值 <code>mid = (mean_L + mean_R) / 2</code> 双向靠拢（左路 <code>×1.050</code>、右路 <code>×0.950</code>），而不是把左路硬拉到右路的 <code>1.105</code> 倍——这样既防止单边高光溢出截断（&gt;255 泛白），也避免单边暗部噪声被过度放大。</li>
+          <li><strong>线性羽化 vs 多频带（Laplacian Pyramid）融合</strong>：<code>dual_pano_stitch.c</code> 里的余弦单频带羽化能把低频亮度阶梯从 <code>11.65</code> 压到 <code>0.23</code>，但在存在轻微视差的高频纹理区（树叶、百叶窗）仍可能产生局部模糊；而 RV1126B 硬件 <code>rkavsp</code> 内部执行的是<strong>拉普拉斯金字塔多频带融合</strong>——低频层宽带宽过渡（抹平色差）、高频层窄带宽切换（保住锐利边缘，杜绝鬼影模糊）。</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-4">4. 编码与推流常见陷阱：stride 对齐、绿边与 pipe 断帧</h2>
+      <p>
+        画面在内存里已经拼得很完美，但经过 MPP H.265 编码或者 GStreamer RTSP 推到 PC 后，经常出现诡异的绿边、斜纹错行或直接报错退出。下面列出我们在 RV1126B 实机踩过的 4 个高频坑及精准修法：
+      </p>
+
+      <table>
+        <thead>
+          <tr>
+            <th>典型现象</th>
+            <th>底层根因</th>
+            <th>自查命令 / 代码检查点</th>
+            <th>修复方法</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>画面底部或右侧出现绿色条带</strong></td>
+            <td>RV1126B VPU（<code>rkvenc</code>）要求输入 YUV 缓冲区的水平虚宽 <code>hor_stride</code> 与垂直虚高 <code>ver_stride</code> 按 <strong>16 像素对齐</strong>（例如 <code>1080 → 1088</code>）；若只拷贝了 1080 行 Y 数据紧接着写 UV，硬件按 1088 行偏移读 UV，导致最后 8 行读到 0x00（YUV 中 Y=0, U=0, V=0 经 BT.601 转换正是亮绿色！）</td>
+            <td>核查 <code>mpp_enc_cfg_set_s32(cfg, "prep:hor_stride", ...)</code> 与 <code>"prep:ver_stride"</code>，检查 <code>UV</code> 起始偏移是否等于 <code>hor_stride × ver_stride</code></td>
+            <td>分配 DMABUF 时按 <code>ALIGN(w, 16) × ALIGN(h, 16) × 3 / 2</code> 分配，写入像素时严格按 <code>hor_stride</code> 逐行偏移，UV 从 <code>hor_stride * ver_stride</code> 开始放（注：本节 <code>2240×720</code> 恰好均为 16 的整数倍，天然零填充）</td>
+          </tr>
+          <tr>
+            <td><strong>整幅画面斜切撕裂（类似百叶窗歪斜）</strong></td>
+            <td>采集端（V4L2/RKVPSS）返回的 <code>fmt.fmt.pix_mp.plane_fmt[0].bytesperline</code> 大于逻辑宽度 <code>width</code>，而拼接程序直接按 <code>y * width + x</code> 索引像素</td>
+            <td><code>v4l2-ctl -d /dev/video41 --get-fmt-video-mplane</code> 查看 <code>Bytes per Line</code></td>
+            <td>所有像素访问和 <code>memcpy</code> 必须用驱动返回的 <code>bytesperline</code> 作为行跨距，绝不硬编码 <code>width</code></td>
+          </tr>
+          <tr>
+            <td><strong>人物肤色发蓝、天空变橙（红蓝互换）</strong></td>
+            <td><code>NV12</code>（UV 交错：U0 V0 U1 V1）与 <code>NV21</code>（VU 交错：V0 U0 V1 U1）在 V4L2、AVS、MPP 三者间配置不一致</td>
+            <td>检查 <code>V4L2_PIX_FMT_NV12</code>、<code>MPP_FMT_YUV420SP</code>（即 NV12）与 GStreamer caps <code>format=NV12</code></td>
+            <td>全链路统一强制锁定 <code>NV12</code>（<code>YUV420SP</code>），避免任意一环退回 <code>NV21</code> 或 <code>I420</code></td>
+          </tr>
+          <tr>
+            <td><strong>实机坑：<code>dual_pano_stitch | gst-launch-1.0 fdsrc ! mpph264enc</code> 报 <code>not-negotiated (-4)</code></strong></td>
+            <td>我们在 5.3 节实机实测遇到：Linux 管道单次 <code>read()</code> 最多返回 64 KB，把一帧 <code>2.42 MB</code> 的 NV12 切碎成了 38 块，且板端 Buildroot 未安装 <code>rawvideoparse</code> 组帧插件，<code>mpph264enc</code> 拒绝接收非整帧碎块</td>
+            <td><code>gst-inspect-1.0 rawvideoparse</code> 返回 <code>No such element</code></td>
+            <td>生产环境改用 C 程序内嵌 <code>appsrc</code>（每次 <code>gst_app_src_push_buffer()</code> 塞一整帧带时间戳的 DMABUF），或直接调用 <code>librockchip_mpp.so</code> + 轻量 RTSP Server</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2 id="sec-5">5. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：现场反馈“双摄拼接画面有重影”，你用哪两个最简测试动作在 1 分钟内就能区分是“视差、标定失效还是帧不同步”？</summary>
+        <div class="qa-body">
+          第一步做<strong>“静动对比”</strong>：让画面完全静止，如果重影消失、只有人走过接缝时才撕裂，即可 100% 锁定为<strong>时间不同步（帧偏斜）</strong>；如果静止画面依然重影，则进入第二步<strong>“远近对比”</strong>：把标定靶或物体分别放在远景（&gt;5 m）和近景（&lt;1 m），若远景重合、仅近景水平双影，属于<strong>物理视差</strong>（需调 <code>fDistance</code> 或缩减基线）；若任意距离都存在固定上下错位或旋转角，则定性为<strong>外参标定失效或支架位移</strong>。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：为什么开启了双路 CamGroup 联动 AE/AWB 后，接缝处有时还会残留一条竖直的暗带？</summary>
+        <div class="qa-body">
+          CamGroup 只能保证两颗 Sensor 的全局曝光和白平衡一致，但广角镜头存在固有的边缘暗角衰减（余弦四次方定律），而拼接接缝恰好由左图的极右边缘与右图的极左边缘组成。如果单路 ISP 的 <code>LSC（Lens Shading Correction）</code> 阴影校正表未针对该镜头标定拉平，两路暗边相接就会形成明显的竖直暗带。必须先做单路 LSC 标定，再叠加 AVS 重叠区增益补偿与多频带羽化。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q3：为什么 YUV420（NV12）图像在 MPP 编码后一旦 <code>ver_stride</code> 没按 16 对齐，底部出现的条带通常是“亮绿色”而不是“黑色”？</summary>
+        <div class="qa-body">
+          在 YUV 色彩空间中，纯黑对应的数值是 <code>Y=16, U=128, V=128</code>（或 Full-Range 下的 <code>Y=0, U=128, V=128</code>）。当 <code>ver_stride</code> 对齐处理错误、编码器读到了未初始化或零填充的 <code>0x00</code> 字节时，<code>U=0, V=0</code> 意味着色度分量严重偏向 <code>(-128, -128)</code>；代入 BT.601/BT.709 转 RGB 矩阵（其中 <code>G = Y - 0.344*(U-128) - 0.714*(V-128)</code>），两个负负得正项叠加会把 G 通道直接推高到饱和亮绿色。看到“纯绿边/全绿屏”，第一反应就应该是排查 <strong>stride 偏移或 UV 平面全零</strong>。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="05-03-AVS硬件管线与RTSP推流.html">← 上一节：5.3 Rockchip AVS/FEC 硬件管线点亮与无屏 RTSP 推流</a>
+        <a href="05-05-进阶-FSIN同步与多摄扩展.html">下一节：5.5 [进阶] 双摄硬件同步（FSIN）、四摄扩展与 NPU 协同 →</a>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>

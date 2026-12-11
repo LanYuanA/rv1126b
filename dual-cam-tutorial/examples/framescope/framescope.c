@@ -1,25 +1,29 @@
 /*
- * framescope.c - Zero-Dependency Embedded Linux Kernel Observability Tool for RV1126B
+ * framescope.c (v1.1) - Reusable Embedded Linux Kernel Observability & Pruning Audit Tool
  *
- * Samples multi-subsystem kernel telemetry at fixed intervals (or while running
- * a target workload) with <1% single-core CPU self-overhead:
- *   - CPU & Scheduler (/proc/stat): total/user/sys/irq/softirq/iowait %, ctxt/s
- *   - Media Hardware IRQs (/proc/interrupts): rkcifhw, rkisp_hw, rkvpss_hw, i2c3/4
- *   - RKISP Virtual Channels (/proc/rkisp-vir0, /proc/rkisp-vir1):
- *       clk_isp_core (MHz), live IRQ/s, ErrCnt, Frame loss, Delay
- *   - DMC / CPU Freq & Thermal (/sys/class/devfreq/dmc, cpufreq, thermal_zone0)
- *   - Memory, CMA & DMA-BUF (/proc/meminfo, /proc/rk_dmabuf/{size,peak})
+ * Subcommands:
+ *   1. framescope [monitor] [-i ms] [-d sec] [-o csv] [-j json] [-- cmd args...]
+ *      Samples CPU/IRQ/ctxt, media IRQs (rkcif/rkisp/rkvpss/rga/rkvenc/i2c),
+ *      rkisp-vir0/1 clk & IRQ/s, DMC DDR freq & transitions, CPU freq, thermal,
+ *      CMA & DMA-BUF with <0.6% CPU self-overhead; outputs table, CSV, and P50/P95 JSON.
  *
- * Outputs live tabular samples, optional CSV (-o file.csv), and compact JSON
- * summary (-j file.json) for A/B/A comparison across AVS, DMC, and kernel pruning.
+ *   2. framescope boot-snap [-j boot.json]
+ *      Captures complete Kernel Pruning & Boot Baseline snapshot:
+ *      - Static kernel sections from dmesg Memory: (code, rodata, rwdata, init, bss, reserved, cma)
+ *      - Boot milestones (imx415 CAM0/CAM1 probe ms, Freeing unused kernel memory ms)
+ *      - Kernel runtime memory (MemTotal, MemAvailable, Slab, SUnreclaim, KernelStack, PageTables)
+ *      - Loaded modules count/KiB, kthread count, active IRQ count, dsi@22120000 DT status
  *
- * Usage:
- *   framescope [-i interval_ms] [-d duration_s] [-o out.csv] [-j summary.json] [-- cmd args...]
+ *   3. framescope diff <before.json> <after.json>
+ *      Compares any two FrameScope JSON snapshots (monitor or boot-snap) and prints
+ *      a structured Before | After | Delta | Change% regression audit table.
  */
 #define _GNU_SOURCE
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -30,6 +34,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#define FRAMESCOPE_VER "1.1"
 #define MAX_SAMPLES 4096
 
 struct cpu_stat {
@@ -41,6 +46,7 @@ struct irq_stat {
     uint64_t rkcif;
     uint64_t rkisp;
     uint64_t rkvpss;
+    uint64_t rga_venc;
     uint64_t i2c_cam;
 };
 
@@ -55,7 +61,7 @@ struct sample {
     double t_sec;
     double cpu_tot, cpu_sys, cpu_irq, cpu_sirq, cpu_iow;
     double ctxt_s;
-    double irq_cif_s, irq_isp_s, irq_vpss_s, irq_i2c_s;
+    double irq_cif_s, irq_isp_s, irq_vpss_s, irq_rgavenc_s, irq_i2c_s;
     int isp0_clk, isp1_clk;
     double isp0_fps, isp1_fps;
     int isp0_loss, isp1_loss;
@@ -67,11 +73,7 @@ struct sample {
 
 static volatile sig_atomic_t g_stop = 0;
 
-static void on_sig(int sig)
-{
-    (void)sig;
-    g_stop = 1;
-}
+static void on_sig(int sig) { (void)sig; g_stop = 1; }
 
 static double mono_sec(void)
 {
@@ -141,6 +143,8 @@ static int read_irq_stat(struct irq_stat *is)
             is->rkisp += sum_irq_line(line);
         else if (strstr(line, "rkvpss_hw"))
             is->rkvpss += sum_irq_line(line);
+        else if (strstr(line, "rga") || strstr(line, "rkvenc") || strstr(line, "avsp") || strstr(line, "rkfec"))
+            is->rga_venc += sum_irq_line(line);
         else if (strstr(line, "21120000.i2c") || strstr(line, "21130000.i2c"))
             is->i2c_cam += sum_irq_line(line);
     }
@@ -242,7 +246,231 @@ static double percentile(double *arr, int n, double pct)
     return v;
 }
 
-int main(int argc, char **argv)
+/* ==================== Subcommand: boot-snap (Kernel Pruning Audit) ==================== */
+static int run_boot_snap(int argc, char **argv)
+{
+    const char *json_path = NULL;
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "-j") == 0 && i + 1 < argc) json_path = argv[++i];
+    }
+
+    long kcode = 0, rwdata = 0, rodata = 0, kinit = 0, kbss = 0, kreserved = 0, kcma = 0;
+    double cam0_ms = -1, cam1_ms = -1, free_init_ms = -1;
+
+    FILE *pp = popen("dmesg", "r");
+    if (pp) {
+        char line[1024];
+        while (fgets(line, sizeof(line), pp)) {
+            double ts = 0.0;
+            int has_ts = (sscanf(line, "[%lf]", &ts) == 1);
+            if (strstr(line, "Memory:") && strstr(line, "kernel code")) {
+                const char *p;
+                if ((p = strstr(line, "kernel code"))) {
+                    /* backtrack to number before "K kernel code" */
+                    sscanf(strstr(line, "(") + 1, "%ldK kernel code, %ldK rwdata, %ldK rodata, %ldK init, %ldK bss, %ldK reserved, %ldK cma-reserved",
+                           &kcode, &rwdata, &rodata, &kinit, &kbss, &kreserved, &kcma);
+                }
+            } else if (has_ts && strstr(line, "imx415 3-001a: Detected")) {
+                cam0_ms = ts * 1000.0;
+            } else if (has_ts && strstr(line, "imx415 4-001a: Detected")) {
+                cam1_ms = ts * 1000.0;
+            } else if (has_ts && strstr(line, "Freeing unused kernel memory")) {
+                free_init_ms = ts * 1000.0;
+            }
+        }
+        pclose(pp);
+    }
+
+    long mem_tot = 0, mem_avail = 0, slab = 0, sunreclaim = 0, kstack = 0, ptables = 0, cma_tot = 0, cma_free = 0;
+    FILE *fp = fopen("/proc/meminfo", "r");
+    if (fp) {
+        char line[256];
+        while (fgets(line, sizeof(line), fp)) {
+            long v = 0;
+            if (sscanf(line, "MemTotal: %ld kB", &v) == 1) mem_tot = v;
+            else if (sscanf(line, "MemAvailable: %ld kB", &v) == 1) mem_avail = v;
+            else if (sscanf(line, "Slab: %ld kB", &v) == 1) slab = v;
+            else if (sscanf(line, "SUnreclaim: %ld kB", &v) == 1) sunreclaim = v;
+            else if (sscanf(line, "KernelStack: %ld kB", &v) == 1) kstack = v;
+            else if (sscanf(line, "PageTables: %ld kB", &v) == 1) ptables = v;
+            else if (sscanf(line, "CmaTotal: %ld kB", &v) == 1) cma_tot = v;
+            else if (sscanf(line, "CmaFree: %ld kB", &v) == 1) cma_free = v;
+        }
+        fclose(fp);
+    }
+
+    int mod_cnt = 0;
+    long mod_bytes = 0;
+    fp = fopen("/proc/modules", "r");
+    if (fp) {
+        char line[256], mname[128];
+        long msz = 0;
+        while (fgets(line, sizeof(line), fp)) {
+            if (sscanf(line, "%127s %ld", mname, &msz) == 2) {
+                mod_cnt++;
+                mod_bytes += msz;
+            }
+        }
+        fclose(fp);
+    }
+
+    int irq_lines = 0;
+    fp = fopen("/proc/interrupts", "r");
+    if (fp) {
+        char line[256];
+        while (fgets(line, sizeof(line), fp)) {
+            if (strchr(line, ':') && isdigit((unsigned char)line[2])) irq_lines++;
+        }
+        fclose(fp);
+    }
+
+    int kthreads = 0, total_procs = 0;
+    DIR *dp = opendir("/proc");
+    if (dp) {
+        struct dirent *de;
+        while ((de = readdir(dp))) {
+            if (!isdigit((unsigned char)de->d_name[0])) continue;
+            total_procs++;
+            char pbuf[300];
+            snprintf(pbuf, sizeof(pbuf), "/proc/%s/cmdline", de->d_name);
+            int fd = open(pbuf, O_RDONLY);
+            if (fd >= 0) {
+                char c;
+                if (read(fd, &c, 1) == 0) kthreads++;
+                close(fd);
+            }
+        }
+        closedir(dp);
+    }
+
+    char dsi_stat[32] = "absent";
+    fp = fopen("/proc/device-tree/dsi@22120000/status", "r");
+    if (fp) {
+        size_t n = fread(dsi_stat, 1, sizeof(dsi_stat) - 1, fp);
+        dsi_stat[n] = '\0';
+        fclose(fp);
+    }
+
+    double dmabuf_mb = 0, dmabuf_peak_mb = 0, dummy1 = 0, dummy2 = 0;
+    read_mem_dmabuf(&dummy1, &dummy2, &dmabuf_mb, &dmabuf_peak_mb);
+
+    long static_total_kb = kcode + rwdata + rodata + kbss;
+
+    printf("=== FrameScope v%s Kernel Pruning & Boot Baseline Snapshot ===\n", FRAMESCOPE_VER);
+    printf("  Static Kernel : total=%ld KiB (code=%ld rodata=%ld rwdata=%ld bss=%ld init=%ld)\n",
+           static_total_kb, kcode, rodata, rwdata, kbss, kinit);
+    printf("  Boot Timing   : cam0_probe=%.1f ms | cam1_probe=%.1f ms | kernel_init_done=%.1f ms\n",
+           cam0_ms, cam1_ms, free_init_ms);
+    printf("  Runtime Mem   : MemTotal=%ld KiB | MemAvailable=%ld KiB | Slab=%ld KiB (Unreclaim=%ld KiB)\n",
+           mem_tot, mem_avail, slab, sunreclaim);
+    printf("  Kernel Struct : KernelStack=%ld KiB | PageTables=%ld KiB | CMA=%ld/%ld KiB | DMABUF=%.1f MiB\n",
+           kstack, ptables, cma_tot - cma_free, cma_tot, dmabuf_mb);
+    printf("  Subsystems    : modules=%d (%ld KiB) | kthreads=%d/%d procs | active_irqs=%d | dsi=%s\n",
+           mod_cnt, mod_bytes / 1024, kthreads, total_procs, irq_lines, dsi_stat);
+
+    if (json_path) {
+        FILE *jf = fopen(json_path, "w");
+        if (jf) {
+            fprintf(jf, "{\n"
+                        "  \"kernel_static_kb\": %ld,\n"
+                        "  \"kernel_code_kb\": %ld,\n"
+                        "  \"kernel_rodata_kb\": %ld,\n"
+                        "  \"kernel_rwdata_kb\": %ld,\n"
+                        "  \"kernel_bss_kb\": %ld,\n"
+                        "  \"kernel_init_kb\": %ld,\n"
+                        "  \"boot_cam0_ms\": %.1f,\n"
+                        "  \"boot_cam1_ms\": %.1f,\n"
+                        "  \"boot_init_done_ms\": %.1f,\n"
+                        "  \"mem_total_kb\": %ld,\n"
+                        "  \"mem_avail_kb\": %ld,\n"
+                        "  \"slab_kb\": %ld,\n"
+                        "  \"slab_unreclaim_kb\": %ld,\n"
+                        "  \"kernel_stack_kb\": %ld,\n"
+                        "  \"pagetables_kb\": %ld,\n"
+                        "  \"cma_total_kb\": %ld,\n"
+                        "  \"dmabuf_mb\": %.2f,\n"
+                        "  \"modules_cnt\": %d,\n"
+                        "  \"modules_kb\": %ld,\n"
+                        "  \"kthreads\": %d,\n"
+                        "  \"active_irqs\": %d\n"
+                        "}\n",
+                    static_total_kb, kcode, rodata, rwdata, kbss, kinit,
+                    cam0_ms, cam1_ms, free_init_ms,
+                    mem_tot, mem_avail, slab, sunreclaim, kstack, ptables, cma_tot,
+                    dmabuf_mb, mod_cnt, mod_bytes / 1024, kthreads, irq_lines);
+            fclose(jf);
+        }
+    }
+    return 0;
+}
+
+/* ==================== Subcommand: diff (A/B/A JSON Regression Comparator) ==================== */
+struct kv_item {
+    char key[64];
+    double val;
+};
+
+static int load_flat_json(const char *path, struct kv_item *items, int max_n)
+{
+    FILE *fp = fopen(path, "r");
+    if (!fp) {
+        fprintf(stderr, "framescope diff: cannot open %s: %s\n", path, strerror(errno));
+        return -1;
+    }
+    char line[512];
+    int n = 0;
+    while (fgets(line, sizeof(line), fp) && n < max_n) {
+        const char *q1 = strchr(line, '"');
+        if (!q1) continue;
+        const char *q2 = strchr(q1 + 1, '"');
+        if (!q2) continue;
+        const char *col = strchr(q2 + 1, ':');
+        if (!col) continue;
+        size_t klen = (size_t)(q2 - q1 - 1);
+        if (klen == 0 || klen >= sizeof(items[n].key)) continue;
+        char *end = NULL;
+        double v = strtod(col + 1, &end);
+        if (end == col + 1) continue;
+        memcpy(items[n].key, q1 + 1, klen);
+        items[n].key[klen] = '\0';
+        items[n].val = v;
+        n++;
+    }
+    fclose(fp);
+    return n;
+}
+
+static int run_diff(int argc, char **argv)
+{
+    if (argc < 2) {
+        fprintf(stderr, "Usage: framescope diff <before.json> <after.json>\n");
+        return 1;
+    }
+    struct kv_item a[64], b[64];
+    int na = load_flat_json(argv[0], a, 64);
+    int nb = load_flat_json(argv[1], b, 64);
+    if (na < 0 || nb < 0) return 1;
+
+    printf("=== FrameScope v%s A/B Regression Diff ===\n", FRAMESCOPE_VER);
+    printf("  BEFORE: %s\n  AFTER : %s\n", argv[0], argv[1]);
+    printf("%-22s | %11s | %11s | %11s | %9s\n", "Metric", "Before", "After", "Delta", "Change%");
+    printf("-----------------------+-------------+-------------+-------------+----------\n");
+    for (int i = 0; i < na; i++) {
+        for (int j = 0; j < nb; j++) {
+            if (strcmp(a[i].key, b[j].key) == 0) {
+                double d = b[j].val - a[i].val;
+                double pct = fabs(a[i].val) > 1e-6 ? (100.0 * d / a[i].val) : 0.0;
+                printf("%-22s | %11.2f | %11.2f | %+11.2f | %+8.1f%%\n",
+                       a[i].key, a[i].val, b[j].val, d, pct);
+                break;
+            }
+        }
+    }
+    return 0;
+}
+
+/* ==================== Subcommand: monitor (Live Multi-Subsystem Sampler) ==================== */
+static int run_monitor(int argc, char **argv)
 {
     int interval_ms = 250;
     double duration_s = 5.0;
@@ -250,7 +478,7 @@ int main(int argc, char **argv)
     const char *json_path = NULL;
     int cmd_idx = -1;
 
-    for (int i = 1; i < argc; i++) {
+    for (int i = 0; i < argc; i++) {
         if (strcmp(argv[i], "--") == 0) {
             cmd_idx = i + 1;
             break;
@@ -263,7 +491,9 @@ int main(int argc, char **argv)
         } else if (strcmp(argv[i], "-j") == 0 && i + 1 < argc) {
             json_path = argv[++i];
         } else {
-            fprintf(stderr, "Usage: %s [-i ms] [-d sec] [-o csv] [-j json] [-- cmd args...]\n", argv[0]);
+            fprintf(stderr, "Usage: framescope [monitor] [-i ms] [-d sec] [-o csv] [-j json] [-- cmd args...]\n"
+                            "       framescope boot-snap [-j boot.json]\n"
+                            "       framescope diff <before.json> <after.json>\n");
             return 1;
         }
     }
@@ -272,7 +502,6 @@ int main(int argc, char **argv)
     signal(SIGINT, on_sig);
     signal(SIGTERM, on_sig);
 
-    /* Optionally spawn child workload and monitor until child exits */
     pid_t child = -1;
     if (cmd_idx > 0 && cmd_idx < argc) {
         child = fork();
@@ -287,7 +516,7 @@ int main(int argc, char **argv)
     if (csv_path) {
         csv = fopen(csv_path, "w");
         if (csv) {
-            fprintf(csv, "t_s,cpu_tot,cpu_sys,cpu_irq,cpu_sirq,ctxt_s,irq_cif_s,irq_isp_s,irq_vpss_s,irq_i2c_s,"
+            fprintf(csv, "t_s,cpu_tot,cpu_sys,cpu_irq,cpu_sirq,ctxt_s,irq_cif_s,irq_isp_s,irq_vpss_s,irq_rgavenc_s,irq_i2c_s,"
                          "isp0_clk_mhz,isp1_clk_mhz,isp0_irq_s,isp1_irq_s,isp0_loss,isp1_loss,"
                          "dmc_mhz,dmc_trans,cpu_mhz,temp_c,mem_avail_mb,cma_used_mb,dmabuf_mb,dmabuf_peak_mb\n");
         }
@@ -312,8 +541,8 @@ int main(int argc, char **argv)
     double t_start = mono_sec();
     double t_prev = t_start;
 
-    printf(" t(s) |  CPU%% (sys/irq/siq) |  ctxt/s | CIF/s ISP/s VPSS/s I2C/s | ISPclk | vir0/vir1 IRQ/s | DMC(MHz) |  Temp | CMA/DMABUF(MiB)\n");
-    printf("------+---------------------+---------+--------------------------+--------+-----------------+----------+-------+----------------\n");
+    printf(" t(s) |  CPU%% (sys/irq/siq) |  ctxt/s | CIF/s ISP/s VPSS/s VENC/s I2C/s | ISPclk | vir0/vir1 IRQ/s | DMC(MHz) |  Temp | CMA/DMABUF(MiB)\n");
+    printf("------+---------------------+---------+---------------------------------+--------+-----------------+----------+-------+----------------\n");
 
     while (!g_stop && n_samp < MAX_SAMPLES) {
         usleep((useconds_t)interval_ms * 1000U);
@@ -344,14 +573,14 @@ int main(int argc, char **argv)
         s->cpu_iow = 100.0 * (double)dw / (double)dtot;
         s->ctxt_s = (double)(cur_cpu.ctxt - prev_cpu.ctxt) / dt;
 
-        s->irq_cif_s  = (double)(cur_irq.rkcif   - prev_irq.rkcif)   / dt;
-        s->irq_isp_s  = (double)(cur_irq.rkisp   - prev_irq.rkisp)   / dt;
-        s->irq_vpss_s = (double)(cur_irq.rkvpss  - prev_irq.rkvpss)  / dt;
-        s->irq_i2c_s  = (double)(cur_irq.i2c_cam - prev_irq.i2c_cam) / dt;
+        s->irq_cif_s     = (double)(cur_irq.rkcif    - prev_irq.rkcif)    / dt;
+        s->irq_isp_s     = (double)(cur_irq.rkisp    - prev_irq.rkisp)    / dt;
+        s->irq_vpss_s    = (double)(cur_irq.rkvpss   - prev_irq.rkvpss)   / dt;
+        s->irq_rgavenc_s = (double)(cur_irq.rga_venc - prev_irq.rga_venc) / dt;
+        s->irq_i2c_s     = (double)(cur_irq.i2c_cam  - prev_irq.i2c_cam)  / dt;
 
         s->isp0_clk = cur_isp0.clk_mhz;
         s->isp1_clk = cur_isp1.clk_mhz;
-        /* rkisp resets /proc/rkisp-virX Interrupt Cnt to 0 on STREAMON; guard against unsigned underflow */
         uint64_t d_isp0 = (cur_isp0.irq_cnt >= prev_isp0.irq_cnt) ? (cur_isp0.irq_cnt - prev_isp0.irq_cnt) : cur_isp0.irq_cnt;
         uint64_t d_isp1 = (cur_isp1.irq_cnt >= prev_isp1.irq_cnt) ? (cur_isp1.irq_cnt - prev_isp1.irq_cnt) : cur_isp1.irq_cnt;
         s->isp0_fps = (double)d_isp0 / dt;
@@ -371,17 +600,17 @@ int main(int argc, char **argv)
 
         read_mem_dmabuf(&s->mem_avail_mb, &s->cma_used_mb, &s->dmabuf_mb, &s->dmabuf_peak_mb);
 
-        printf("%5.2f | %5.1f (%4.1f/%3.1f/%3.1f) | %7.0f | %5.0f %5.0f %6.0f %5.0f | %4dM | %6.1f / %6.1f | %4d (+%d) | %4.1fC | %4.1f / %5.1f\n",
+        printf("%5.2f | %5.1f (%4.1f/%3.1f/%3.1f) | %7.0f | %5.0f %5.0f %6.0f %6.0f %5.0f | %4dM | %6.1f / %6.1f | %4d (+%d) | %4.1fC | %4.1f / %5.1f\n",
                s->t_sec, s->cpu_tot, s->cpu_sys, s->cpu_irq, s->cpu_sirq,
-               s->ctxt_s, s->irq_cif_s, s->irq_isp_s, s->irq_vpss_s, s->irq_i2c_s,
+               s->ctxt_s, s->irq_cif_s, s->irq_isp_s, s->irq_vpss_s, s->irq_rgavenc_s, s->irq_i2c_s,
                s->isp0_clk, s->isp0_fps, s->isp1_fps, s->dmc_mhz, s->dmc_trans,
                s->temp_c, s->cma_used_mb, s->dmabuf_mb);
         fflush(stdout);
 
         if (csv) {
-            fprintf(csv, "%.3f,%.2f,%.2f,%.2f,%.2f,%.1f,%.1f,%.1f,%.1f,%.1f,%d,%d,%.1f,%.1f,%d,%d,%d,%d,%d,%.2f,%.2f,%.2f,%.2f,%.2f\n",
+            fprintf(csv, "%.3f,%.2f,%.2f,%.2f,%.2f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%d,%d,%.1f,%.1f,%d,%d,%d,%d,%d,%.2f,%.2f,%.2f,%.2f,%.2f\n",
                     s->t_sec, s->cpu_tot, s->cpu_sys, s->cpu_irq, s->cpu_sirq, s->ctxt_s,
-                    s->irq_cif_s, s->irq_isp_s, s->irq_vpss_s, s->irq_i2c_s,
+                    s->irq_cif_s, s->irq_isp_s, s->irq_vpss_s, s->irq_rgavenc_s, s->irq_i2c_s,
                     s->isp0_clk, s->isp1_clk, s->isp0_fps, s->isp1_fps, s->isp0_loss, s->isp1_loss,
                     s->dmc_mhz, s->dmc_trans, s->cpu_mhz, s->temp_c,
                     s->mem_avail_mb, s->cma_used_mb, s->dmabuf_mb, s->dmabuf_peak_mb);
@@ -397,8 +626,7 @@ int main(int argc, char **argv)
 
         if (child > 0) {
             int status = 0;
-            pid_t w = waitpid(child, &status, WNOHANG);
-            if (w == child) break;
+            if (waitpid(child, &status, WNOHANG) == child) break;
         } else if (t_now - t_start >= duration_s) {
             break;
         }
@@ -419,6 +647,7 @@ int main(int argc, char **argv)
     if (n_samp > 0) {
         double *arr_cpu = malloc((size_t)n_samp * sizeof(double));
         double *arr_isp = malloc((size_t)n_samp * sizeof(double));
+        double *arr_rgavenc = malloc((size_t)n_samp * sizeof(double));
         double *arr_dmabuf = malloc((size_t)n_samp * sizeof(double));
         int dmc_min = 999999, dmc_max = 0, ispclk_max = 0;
         int total_dmc_trans = read_dmc_transitions() - start_dmc_trans;
@@ -427,6 +656,7 @@ int main(int argc, char **argv)
         for (int i = 0; i < n_samp; i++) {
             arr_cpu[i] = samps[i].cpu_tot;
             arr_isp[i] = samps[i].irq_isp_s;
+            arr_rgavenc[i] = samps[i].irq_rgavenc_s;
             arr_dmabuf[i] = samps[i].dmabuf_mb;
             if (samps[i].dmc_mhz < dmc_min) dmc_min = samps[i].dmc_mhz;
             if (samps[i].dmc_mhz > dmc_max) dmc_max = samps[i].dmc_mhz;
@@ -440,11 +670,13 @@ int main(int argc, char **argv)
         double cpu_p95 = percentile(arr_cpu, n_samp, 95);
         double isp_p50 = percentile(arr_isp, n_samp, 50);
         double isp_p95 = percentile(arr_isp, n_samp, 95);
+        double rgavenc_p95 = percentile(arr_rgavenc, n_samp, 95);
         double dmabuf_p95 = percentile(arr_dmabuf, n_samp, 95);
 
-        printf("\n=== FrameScope Summary (%d samples, wall=%.2fs) ===\n", n_samp, wall);
+        printf("\n=== FrameScope v%s Summary (%d samples, wall=%.2fs) ===\n", FRAMESCOPE_VER, n_samp, wall);
         printf("  CPU Total%%   : P50=%.1f%%  P95=%.1f%%\n", cpu_p50, cpu_p95);
-        printf("  RKISP IRQ/s  : P50=%.1f   P95=%.1f   Max_clk_isp_core=%d MHz\n", isp_p50, isp_p95, ispclk_max);
+        printf("  Media IRQ/s  : RKISP P50=%.1f P95=%.1f (Max_clk=%d MHz) | RGA/VENC/AVSP P95=%.1f\n",
+               isp_p50, isp_p95, ispclk_max, rgavenc_p95);
         printf("  DMC DDR Freq : min=%d MHz  max=%d MHz  transitions=%d\n", dmc_min, dmc_max, total_dmc_trans);
         printf("  Memory/DMA   : CMA_used_max=%.2f MiB  DMABUF_P95=%.2f MiB  DMABUF_Peak=%.1f MiB\n",
                cma_max, dmabuf_p95, dmabuf_peak);
@@ -456,14 +688,25 @@ int main(int argc, char **argv)
             FILE *jf = fopen(json_path, "w");
             if (jf) {
                 fprintf(jf, "{\n"
-                            "  \"samples\": %d, \"wall_s\": %.3f,\n"
-                            "  \"cpu_p50\": %.2f, \"cpu_p95\": %.2f,\n"
-                            "  \"rkisp_irq_p50\": %.2f, \"rkisp_irq_p95\": %.2f, \"isp_clk_max_mhz\": %d,\n"
-                            "  \"dmc_min_mhz\": %d, \"dmc_max_mhz\": %d, \"dmc_transitions\": %d,\n"
-                            "  \"cma_used_max_mb\": %.2f, \"dmabuf_p95_mb\": %.2f, \"dmabuf_peak_mb\": %.1f,\n"
-                            "  \"temp_max_c\": %.2f, \"self_cpu_pct\": %.3f, \"self_rss_kb\": %ld\n"
+                            "  \"samples\": %d,\n"
+                            "  \"wall_s\": %.3f,\n"
+                            "  \"cpu_p50\": %.2f,\n"
+                            "  \"cpu_p95\": %.2f,\n"
+                            "  \"rkisp_irq_p50\": %.2f,\n"
+                            "  \"rkisp_irq_p95\": %.2f,\n"
+                            "  \"rgavenc_irq_p95\": %.2f,\n"
+                            "  \"isp_clk_max_mhz\": %d,\n"
+                            "  \"dmc_min_mhz\": %d,\n"
+                            "  \"dmc_max_mhz\": %d,\n"
+                            "  \"dmc_transitions\": %d,\n"
+                            "  \"cma_used_max_mb\": %.2f,\n"
+                            "  \"dmabuf_p95_mb\": %.2f,\n"
+                            "  \"dmabuf_peak_mb\": %.1f,\n"
+                            "  \"temp_max_c\": %.2f,\n"
+                            "  \"self_cpu_pct\": %.3f,\n"
+                            "  \"self_rss_kb\": %ld\n"
                             "}\n",
-                        n_samp, wall, cpu_p50, cpu_p95, isp_p50, isp_p95, ispclk_max,
+                        n_samp, wall, cpu_p50, cpu_p95, isp_p50, isp_p95, rgavenc_p95, ispclk_max,
                         dmc_min, dmc_max, total_dmc_trans, cma_max, dmabuf_p95, dmabuf_peak,
                         temp_max, self_cpu_pct, ru1.ru_maxrss);
                 fclose(jf);
@@ -471,9 +714,21 @@ int main(int argc, char **argv)
         }
         free(arr_cpu);
         free(arr_isp);
+        free(arr_rgavenc);
         free(arr_dmabuf);
     }
 
     free(samps);
     return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc >= 2 && strcmp(argv[1], "boot-snap") == 0)
+        return run_boot_snap(argc - 2, argv + 2);
+    if (argc >= 2 && strcmp(argv[1], "diff") == 0)
+        return run_diff(argc - 2, argv + 2);
+    if (argc >= 2 && strcmp(argv[1], "monitor") == 0)
+        return run_monitor(argc - 2, argv + 2);
+    return run_monitor(argc - 1, argv + 1);
 }

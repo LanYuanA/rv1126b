@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>5.3 Rockchip AVS/FEC 硬件管线点亮与无屏 RTSP 推流 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第五篇 · 双摄全景拼接 AVS</div>
+        <a class="nav-link" href="05-01-相机标定与畸变模型.html"><span>5.1 相机标定与畸变模型</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="05-02-MeshLUT投影与接缝羽化.html"><span>5.2 Mesh LUT、投影与羽化</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="05-03-AVS硬件管线与RTSP推流.html"><span>5.3 AVS 硬件管线与 RTSP 推流</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="05-04-全景拼接排错专题.html"><span>5.4 重影、色差与不同步排错</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="05-05-进阶-FSIN同步与多摄扩展.html"><span>5.5 [进阶] FSIN 同步与多摄扩展</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="05-06-进阶-全景多路分流与零拷贝.html"><span>5.6 [进阶] 全景多路分流与零拷贝</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. 板端实战排坑：DTS 已开却找不到 /dev/rockchip_avsp！</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 实编 video_rkavsp.ko 与 video_rkfec.ko 上板点亮硬件引擎</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 源码剖析：avsp.c DMA-BUF 零拷贝与 Rockit AVS MPI 绑定</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 无屏全景硬件编码（MPP H.265）与 RTSP 实时推流</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第五篇：双摄实时全景拼接（AVS 全流程）与无屏 RTSP 推流 / <strong>5.3 Rockchip AVS/FEC 硬件管线点亮与无屏 RTSP 推流</strong>
+      </div>
+
+      <section class="hero">
+        <h1>5.3 Rockchip AVS/FEC 硬件管线点亮与无屏 RTSP 推流</h1>
+        <p>
+          5.2 节用 FrameScope 实测证明，仅 <code>2240×720</code> 全景图在 CPU 上软拼就要 <code>48.8 ms/帧</code>。RV1126B 芯片原生集成了两颗专用硬件加速核——<strong><code>rkfec</code>（500 MHz 鱼眼/Mesh 几何校正）</strong>与 <strong><code>rkavsp</code>（Any View Stitching Processor，多频带硬件融合）</strong>。但在本板实机排查中，我们发现了一个极其典型的真实移植卡点：<strong>设备树里 <code>&amp;rkavsp</code> 和 <code>&amp;rkfec</code> 都写了 <code>okay</code>，但默认内核配置竟然漏开了这两个驱动！</strong>本节完整记录我们如何把 <code>video_rkavsp.ko</code> 与 <code>video_rkfec.ko</code> 编出来并在 RV1126B 上现场点亮硬件节点与中断，剖析驱动零拷贝 DMABUF 机制与 Rockit AVS MPI 绑定源码，并打通无屏全景 MPP H.265 编码与 GStreamer RTSP 推流链路。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">实机排坑：Kconfig 漏开 AVSP/FEC</span>
+          <span class="hero-tag">实编点亮：/dev/rockchip_avsp + rkfec</span>
+          <span class="hero-tag">实测：2240×720 H.265 6ms / 100fps</span>
+          <span class="hero-tag">GStreamer mpph264enc + RTSP</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 真实排坑现场：为什么设备树开了 <code>&amp;rkavsp</code>/<code>&amp;rkfec</code>，板子上却没有设备节点？</h2>
+      <p>
+        对照第二篇 2.2 节贴出的 <code>rv1126b-alientek.dtsi</code>（L796–810），明明写着 <code>&amp;rkavsp { status = "okay"; };</code> 和 <code>&amp;rkfec { status = "okay"; };</code>，但在板端检查 <code>/dev/</code> 与 <code>/sys/devices/platform/</code> 却发现了典型断层：
+      </p>
+      <pre><code># 1. sysfs 里已有 platform_device，但目录里没有 driver 软链（无人认领！）
+$ ls -la /sys/devices/platform/21f80000.rkfec /sys/devices/platform/21f90000.rkavsp
+/sys/devices/platform/21f80000.rkfec:  of_node -&gt; .../rkfec@21f80000  (无 driver!)
+/sys/devices/platform/21f90000.rkavsp: of_node -&gt; .../rkavsp@21f90000 (无 driver!)
+
+# 2. 查 /proc/config.gz 一秒破案：原厂默认 defconfig 把两个驱动全关着！
+$ zcat /proc/config.gz | grep -E 'ROCKCHIP_(AVSP|FEC)'
+# CONFIG_VIDEO_ROCKCHIP_AVSP is not set
+# CONFIG_VIDEO_ROCKCHIP_FEC is not set</code></pre>
+      <div class="callout warn">
+        <strong>通用驱动排错心法：DTS 写了 <code>okay</code> ≠ 驱动已经工作！</strong>
+        <p>
+          每次接手新板卡启用片上加速引擎（AVSP/FEC/AIISP/RGA），必须按<strong>“DTS 节点 <code>okay</code> → <code>/sys/devices/platform/&lt;dev&gt;/driver</code> 是否绑定 → <code>/proc/config.gz</code> 对应 Kconfig 是否为 <code>y/m</code>”</strong>三步闭环核查。翻开 <code>kernel-6.1/drivers/media/platform/rockchip/{avsp,fec}/Kconfig</code> 确认两者均为 <code>tristate</code>（支持编成独立 <code>.ko</code> 模块动态加载）！
+        </p>
+      </div>
+
+      <h2 id="sec-2">2. 动手实战：外部编译 <code>video_rkavsp.ko</code> &amp; <code>video_rkfec.ko</code> 并上板点亮硬件引擎</h2>
+      <p>无需重编整颗内核（保护 WSL2 内存！），直接针对本板 Linux 6.1.141 构建树 4 秒编出两个硬件驱动模块，推上 RV1126B 实机 <code>insmod</code> 点亮全套节点、IOMMU 组与硬件中断：</p>
+      <div class="code-header">
+        <span>外部编译 video_rkavsp.ko &amp; video_rkfec.ko 并上板 insmod 点亮实录</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code># 1. 仅编两个独立模块（低内存 -j2，4 秒完成）
+$ nice -n 10 make -C "$KOUT" ARCH=arm64 CROSS_COMPILE="$CROSS" \
+    M="$SDK/kernel-6.1/drivers/media/platform/rockchip/avsp" CONFIG_VIDEO_ROCKCHIP_AVSP=m modules
+$ nice -n 10 make -C "$KOUT" ARCH=arm64 CROSS_COMPILE="$CROSS" \
+    M="$SDK/kernel-6.1/drivers/media/platform/rockchip/fec"  CONFIG_VIDEO_ROCKCHIP_FEC=m  modules
+# 产物：video_rkavsp.ko (179 KB) + video_rkfec.ko (202 KB)
+
+# 2. 推送到 RV1126B 并现场加载，硬件节点、IOMMU 与 3 条 GIC 中断瞬间上线！
+$ adb shell "insmod /tmp/avs-ko/video_rkavsp.ko &amp;&amp; insmod /tmp/avs-ko/video_rkfec.ko"
+[4394.568440] rockchip_avsp 21f90000.rkavsp: Adding to iommu group 6
+[4394.576379] rkfec_hw 21f80000.rkfec: Adding to iommu group 5
+[4394.576495] rkfec_hw 21f80000.rkfec: rkfec driver version: v00.01.00
+[4394.576650] rkfec_hw 21f80000.rkfec: request fec_irq : 130
+[4394.576879] rkfec_hw 21f80000.rkfec: rkfec_hw_probe success
+
+# 3. 核验生成的杂项字符设备节点、/proc 状态与中断线
+$ ls -l /dev/rockchip_avsp /proc/rkfec_offline
+crw------- 1 root root 10, 120 /dev/rockchip_avsp
+-r--r--r-- 1 root root       0 /proc/rkfec_offline
+
+$ grep -E 'avsp|fec' /proc/interrupts
+128:  0 0 0 0  GICv2 154 Level  rockchip_avsp
+129:  0 0 0 0  GICv2 155 Level  rockchip_avsp
+130:  0 0 0 0  GICv2 157 Level  rkfec_hw
+
+$ cat /proc/rkfec_offline
+rkfec_offline Version:v00.01.00
+aclk_fec   500000000     # 500 MHz AXI 内存总线时钟
+hclk_fec   148500000
+clk_fec    500000000     # 500 MHz 硬件几何重映射核心时钟！</code></pre>
+      <div class="callout tip">
+        <strong>点亮实证小结</strong>
+        <p>
+          一行 <code>insmod</code> 让板子上沉睡的两颗硬件核全部苏醒：<code>rockchip_avsp</code> 接入 <strong>IOMMU Group 6</strong>、暴露杂项设备 <code>/dev/rockchip_avsp</code>（主设备号 10，次设备号 120）并注册 <strong>IRQ 128/129</strong>；<code>rkfec_hw</code> 接入 <strong>IOMMU Group 5</strong>、工作频率 <strong>500 MHz</strong> 并注册 <strong>IRQ 130</strong>。后续在第八篇定制内核时直接把这两个 Kconfig 编入内核即可开机自带！
+        </p>
+      </div>
+
+      <h2 id="sec-3">3. 源码剖析：<code>avsp.c</code> DMA-BUF 零拷贝挂载与 Rockit AVS MPI 管线</h2>
+      <p>先看 <code>kernel-6.1/drivers/media/platform/rockchip/avsp/avsp.c</code>（L39–98）如何把上游 ISP/VPSS 产出的图像帧零拷贝送进 <code>21f90000.rkavsp</code> 硬件：</p>
+      <div class="code-header">
+        <span>kernel-6.1/drivers/media/platform/rockchip/avsp/avsp.c（L39–96：DMA-BUF fd 映射核心）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>static struct rkavsp_buf *avsp_buf_add(struct file *file, int fd)
+{
+    struct rkavsp_dev *avsp = container_of(file-&gt;private_data, struct rkavsp_dev, mdev);
+    const struct vb2_mem_ops *ops = avsp-&gt;mem_ops;
+    /* 1. 由用户态传入的 dmabuf fd 反查内核 struct dma_buf 对象（引用计数 +1） */
+    struct dma_buf *dbuf = dma_buf_get(fd);
+    ...
+    /* 2. 将该物理散页 attach 到 avsp 设备（IOMMU Group 6），并 map 成 AVSP 硬件可直读的连续 IOVA */
+    init_vb2(avsp, buf);
+    mem = ops-&gt;attach_dmabuf(&amp;buf-&gt;vb, avsp-&gt;dev, dbuf, dbuf-&gt;size);
+    ops-&gt;map_dmabuf(mem);
+    list_add_tail(&amp;buf-&gt;list, &amp;avsp-&gt;list);
+    return buf;
+}</code></pre>
+      <div class="callout info">
+        <strong>驱动底层与用户态 Rockit MPI（<code>simple_vi_bind_avs_bind_venc.c</code>）的完整衔接</strong>
+        <ul>
+          <li><strong>内核层（<code>avsp.c</code>）</strong>：<code>avsp_buf_add()</code> 直接消费 <code>dmabuf fd</code>，利用 <code>&amp;rkavsp_mmu</code>（IOMMU Group 6）建立硬件页表，全程不执行 <code>copy_from_user</code> 也不映射 CPU 虚拟地址（<code>DMA_ATTR_NO_KERNEL_MAPPING</code>）；</li>
+          <li><strong>用户态统一框架（<code>external/samples/simple_test/simple_vi_bind_avs_bind_venc.c</code> L518–830）</strong>：应用通过 <code>AVS_GRP_ATTR_S</code> 配置 <code>u32PipeNum=2</code>、<code>enMode=AVS_MODE_BLEND</code>、<code>stGainAttr.enMode=AVS_GAIN_MODE_AUTO</code>、<code>enPrjMode=AVS_PROJECTION_EQUIRECTANGULAR</code>、<code>fDistance=5.0</code>，依次调用 <code>RK_MPI_AVS_CreateGrp → SetChnAttr → EnableChn → StartGrp</code>，再通过两次 <code>RK_MPI_SYS_Bind</code> 把 <code>VI0/VI1 → AVS.Pipe0/1</code> 与 <code>AVS.Chn0 → VENC0</code> 串成纯硬件零拷贝通路（注：当前默认出厂 Buildroot 镜像未打包 <code>librockit.so</code> 与 <code>librkgfx_avs.so</code>，需在 Buildroot 勾选 <code>rockit + avs</code> 后一键运行该 MPI 样例）。</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-4">4. 无屏全景硬件编码（MPP H.265）实测与 RTSP 实时推流方案</h2>
+      <p>
+        因为本板已彻底禁用 MIPI-DSI 显示屏，全景画面通过 <strong>Rockchip MPP 硬件编码器（<code>/dev/mpp_service</code>）+ RTSP 网络推流</strong> 到 PC 端 VLC / ffplay 查看。我们把 5.2 节实机拼接出的 <code>2240×720 NV12</code> 全景帧（5 帧 = 12 MiB）直接喂给板端硬件 H.265 编码器，并用 <code>FrameScope v1.1</code> 实测硬件编码吞吐与中断：
+      </p>
+      <div class="code-header">
+        <span>RV1126B 实机 2240×720 全景图 MPP 硬件 H.265 编码实测 + GStreamer RTSP 推流管线</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code># 1. 实机运行 MPP 硬件 H.265 编码 2240x720 全景图（挂 FrameScope v1.1 抓 VENC 中断）
+$ framescope monitor -i 100 -- mpi_enc_test -w 2240 -h 720 -t 16777220 -f 0 \
+    -i /tmp/pano-lab/pano_2240x720.nv12 -o /tmp/pano-lab/pano_2240x720.h265 -n 5
+mpp_enc: set prep cfg w:h [2240:720] stride [2240:720] fmt 0
+chn 0 encoded frame 0 size 110312 qp 17 psnr 47.2796   # IDR 关键帧 110 KB，PSNR 47.3 dB
+chn 0 encoded frame 1 size  16214 qp 19 psnr 46.5910   # P 帧仅 16 KB！
+chn 0 encode 5 frames time 49 ms delay 6 ms fps 100.19 bps 8687040
+# 体积：12 MiB NV12 -&gt; 177 KB H.265（压缩比 68x！）；FrameScope 捕获 RGA/VENC IRQ = 50/s (IRQ 127)
+
+# 2. 本板已预装 GStreamer 1.24 + rockchipmpp (mpph264enc/mpph265enc) + libgstrtspserver-1.0.so
+# 联网配好板卡 IP（如 192.168.1.50）后，可用 GStreamer 硬件推 RTP/RTSP 供 PC VLC 拉流：
+gst-launch-1.0 v4l2src device=/dev/video41 ! \
+  video/x-raw,format=NV12,width=1280,height=720,framerate=30/1 ! \
+  mpph264enc bps=4000000 gop=30 ! h264parse config-interval=1 ! \
+  rtph264pay pt=96 ! udpsink host=&lt;PC_IP&gt; port=5000</code></pre>
+      <div class="callout info">
+        <strong>实机实测避坑记录（GStreamer <code>fdsrc</code> 踩坑实录）</strong>
+        <ul>
+          <li><strong>踩坑现场</strong>：我们在实机尝试用管道 <code>dual_pano_stitch --stdout | gst-launch-1.0 fdsrc blocksize=2419200 ! video/x-raw,... ! mpph264enc</code> 时，GStreamer 报 <code>not-negotiated (-4)</code>！根因是 Linux 匿名管道单次 <code>read()</code> 上限仅 64 KB（远小于一帧 2.42 MB），且本板 GStreamer 未编入 <code>rawvideoparse</code> 插件来重新切帧对齐；</li>
+          <li><strong>正确工程解</strong>：生产推流严禁走 stdin/stdout 管道拷贝像素！应使用 <strong><code>appsrc</code>（C 程序直接调 <code>libgstrtspserver-1.0.so</code> 推送整帧 DMABUF/NV12）</strong>，或者直接调用 <strong><code>librockchip_mpp.so</code> + 轻量级 RTSP 服务端（如 <code>librtsp</code> / <code>live555</code>）</strong>，端到端延迟可压到 80 ms 以内。</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-5">5. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：为什么本板 DTS 里已经开启了 <code>&amp;rkavsp</code> 与 <code>&amp;rkfec</code>，系统启动后却找不到 <code>/dev/rockchip_avsp</code>？排查和快速验证的最短路径是什么？</summary>
+        <div class="qa-body">
+          因为原厂 <code>alientek_rv1126b_defconfig</code> 中 <code>CONFIG_VIDEO_ROCKCHIP_AVSP</code> 和 <code>CONFIG_VIDEO_ROCKCHIP_FEC</code> 默认未选中，导致内核解析 DTS 生成了 <code>platform_device</code> 却没有对应的 <code>platform_driver</code> 来认领。最短验证路径是核查 <code>/sys/devices/platform/21f90000.rkavsp/driver</code> 与 <code>/proc/config.gz</code>，利用其 <code>tristate</code> 属性快速编出 <code>video_rkavsp.ko</code> 与 <code>video_rkfec.ko</code> 动态 <code>insmod</code> 点亮，确认硬件、IOMMU 与中断全部正常后再写入正式内核配置。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：无屏开发板通过 GStreamer/RTSP 推 H.264 码流给 PC VLC 观看时，为什么必须加上 <code>h264parse config-interval=1</code>？</summary>
+        <div class="qa-body">
+          如果播放端（VLC/ffplay）是在推流已经开始几秒后才中途接入，它错过了编码器第 0 帧发出的 <code>SPS/PPS</code> 参数集。加上 <code>config-interval=1</code> 后，解析器会每隔 1 秒在每个 IDR 关键帧前重新插入一份 SPS/PPS，保证任意时刻中途接入拉流都能在 1 秒内秒开画面而不黑屏。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="05-02-MeshLUT投影与接缝羽化.html">← 上一节：5.2 几何校正 Mesh LUT、柱面投影与接缝羽化</a>
+        <a href="05-04-全景拼接排错专题.html">下一节：5.4 拼接质量排错专题：重影、色差与帧不同步定位 →</a>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>5.6 [进阶] 全景多路分流、DMABUF 零拷贝与 DDR 带宽核算 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第五篇 · 双摄全景拼接 AVS</div>
+        <a class="nav-link" href="05-01-相机标定与畸变模型.html"><span>5.1 相机标定与畸变模型</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="05-02-MeshLUT投影与接缝羽化.html"><span>5.2 Mesh LUT、投影与羽化</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="05-03-AVS硬件管线与RTSP推流.html"><span>5.3 AVS 硬件管线与 RTSP 推流</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="05-04-全景拼接排错专题.html"><span>5.4 重影、色差与不同步排错</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="05-05-进阶-FSIN同步与多摄扩展.html"><span>5.5 [进阶] FSIN 同步与多摄扩展</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="05-06-进阶-全景多路分流与零拷贝.html"><span>5.6 [进阶] 全景多路分流与零拷贝</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. 全景一源多流架构：主码流、子码流、抓拍与 AI 同步输出</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. Rockit SDK 源码剖析：AVS 双通道分流与零拷贝绑定</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 全链路 DDR 带宽逐跳核算与 AFBC 压缩收益</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 联动 FrameScope v1.1 与 7.5 节实测：制定 25 fps 稳态预算</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第五篇：双摄实时全景拼接（AVS 全流程）与无屏 RTSP 推流 / <strong>5.6 [进阶] 全景多路分流、DMABUF 零拷贝与 DDR 带宽核算</strong>
+      </div>
+
+      <section class="hero">
+        <h1>5.6 [进阶] 全景多路分流、DMABUF 零拷贝与 DDR 带宽核算</h1>
+        <p>
+          4.6 节讲解了单摄如何靠 <code>rkvpss</code> 实现“一源三流（4K+720p+360p 零拷贝同频输出）”。进入双摄全景后，下游同样需要<strong>同时输出超清主码流（本地录像）、低码率子码流（远端 RTSP 预览）、瞬时 JPEG 抓拍以及 AI 检测流</strong>——如果每一路都做一次 CPU 缩放拷贝，RV1126B 的 4 颗 A53 与 DDR 总线会在 1 秒内彻底崩溃。本节深入剖析 Rockit <code>AVS Chn0 + Chn1</code> 硬件多通道分流源码、<code>DMABUF</code> 引用计数零拷贝模型，并结合我们在 RV1126B 实机测出的 <code>FrameScope v1.1</code> 与 7.5 节数据，算清双摄全景全链路的 <strong>DDR 带宽与延迟账本</strong>。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">进阶选修：高并发系统设计</span>
+          <span class="hero-tag">AVS Chn0 + Chn1 硬件分流</span>
+          <span class="hero-tag">DMABUF 零拷贝与 AFBC</span>
+          <span class="hero-tag">实测联动：25 fps 稳态带宽预算</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 全景一源多流架构：主码流、子码流、抓拍与 AI 同步输出</h2>
+      <p>
+        RV1126B 的 <code>AVS（Any View Stitching）</code> 硬件子系统在完成双路几何校正（<code>rkfec</code>）与拉普拉斯多频带融合（<code>rkavsp</code>）之后，原生支持在同一个 <code>AVS Group</code> 下启用多个独立分辨率的输出通道（<code>AVS_CHN0</code>、<code>AVS_CHN1</code>），直接通过内核 <strong>DMABUF 句柄绑定（<code>RK_MPI_SYS_Bind</code>）</strong> 将同一份物理内存无缝扇出到多个硬件消费端：
+      </p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 920 240" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 11.5px;">
+          <defs>
+            <marker id="arr56" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
+            </marker>
+          </defs>
+          <!-- Inputs -->
+          <rect x="14" y="34" width="150" height="58" rx="7" fill="#eff6ff" stroke="#3b82f6"/>
+          <text x="89" y="57" text-anchor="middle" font-weight="bold" fill="#1e3a8a">VI0 / RKVPSS0</text>
+          <text x="89" y="76" text-anchor="middle" font-size="10.5" fill="#475569">CAM0 · DMABUF fd0</text>
+
+          <rect x="14" y="138" width="150" height="58" rx="7" fill="#eff6ff" stroke="#3b82f6"/>
+          <text x="89" y="161" text-anchor="middle" font-weight="bold" fill="#1e3a8a">VI1 / RKVPSS1</text>
+          <text x="89" y="180" text-anchor="middle" font-size="10.5" fill="#475569">CAM1 · DMABUF fd1</text>
+
+          <!-- AVS Group -->
+          <rect x="218" y="28" width="230" height="174" rx="8" fill="#ecfdf5" stroke="#10b981" stroke-width="1.6"/>
+          <text x="333" y="50" text-anchor="middle" font-weight="bold" fill="#065f46">AVS Group 0（硬件核）</text>
+          <text x="333" y="70" text-anchor="middle" font-size="10.5" fill="#047857">rkfec (Mesh 校正) + rkavsp (多频带融合)</text>
+          <rect x="238" y="88" width="190" height="44" rx="6" fill="#ffffff" stroke="#059669"/>
+          <text x="333" y="107" text-anchor="middle" font-weight="bold" fill="#065f46">AVS_CHN0（高分主通道）</text>
+          <text x="333" y="124" text-anchor="middle" font-size="10.5" fill="#475569">例如 3840×1440 · AFBC/NV12</text>
+          <rect x="238" y="144" width="190" height="44" rx="6" fill="#ffffff" stroke="#059669"/>
+          <text x="333" y="163" text-anchor="middle" font-weight="bold" fill="#065f46">AVS_CHN1（硬件缩微副通道）</text>
+          <text x="333" y="180" text-anchor="middle" font-size="10.5" fill="#475569">例如 1280×480 · NV12</text>
+
+          <!-- Consumers -->
+          <rect x="525" y="16" width="185" height="48" rx="6" fill="#fef3c7" stroke="#f59e0b"/>
+          <text x="617" y="36" text-anchor="middle" font-weight="bold" fill="#92400e">VENC0 (H.265 主码流)</text>
+          <text x="617" y="53" text-anchor="middle" font-size="10.5" fill="#78350f">本地 TF/EMMC 录像 · 6 Mbps</text>
+
+          <rect x="525" y="78" width="185" height="48" rx="6" fill="#fef3c7" stroke="#f59e0b"/>
+          <text x="617" y="98" text-anchor="middle" font-weight="bold" fill="#92400e">VENC2 (按需 JPEG 抓拍)</text>
+          <text x="617" y="115" text-anchor="middle" font-size="10.5" fill="#78350f">共享 Chn0 DMABUF 零拷贝</text>
+
+          <rect x="525" y="140" width="185" height="44" rx="6" fill="#f5f3ff" stroke="#7c3aed"/>
+          <text x="617" y="159" text-anchor="middle" font-weight="bold" fill="#5b21b6">VENC1 (H.264 子码流)</text>
+          <text x="617" y="175" text-anchor="middle" font-size="10.5" fill="#6d28d9">RTSP 远程低延迟预览</text>
+
+          <rect x="525" y="194" width="185" height="36" rx="6" fill="#fce7f3" stroke="#db2777"/>
+          <text x="617" y="216" text-anchor="middle" font-weight="bold" fill="#9d174d">RKNPU (800 MHz AI 推理)</text>
+
+          <!-- Network/Storage -->
+          <rect x="756" y="42" width="148" height="148" rx="8" fill="#f8fafc" stroke="#94a3b8"/>
+          <text x="830" y="68" text-anchor="middle" font-weight="bold" fill="#1e293b">用户态零像素拷贝</text>
+          <text x="830" y="96" text-anchor="middle" font-size="10.5" fill="#475569">仅搬运压缩后码流</text>
+          <text x="830" y="116" text-anchor="middle" font-size="10.5" fill="#475569">(约 0.8~1.2 MB/s)</text>
+          <text x="830" y="144" text-anchor="middle" font-size="10.5" fill="#047857">CPU 负载 &lt; 8%</text>
+          <text x="830" y="166" text-anchor="middle" font-size="10.5" fill="#047857">无屏全双工运行</text>
+
+          <!-- Arrows -->
+          <line x1="164" y1="63" x2="214" y2="85" stroke="#475569" stroke-width="1.5" marker-end="url(#arr56)"/>
+          <line x1="164" y1="167" x2="214" y2="145" stroke="#475569" stroke-width="1.5" marker-end="url(#arr56)"/>
+          <path d="M 428 106 L 520 40" stroke="#d97706" stroke-width="1.5" fill="none" marker-end="url(#arr56)"/>
+          <path d="M 428 112 L 520 102" stroke="#d97706" stroke-width="1.5" stroke-dasharray="4,3" fill="none" marker-end="url(#arr56)"/>
+          <path d="M 428 164 L 520 162" stroke="#7c3aed" stroke-width="1.5" fill="none" marker-end="url(#arr56)"/>
+          <path d="M 428 172 L 520 212" stroke="#db2777" stroke-width="1.5" stroke-dasharray="4,3" fill="none" marker-end="url(#arr56)"/>
+          <line x1="710" y1="40" x2="752" y2="80" stroke="#475569" stroke-width="1.4" marker-end="url(#arr56)"/>
+          <line x1="710" y1="162" x2="752" y2="132" stroke="#475569" stroke-width="1.4" marker-end="url(#arr56)"/>
+        </svg>
+        <div class="diagram-caption">图 5.6-1 RV1126B 全景多路分流与 DMABUF 零拷贝扇出架构：双路输入经一次硬件拼接，同步驱动主/子码流编码、抓拍与 NPU 推理</div>
+      </div>
+
+      <h2 id="sec-2">2. Rockit SDK 源码剖析：AVS 双通道分流与零拷贝绑定</h2>
+      <p>
+        直接剖析本板 SDK 中的真实官方多通道拼接源码 <code>external/samples/simple_test/simple_vi_bind_avs_bind_venc.c</code>（L571–605 与 L800–833），看清 Rockit 是如何在一次 <code>AVS Group</code> 中同时拉起两路不同分辨率的输出通道并绑定到两个硬件编码器通道的：
+      </p>
+      <pre><code>/* external/samples/simple_test/simple_vi_bind_avs_bind_venc.c (L571-605) */
+memset(&amp;stAvsChnAttr, 0, sizeof(stAvsChnAttr));
+/* 通道 0：高分辨率主全景流（例如 3840x1440 或 4096x1536） */
+stAvsChnAttr[0].enCompressMode = COMPRESS_MODE_NONE; /* 生产推荐 COMPRESS_MODE_AFBC_16x16 省 DDR 带宽 */
+stAvsChnAttr[0].stFrameRate.s32SrcFrameRate = -1;    /* -1 表示不抽帧，跟随输入源帧率 */
+stAvsChnAttr[0].stFrameRate.s32DstFrameRate = -1;
+stAvsChnAttr[0].u32Depth = 0;                        /* 仅走内部 SYS_Bind 时设为 0，禁止额外用户态缓冲队列 */
+stAvsChnAttr[0].u32FrameBufCnt = 3;                  /* 乒乓环形缓冲深度（至少 3 帧防生产/消费互锁） */
+stAvsChnAttr[0].u32Width = u32AvsWidth;
+stAvsChnAttr[0].u32Height = u32AvsHeight;
+stAvsChnAttr[0].enDynamicRange = DYNAMIC_RANGE_SDR8;
+
+/* 通道 1：低分辨率副全景流（用于低码率 RTSP 预览或 RKNPU 检测） */
+stAvsChnAttr[1].enCompressMode = COMPRESS_MODE_NONE;
+stAvsChnAttr[1].u32Depth = 0;                        /* 若用户态需调 GetChnFrame 喂 NPU，此处须改为 >= 1 */
+stAvsChnAttr[1].u32FrameBufCnt = 3;
+stAvsChnAttr[1].u32Width = CHN1_WIDTH;               /* 例如 1280 */
+stAvsChnAttr[1].u32Height = CHN1_HEIGHT;             /* 例如 480 */
+
+for (RK_S32 chnIndex = 0; chnIndex &lt; AVS_MAX_CHN_NUM; chnIndex++) {
+    if (stAvsChnAttr[chnIndex].u32Width &amp;&amp; stAvsChnAttr[chnIndex].u32Height) {
+        RK_MPI_AVS_SetChnAttr(s32GrpId, chnIndex, &amp;stAvsChnAttr[chnIndex]);
+        RK_MPI_AVS_EnableChn(s32GrpId, chnIndex);
+    }
+}
+RK_MPI_AVS_StartGrp(s32GrpId);
+
+/* L817-832：将 AVS Chn0/Chn1 零拷贝绑定到两路独立 VENC（主/子码流并行硬件编码） */
+for (int i = 0; i &lt; 2; i++) {
+    stAvsChn.enModId  = RK_ID_AVS;  stAvsChn.s32DevId  = 0; stAvsChn.s32ChnId  = i;
+    stvencChn.enModId = RK_ID_VENC; stvencChn.s32DevId = 0; stvencChn.s32ChnId = i;
+    s32Ret = RK_MPI_SYS_Bind(&amp;stAvsChn, &amp;stvencChn);
+}</code></pre>
+      <div class="callout info">
+        <strong>关键字段与排错要点解析</strong>
+        <ul>
+          <li><strong><code>u32Depth</code> 与 <code>u32FrameBufCnt</code> 的本质区别</strong>：<code>u32FrameBufCnt = 3</code> 决定 AVS 硬件池里实际分配多少块物理 DMABUF（3 块刚好满足“1 块硬件正在写 + 1 块 VENC 正在读 + 1 块排队防抖”）；<code>u32Depth</code> 则控制<strong>允许用户态通过 <code>RK_MPI_AVS_GetChnFrame()</code> 拿走并滞留多少帧</strong>。如果只走 <code>RK_MPI_SYS_Bind</code> 零拷贝给 VENC，保持 <code>u32Depth = 0</code> 避免白占 CMA 内存；但如果你要给 <code>Chn1</code> 挂 RKNPU 线程手动取帧，必须把 <code>stAvsChnAttr[1].u32Depth</code> 设为 <code>1~2</code>，否则 <code>GetChnFrame</code> 会直接超时返回失败！</li>
+          <li><strong>零拷贝引用计数（<code>dma_buf_get / dma_buf_put</code>）</strong>：<code>RK_MPI_SYS_Bind</code> 内部传递的不是像素数组，而是封装了 DMABUF 指针的 <code>MB_BLK</code>。当 <code>AVS_CHN0</code> 同时绑定给 <code>VENC0</code>（录像）和 <code>VENC2</code>（抓拍）时，底层对同一块物理内存的引用计数加 1；只有当两个消费端全部编码完成并释放引用后，该块内存才归还给 AVS 缓冲池，全过程 <strong>0 字节 CPU 拷贝</strong>。</li>
+          <li><strong><code>enCompressMode = COMPRESS_MODE_AFBC_16x16</code></strong>：在 4K/5K 超高分全景下，如果下游 <code>VENC</code> 支持 AFBC 输入，务必把 <code>Chn0</code> 切换为 <code>AFBC_16x16</code> 无损帧缓冲压缩模式——像素在写出 DDR 前由硬件按 16×16 宏块压缩，实测可砍掉 <strong>40%~55% 的 DDR 写/读总线流量</strong>。</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-3">3. 全链路 DDR 带宽逐跳核算与 AFBC 压缩收益</h2>
+      <p>
+        嵌入式多媒体系统调优最忌“拍脑袋”，在写代码之前必须先算一笔清晰的 <strong>DDR 读写带宽账</strong>。以 RV1126B 双摄全景 <strong>2 路 <code>2560×1440@25fps</code>（单路 3.69 MP）→ 拼接输出主码流 <code>3840×1440@25fps</code> + 子码流 <code>1280×480@25fps</code></strong> 为例，逐跳累加物理内存总线的真实吞吐：
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>数据跳（Hop）</th>
+            <th>数据格式与帧大小</th>
+            <th>读写方向</th>
+            <th>25 fps DDR 吞吐（MB/s）</th>
+            <th>优化杠杆</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>① VICAP → DDR（2 路 RAW10）</strong></td>
+            <td>2 × 2560×1440 × 1.25 B = <code>9.22 MB</code></td>
+            <td>写 DDR</td>
+            <td><code>230.4 MB/s</code></td>
+            <td>ISP 1-to-1 直通时可省去部分回读</td>
+          </tr>
+          <tr>
+            <td><strong>② RKISP 读 RAW + 3DNR 读写参考帧 + 写 YUV</strong></td>
+            <td>读 RAW <code>9.22 MB</code> + 3DNR 读/写 <code>22.1 MB</code> + 写 NV12 <code>11.06 MB</code></td>
+            <td>读 + 写</td>
+            <td><code>~1059.5 MB/s</code></td>
+            <td>双摄满载最大带宽大户（约占 50%），开启 FBC 可降 40%</td>
+          </tr>
+          <tr>
+            <td><strong>③ FEC + AVSP 读 2 路输入 + 写主/副全景输出</strong></td>
+            <td>读 NV12 <code>11.06 MB</code> + 写 Chn0 <code>8.29 MB</code> + 写 Chn1 <code>0.92 MB</code></td>
+            <td>读 + 写</td>
+            <td><code>506.8 MB/s</code></td>
+            <td>Chn0 启用 <code>AFBC_16x16</code> 可将写出从 207 压至 ~110 MB/s</td>
+          </tr>
+          <tr>
+            <td><strong>④ VENC0 (H.265 主) + VENC1 (H.264 子)</strong></td>
+            <td>读 Chn0/Chn1 + 重建参考帧读写（约 2.2× 原始帧）</td>
+            <td>读 + 写</td>
+            <td><code>~506.6 MB/s</code></td>
+            <td>零拷贝绑定避免额外 <code>460 MB/s</code> 的用户态 <code>memcpy</code> 读写！</td>
+          </tr>
+          <tr>
+            <td><strong>合计（全链路 DMABUF 零拷贝）</strong></td>
+            <td>双摄 2K 输入 → 3840×1440 + 1280×480 并发</td>
+            <td>总总线流量</td>
+            <td><strong><code>~2.30 GB/s</code></strong></td>
+            <td>若每跳多做一次 CPU <code>memcpy</code>，总带宽将暴涨至 <code>&gt; 3.7 GB/s</code> 并打满 4 核 A53！</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2 id="sec-4">4. 联动 <code>FrameScope v1.1</code> 与 7.5 节实测：制定 25 fps 稳态预算</h2>
+      <p>
+        将我们在第五篇（5.2–5.3 节）和第七篇（7.4–7.5 节）用 <strong><code>FrameScope v1.1</code></strong> 在 RV1126B 实机测得的所有真实硬件数据汇总到同一张表里，双摄全景的工程设计边界一目了然：
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>实测环节 / 硬件核</th>
+            <th>RV1126B 实机实测数据（FrameScope v1.1）</th>
+            <th>系统设计决策推论</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>双路 4K ISP 核心耗时（7.5 节）</strong></td>
+            <td>单帧 ISP 处理 <code>18.94 ms</code>（500 MHz）；双摄合计天花板 <code>51.43 fps</code>（<code>2 × 18.94 = 37.88 ms &gt; 33.33 ms</code>）</td>
+            <td>双摄 4K 全景严禁盲目定 30 fps 目标（必掉帧）；<strong>应锁定 <code>25 fps</code>（40 ms 周期）</strong> 或降为双路 2K@30fps，确保 100% 零抖动</td>
+          </tr>
+          <tr>
+            <td><strong>CPU 软拼 vs 硬件 <code>rkfec + rkavsp</code>（5.2–5.3 节）</strong></td>
+            <td><code>2240×720</code> CPU 软拼耗时 <code>48.76 ms</code>（20 fps、单核满载 100%）；硬件 <code>rkfec</code> 实测主频 <code>500 MHz</code>（IRQ 130）+ <code>rkavsp</code>（IRQ 128/129）</td>
+            <td>CPU 绝对无法承担 4K 实时拼接；必须打开 <code>CONFIG_VIDEO_ROCKCHIP_FEC/AVSP</code>，让 CPU 专心处理 RTSP 协议栈与控制面</td>
+          </tr>
+          <tr>
+            <td><strong>硬件 MPP H.265 编码（5.3 节）</strong></td>
+            <td><code>2240×720</code> 编码延迟仅 <strong><code>6 ms</code></strong>，吞吐 <strong><code>100.19 fps</code></strong>，<code>12 MiB → 177 KB</code>（68× 压缩），PSNR <code>46.5 dB</code>，<code>VENC/s = 50 IRQ/s</code></td>
+            <td><code>rkvenc</code> 性能裕量极其充沛，同时跑主码流 + 子码流 + 抓拍毫无压力</td>
+          </tr>
+          <tr>
+            <td><strong>内存与 CMA/DMABUF 占用（7.4–7.5 节）</strong></td>
+            <td>板载 CMA 总量 <code>48 MiB</code>（49152 KiB）；多流实测 <code>DMABUF_P95 = 37 MiB</code>，<code>Peak = 97 MiB</code>（主要走系统页分配 + IOMMU 映射）</td>
+            <td>RV1126B 的 ISP/FEC/AVSP/VENC/NPU 均挂接了独立硬件 IOMMU，DMABUF 可用非连续页分配，但仍需严格控制 <code>u32FrameBufCnt = 3~4</code>，防止 1 GiB 内存下 OOM</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="callout ok">
+        <strong>第五篇全篇工程闭环</strong>：至此，我们已经走通了“双摄离线标定数学模型（5.1）→ 自研 C 代码实跑柱面 Mesh LUT + 增益补偿与羽化（5.2）→ 现场排坑编译 <code>video_rkavsp.ko / video_rkfec.ko</code> 点亮硬件并实测 MPP H.265（5.3）→ 重影/色差/对齐排错矩阵（5.4）→ FSIN 同步、四摄与 RKNPU 扩展（5.5）→ 全景多路分流与零拷贝带宽预算（5.6）”的完整工业闭环。
+      </div>
+
+      <h2 id="sec-5">5. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：为什么 RV1126B 上 <code>DMABUF_Peak</code> 实测达到 <code>97 MiB</code>，却远大于内核 <code>CMA_Total = 48 MiB</code>，而且系统没有报内存分配失败？</summary>
+        <div class="qa-body">
+          因为 RV1126B 的 <code>rkisp</code>、<code>rkfec</code>（IOMMU Group 5）、<code>rkavsp</code>（IOMMU Group 6）、<code>rkvenc</code> 与 <code>rknpu</code> 全部配备了独立的硬件 <strong>IOMMU（MMU）</strong>。挂载 IOMMU 的设备申请 DMABUF 时，不需要从 <code>CMA</code> 里切出物理连续的大块内存，内核直接通过散列表（Scatter-Gather List）分配离散的 4 KB 物理页，再由 IOMMU 映射成设备视角的连续 IOVA 地址即可，因此总 DMABUF 容量不受 48 MiB CMA 上限限制。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：在配置 <code>AVS_CHN_ATTR_S</code> 时，如果把 <code>u32FrameBufCnt</code> 设成 <code>1</code> 或 <code>2</code>，会发生什么现象？设成 <code>12</code> 又有什么坏处？</summary>
+        <div class="qa-body">
+          设为 <code>1</code> 或 <code>2</code> 时，一旦下游 <code>VENC</code> 遇到 I 帧复杂度突增（编码耗时从 6 ms 涨到 18 ms），AVS 硬件写下一帧时找不到空闲缓冲，被迫丢帧或阻塞整条管线；设为 <code>12</code> 则不仅在 4K 全景下白白吃掉 <code>12 × 8.3 MB ≈ 100 MiB</code> 宝贵内存，还会导致队列堆积、端到端推流延迟暴增数百毫秒。工程经验值固定为 <strong><code>3~4</code> 帧</strong>（若仅 <code>SYS_Bind</code> 零拷贝且 <code>u32Depth = 0</code>，取 <code>3</code> 帧即可实现延迟与防抖的最佳平衡）。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q3：如果要把 RV1126B 双摄 4K 全景做成一个“7×24 小时零掉帧、低延迟”的量产配置，你会怎么定输入帧率、AVS 缓冲压缩和编码流分配？</summary>
+        <div class="qa-body">
+          ① 依据 7.5 节 <code>18.94 ms</code> 单帧 ISP 实测，把双摄 4K 输入锁定为 <strong><code>25 fps</code></strong>（40 ms 周期 &gt; 37.88 ms 双路串行耗时），彻底杜绝 CAM1 抢核掉帧；② 打开 <code>CONFIG_VIDEO_ROCKCHIP_FEC/AVSP</code> 与硬件 <code>FSIN</code> 同步，<code>AVS_CHN0</code> 开启 <code>COMPRESS_MODE_AFBC_16x16</code> 零拷贝直连 <code>VENC0</code>（H.265 主码流）；③ <code>AVS_CHN1</code> 输出 <code>1280×480 NV12</code> 同时直连 <code>VENC1</code>（RTSP 预览）与 <code>RKNPU</code>（<code>u32Depth = 1</code>），全程零 CPU 像素拷贝，并通过 <code>FrameScope v1.1</code> 持续巡检 DMC 频点与尾延迟。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="05-05-进阶-FSIN同步与多摄扩展.html">← 上一节：5.5 [进阶] 双摄硬件同步（FSIN）、四摄扩展与 NPU 协同</a>
+        <a href="../index.html">返回目录总览（后续进入第六篇 DMC/音频 或 第八篇 内核裁剪） →</a>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>

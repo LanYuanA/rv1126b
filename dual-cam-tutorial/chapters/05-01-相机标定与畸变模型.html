@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>5.1 相机内参/外参、畸变模型与双目离线标定实战 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第五篇 · 双摄全景拼接 AVS</div>
+        <a class="nav-link active" href="05-01-相机标定与畸变模型.html"><span>5.1 相机标定与畸变模型</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="05-02-MeshLUT投影与接缝羽化.html"><span>5.2 Mesh LUT、投影与羽化</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="05-03-AVS硬件管线与RTSP推流.html"><span>5.3 AVS 硬件管线与 RTSP 推流</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="05-04-全景拼接排错专题.html"><span>5.4 重影、色差与不同步排错</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="05-05-进阶-FSIN同步与多摄扩展.html"><span>5.5 [进阶] FSIN 同步与多摄扩展</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="05-06-进阶-全景多路分流与零拷贝.html"><span>5.6 [进阶] 全景多路分流与零拷贝</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. 为什么不能把两张图直接左右拼在一起？</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 针孔成像模型：内参 K 与双目外参 [R|t]</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 镜头畸变模型（Brown-Conrady 与鱼眼等距模型）</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 回归 SDK：Rockchip AVS 离线标定文件结构剖析</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 双摄离线标定采集流程与精度验收标准</span></a>
+        <a class="nav-link" href="#sec-6"><span>6. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第五篇：双摄实时全景拼接（AVS 全流程）与无屏 RTSP 推流 / <strong>5.1 相机内参/外参、畸变模型与双目离线标定实战</strong>
+      </div>
+
+      <section class="hero">
+        <h1>5.1 相机内参/外参、畸变模型与双目离线标定实战</h1>
+        <p>
+          双摄实时全景拼接绝不是把左目和右目的画面简单左右并排（Side-by-Side）：广角镜头自带严重桶形畸变、两颗模组在机械支架上存在不可避免的毫米级平移与角度偏斜（Yaw/Pitch/Roll），直接并排只会在接缝处出现断裂、错位和重影。真正的工业级全景方案遵循<strong>“离线标定（Calibration）→ 几何校正与投影（Mesh LUT）→ 亮度均衡与多频带羽化（Blending）”</strong>三部曲。本节打牢相机几何成像数学底座，并对照 RV1126B SDK <code>external/avs/avs_calib/</code> 拆解双摄标定文件结构与实操采集规范。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">针孔内参 K (fx, fy, cx, cy)</span>
+          <span class="hero-tag">双目外参 R/t (Yaw/Pitch/Roll)</span>
+          <span class="hero-tag">径向畸变 k1/k2/k3 · 切向 p1/p2</span>
+          <span class="hero-tag">SDK：external/avs/avs_calib/</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 为什么简单的左右并排不是全景拼接？</h2>
+      <div class="diagram-box">
+        <svg viewBox="0 0 900 185" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 11.5px;">
+          <defs>
+            <marker id="arr51" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
+            </marker>
+          </defs>
+          <rect x="12" y="16" width="200" height="150" rx="8" fill="#fffbeb" stroke="#d97706"/>
+          <text x="112" y="40" text-anchor="middle" font-weight="bold" fill="#92400e">① 离线标定 (Offline)</text>
+          <text x="112" y="66" text-anchor="middle" fill="#475569">棋盘格 / 标定室采集</text>
+          <text x="112" y="88" text-anchor="middle" fill="#475569">求解单目内参 K + 畸变 D</text>
+          <text x="112" y="110" text-anchor="middle" fill="#475569">求解双目相对位姿 [R | t]</text>
+          <text x="112" y="136" text-anchor="middle" fill="#b45309">输出 calib_file.xml / .pto</text>
+
+          <rect x="242" y="16" width="205" height="150" rx="8" fill="#eff6ff" stroke="#3b82f6"/>
+          <text x="344" y="40" text-anchor="middle" font-weight="bold" fill="#1e3a8a">② 生成几何网格表 (Mesh LUT)</text>
+          <text x="344" y="66" text-anchor="middle" fill="#475569">去畸变 + 柱面/球面投影</text>
+          <text x="344" y="88" text-anchor="middle" fill="#475569">统一映射到全景画布坐标</text>
+          <text x="344" y="110" text-anchor="middle" fill="#475569">压缩为稀疏步长 16/32px 网格</text>
+          <text x="344" y="136" text-anchor="middle" fill="#1d4ed8">输出 middle_lut / final_lut</text>
+
+          <rect x="477" y="16" width="205" height="150" rx="8" fill="#ecfdf5" stroke="#10b981" stroke-width="1.5"/>
+          <text x="579" y="40" text-anchor="middle" font-weight="bold" fill="#065f46">③ 实时硬件重映射与融合</text>
+          <text x="579" y="66" text-anchor="middle" fill="#475569">rkfec：双线/双三次 LUT 查表</text>
+          <text x="579" y="88" text-anchor="middle" fill="#475569">rkavsp：多频带金字塔羽化</text>
+          <text x="579" y="110" text-anchor="middle" fill="#475569">自动增益补偿消除明暗接缝</text>
+          <text x="579" y="136" text-anchor="middle" fill="#047857">零 CPU 搬运输出全景 NV12</text>
+
+          <rect x="712" y="16" width="176" height="150" rx="8" fill="#f5f3ff" stroke="#7c3aed"/>
+          <text x="800" y="40" text-anchor="middle" font-weight="bold" fill="#5b21b6">④ 编码与无屏推流</text>
+          <text x="800" y="68" text-anchor="middle" fill="#475569">MPP 硬件 H.264/H.265</text>
+          <text x="800" y="92" text-anchor="middle" fill="#475569">GStreamer / RTSP 推流</text>
+          <text x="800" y="116" text-anchor="middle" fill="#475569">FrameScope 实时监控</text>
+          <text x="800" y="140" text-anchor="middle" fill="#6d28d9">PC/手机 VLC 实时观看</text>
+
+          <line x1="212" y1="91" x2="240" y2="91" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr51)"/>
+          <line x1="447" y1="91" x2="475" y2="91" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr51)"/>
+          <line x1="682" y1="91" x2="710" y2="91" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr51)"/>
+        </svg>
+      </div>
+      <p>
+        直接并排会同时踩中三大物理失真：① <strong>几何弯曲失真</strong>：广角镜头边缘直线变成弧线，两张弧边根本接不上；② <strong>安装姿态误差</strong>：哪怕螺丝拧歪 1.5°（Pitch/Roll 偏斜），在 3840 像素宽的 4K 画面边缘就会错位超过 <strong>50 个像素</strong>；③ <strong>视差（Parallax）</strong>：两颗镜头光心相距基线距离 <i>B</i>（通常 4~8 cm），因此必须在设计拼接距离（如 <code>fDistance = 5.0 m</code>）处严格对齐重合带。
+      </p>
+
+      <h2 id="sec-2">2. 针孔成像几何：世界坐标 → 相机坐标 → 像素坐标</h2>
+      <p>空间中任意一个三维物点 <code>P_w = (X_w, Y_w, Z_w)</code> 投影到 IMX415 传感器像素 <code>(u, v)</code>，严格经过两级线性变换：</p>
+      <ol>
+        <li><strong>外参变换（Extrinsics <code>[R | t]</code>，刚体 6 自由度）</strong>：将世界坐标系旋转（3×3 正交旋转矩阵 <code>R</code>，对应 <code>Yaw / Pitch / Roll</code> 三个欧拉角）并平移（3×1 向量 <code>t</code>）到当前相机光心坐标系：<code>P_c = R · P_w + t</code>。在双摄拼接中，通常把左目（CAM0）或两目中垂线设为参考坐标系，右目（CAM1）的 <code>R_10</code> 与 <code>t_10</code> 描述了两颗模组在支架上的精确相对位姿。</li>
+        <li><strong>内参变换（Intrinsics <code>K</code>，只与单颗镜头+传感器绑定）</strong>：将归一化相机坐标 <code>(x_n, y_n) = (X_c/Z_c, Y_c/Z_c)</code> 映射到像素平面：
+          <ul>
+            <li><code>u = f_x · x_n + c_x</code>，<code>v = f_y · y_n + c_y</code></li>
+            <li>其中 <code>f_x, f_y</code> 为以像素为单位的等效焦距（与物理焦距和 IMX415 像元尺寸 <code>1.45 μm</code> 直接挂钩），<code>(c_x, c_y)</code> 为主点（光轴打在传感器上的真实像素中心，通常接近 <code>(W/2, H/2)</code> 但因装配公差常偏离几十像素）。</li>
+          </ul>
+        </li>
+      </ol>
+
+      <h2 id="sec-3">3. 镜头畸变模型：为什么广角画面边缘会变弯？</h2>
+      <p>真实玻璃/塑料非球面镜片并非理想针孔，光线离光轴越远（半径 <code>r² = x_n² + y_n²</code> 越大），折射偏移越严重。嵌入式视觉最常用两套畸变模型：</p>
+      <table>
+        <thead>
+          <tr><th>畸变模型</th><th>适用视场角 (FOV)</th><th>数学表达（理想坐标 → 实际畸变坐标）</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Brown-Conrady 多项式模型</strong><br/>（OpenCV 标准 / 普通广角）</td>
+            <td>FOV &lt; 120°（本板常规双摄 IMX415 主力模型）</td>
+            <td>
+              <strong>径向畸变（桶形/枕形）</strong>：<code>k1, k2, k3</code>，缩放因子 <code>1 + k1·r² + k2·r⁴ + k3·r⁶</code><br/>
+              <strong>切向畸变（镜片与 CMOS 不平行）</strong>：<code>p1, p2</code><br/>
+              <code>x_d = x_n(1 + k1·r² + k2·r⁴) + 2p1·x_n·y_n + p2(r² + 2x_n²)</code>
+            </td>
+          </tr>
+          <tr>
+            <td><strong>Kannala-Brandt 鱼眼模型</strong><br/>（等距投影）</td>
+            <td>FOV 140°~220°（超广角/双目 360° 全景）</td>
+            <td>用入射角 <code>θ = atan(r)</code> 展开：<code>θ_d = θ(1 + k1·θ² + k2·θ⁴ + k3·θ⁶ + k4·θ⁸)</code>，避免 <code>tan(θ)</code> 在 90° 处发散。</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2 id="sec-4">4. 回归 SDK：Rockchip AVS 离线标定资产与 API 契约</h2>
+      <p>
+        查看本地 SDK 的 <code>external/avs/avs_calib/</code> 目录，原厂支持两种标准标定输入格式：<strong>PTGui/Hugin <code>.pto</code> 工程文件</strong>（适合人工/半自动双目特征点标定，如 <code>1_6x_pos_calib_file.pto</code>）与 <strong>Rockchip 专有 XML 标定文件</strong>（如 <code>rk_3_camera_result.xml</code>，由标定工具自动导出）。在 <code>external/avs/lib/rk_algo_avs_tool_api_v2.h</code> 中，标定文件进入 AVS 引擎的标准调用链非常清晰：
+      </p>
+      <div class="code-header">
+        <span>external/avs/lib/rk_algo_avs_tool_api_v2.h（L47–54：从标定文件到硬件 LUT 的核心三段 API）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* ① 离线初始化：解析 calib_file.xml / .pto -&gt; 生成中间表 middle_lut -&gt; 转为硬件最终查表 final_lut */
+int32_t RKALGO_AVS_V2_Init(RKALGO_AVS_V2_CTX_S *pstAvsV2Ctx,
+                           RKALGO_AVS_V2_INIT_S *pstAvsV2Init);
+
+/* ② 实时逐帧拼接：驱动硬件/GPU 按 final_lut 完成重映射与多频带融合 */
+int32_t RKALGO_AVS_V2_Process(RKALGO_AVS_V2_CTX_S *pstAvsV2Ctx,
+                              RKALGO_AVS_V2_PROCESS_S *pstAvsV2Process);
+
+/* ③ 释放 LUT 内存与硬件上下文 */
+int32_t RKALGO_AVS_V2_DeInit(RKALGO_AVS_V2_CTX_S *pstAvsV2Ctx);</code></pre>
+      <div class="callout info">
+        <strong>关键组件、输入输出与工程加速技巧解析</strong>
+        <ul>
+          <li><strong>三阶段数据转换</strong>：<code>calib_file (.xml/.pto)</code> 体积只有几 KB，但现场启动时实时反算 4K 级别的 <code>final_lut</code> 需要几百毫秒到数秒（这就是 SDK <code>external/avs/avs_mesh/2x/multiBand_5088x1520/</code> 预存离线 Mesh 文件的原因——量产设备直接加载预生成 Mesh，冷启动时间压缩到几十毫秒！）；</li>
+          <li><strong><code>fDistance</code>（标定拼接物距）的物理意义</strong>：在 5.3 节 <code>simple_vi_bind_avs_bind_venc.c</code> L548 中可以看到 <code>stAvsGrpAttr.stOutAttr.fDistance = 5.0</code>（单位：米）。双目因存在基线视差，不可能在 0.5 米和 50 米处同时零重影——<code>fDistance</code> 决定了把两路画面精确对齐在“离镜头几米远的球面/柱面”上（室内场景常设 2~3 m，室外安防/车载常设 5~10 m）。</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-5">5. 动手指南：双摄离线标定采集的 5 条硬核验收标准</h2>
+      <ol>
+        <li><strong>支架机械必须先锁死</strong>：标定前给双摄模组底座点防松胶固定，任何微小的支架松动都会让之前标定的外参 <code>[R|t]</code> 彻底失效；</li>
+        <li><strong>视场重叠区（Overlap）预留 15%~25%</strong>：两颗 IMX415 水平张角之间必须保证 <code>15%~25%</code> 的公共重叠带（例如 1280 宽下约 200~320 px），重叠太窄无法做平滑羽化且特征点不足，太宽则浪费有效全景视野；</li>
+        <li><strong>单目内参采图覆盖四角</strong>：拍张正友棋盘格（如 9×6 内角点）时，棋盘格必须覆盖画面中心、四条边以及四个角落（共 15~25 组不同倾角），只拍画面中心算出的 <code>k1/k2</code> 边缘会严重发散；</li>
+        <li><strong>重投影误差（Reprojection Error）红线</strong>：单目标定平均重投影误差应 <strong>&lt; 0.3~0.5 像素</strong>；双目联合标定误差应 <strong>&lt; 0.8 像素</strong>，超标必须剔除模糊帧重新标定；</li>
+        <li><strong>拼接距离处做静态竖直线验收</strong>：在目标物距（如 3~5 米）处放一根醒目的垂直标杆横跨接缝带，肉眼与像素网格核对接缝处无上下断层、无双影。</li>
+      </ol>
+
+      <h2 id="sec-6">6. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：为什么双目全景拼接必须指定一个拼接物距 <code>fDistance</code>（如 5.0 m），能不能做到从 0.3 米到无穷远全部零重影？</summary>
+        <div class="qa-body">
+          物理光学上不可能。只要两颗镜头的光心不重合（存在非零物理基线距离 <i>B</i>），不同深度的物体在左右目成像中的水平视差（<code>d = f · B / Z</code>）就必然随深度 <code>Z</code> 反比变化。静态 Mesh LUT 只能在设定的目标物距 <code>Z = fDistance</code> 处使左右投影严格重合；距离目标物距越近的物体视差越大，需要靠动态最佳缝合线（Seam Finding）或缩小双目物理间距来缓解重影。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：标定得到的内参 <code>K</code>、畸变系数 <code>D</code> 和外参 <code>[R|t]</code>，如果把镜头焦距拧了一下或者拆下模组重装，哪几个参数会失效？</summary>
+        <div class="qa-body">
+          拧动调焦环会直接改变等效焦距 <code>f_x, f_y</code> 与主点、畸变分布，导致<strong>内参 <code>K</code> 与畸变 <code>D</code> 全部失效</strong>；拆下模组重装支架即使不碰镜头，安装角度也会产生微小偏差，导致<strong>外参 <code>[R|t]</code> 失效</strong>。因此工业双摄模组量产时必须先定焦锁死，再整机过标定站逐台写入机身唯一标定文件。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="07-05-双摄满载带宽与尾延迟破案.html">← 上一篇：7.5 双摄满载性能剖析（FrameScope）</a>
+        <a href="05-02-MeshLUT投影与接缝羽化.html">下一节：5.2 几何校正 Mesh LUT、柱面投影与接缝羽化实战 →</a>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>

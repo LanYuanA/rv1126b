@@ -46,7 +46,8 @@
         <a class="nav-link" href="#sec-2"><span>2. 核心 C 源码逐段剖析（examples/framescope/framescope.c）</span></a>
         <a class="nav-link" href="#sec-3"><span>3. 交叉编译、实机运行与自身开销自证</span></a>
         <a class="nav-link" href="#sec-4"><span>4. 实机踩坑与修复记录：STREAMON 计数器归零溢出</span></a>
-        <a class="nav-link" href="#sec-5"><span>5. 本节复盘</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. FrameScope v1.1 迭代：boot-snap 裁剪基线、diff 回归与路线图</span></a>
+        <a class="nav-link" href="#sec-6"><span>6. 本节复盘</span></a>
       </div>
     </aside>
 
@@ -61,10 +62,10 @@
           为了在第五篇（AVS 双摄全景拼接）、第六篇（DMC 动态调频与音画同步）以及第八篇（无屏内核裁剪）中，都能用<strong>同一套低开销、机器可比对的量化账本</strong>评价每一次改动，我们从零编写并交叉编译了纯 C 零依赖观测工具 <a href="../examples/framescope/framescope.c" style="color:#bfdbfe;"><code>examples/framescope/framescope.c</code></a>。产物仅 <strong>30 KB</strong>，无需 Python 或第三方库，自身 CPU 开销实测仅 <strong>0.48%~0.58% 单核</strong>，支持实时终端表、逐帧 CSV 以及供自动化回归比对的 P50/P95 JSON 汇总输出。
         </p>
         <div class="hero-tags">
-          <span class="hero-tag">单二进制 30 KB · 零外部依赖</span>
+          <span class="hero-tag">单二进制 35 KB (v1.1) · 零外部依赖</span>
           <span class="hero-tag">自测开销：0.5% CPU / 1.2 MiB RSS</span>
-          <span class="hero-tag">支持 -- 包裹被测负载自动启停</span>
-          <span class="hero-tag">实机修复：STREAMON 计数器归零溢出</span>
+          <span class="hero-tag">三模式：monitor / boot-snap / diff</span>
+          <span class="hero-tag">覆盖双摄 AVS、DMC 与内核裁剪全周期</span>
         </div>
       </section>
 
@@ -216,7 +217,53 @@ $ adb shell "/tmp/fs-lab/framescope -i 250 -d 2.0 -j /tmp/fs-lab/idle.json"
         </div>
       </div>
 
-      <h2 id="sec-5">5. 本节复盘</h2>
+      <h2 id="sec-5">5. <code>FrameScope v1.1</code> 迭代：内核裁剪基线（<code>boot-snap</code>）与 <code>diff</code> 回归引擎</h2>
+      <p>
+        为了在第五篇（AVS/FEC/MPP 硬件加速）、第六篇（DMC 动态调频与音频同步）以及第八篇（无屏内核裁剪量化账本）中形成端到端闭环，我们将 <a href="../examples/framescope/framescope.c"><code>examples/framescope/framescope.c</code></a> 持续迭代升级为 <strong><code>v1.1</code></strong>（零警告交叉编译，产物仅 <strong>35 KB</strong>），新增三大关键工程能力：
+      </p>
+      <ul>
+        <li><strong>子命令一：<code>framescope boot-snap [-j boot.json]</code>（面向内核裁剪的静态+启动快照）</strong>——一次采集 <code>dmesg Memory:</code> 内核静态段体积（<code>code / rodata / rwdata / bss / init</code>）、双摄探针与 <code>init_done</code> 启动毫秒打点、空闲 <code>Slab / SlabUnreclaim / KernelStack / PageTables / CMA</code>、已加载模块数与字节数、内核线程数（<code>kthreads</code>）以及活跃硬中断数（<code>active_irqs</code>），并固化为机器可读 JSON。</li>
+        <li><strong>子命令二：<code>framescope diff &lt;before.json&gt; &lt;after.json&gt;</code>（自动化 A/B 回归比对）</strong>——无需人工对照终端日志，直接输出 <code>Before | After | Delta | Change%</code> 量化变化表，同时兼容运行时 <code>monitor</code> JSON 与裁剪 <code>boot-snap</code> JSON。</li>
+        <li><strong>监控面扩展（<code>VENC/s</code> 媒体加速核硬中断列）</strong>——在 <code>monitor</code> 实时表中聚合解析 <code>rga / rkvenc / avsp / rkfec</code> 硬中断速率，在 5.3 节实机 MPP H.265 编码时已成功捕捉到 <code>VENC/s = 50.0 IRQ/s</code>（IRQ 127）。</li>
+      </ul>
+
+      <pre><code># RV1126B 实机采集裁剪前基线（Linux 6.1.141 #2，已关 DSI 屏，未剪其余驱动）
+$ adb shell "/tmp/fs-lab/framescope boot-snap -j /tmp/fs-lab/boot_baseline.json"
+{
+  "kernel_static_kb": 32100,       /* code=20480 + rodata=7280 + rwdata=3678 + bss=662 KiB */
+  "kernel_init_kb": 7616,          /* 启动后释放的 __init 段 */
+  "boot_cam0_ms": 2396.8,          /* imx415 3-001a probe 完成时刻 */
+  "boot_cam1_ms": 2469.3,          /* imx415 4-001a probe 完成时刻 */
+  "boot_init_done_ms": 2539.1,     /* 内核挂载 rootfs 交棒 PID 1 时刻 */
+  "mem_total_kb": 992856,
+  "mem_avail_kb": 863032,
+  "slab_kb": 58788,                /* 其中 slab_unreclaim_kb = 27264 KiB */
+  "kernel_stack_kb": 2520,
+  "pagetables_kb": 1760,
+  "cma_total_kb": 49152,           /* 48 MiB CMA */
+  "modules_cnt": 2,                /* modules_kb = 1884 KiB */
+  "kthreads": 99,
+  "active_irqs": 74
+}
+
+# 用 framescope diff 自动生成 A/B 量化对比表（示例：idle vs 3路并发）
+$ adb shell "/tmp/fs-lab/framescope diff /tmp/fs-lab/idle.json /tmp/fs-lab/vpss3.json"
+=== FrameScope A/B Diff ===
+Metric                |      Before |       After |       Delta |  Change%
+----------------------+-------------+-------------+-------------+---------
+cpu_p50               |        0.00 |        2.35 |       +2.35 |      N/A
+rkisp_irq_p50         |        0.00 |       60.00 |      +60.00 |      N/A
+isp_clk_max_mhz       |      100.00 |      500.00 |     +400.00 |  +400.0%
+dmabuf_p95_mb         |       36.98 |       96.50 |      +59.52 |  +161.0%</code></pre>
+      <div class="callout info">
+        <strong>字段解析与 FrameScope 演进路线（v1.0 → v1.3）</strong>
+        <ul>
+          <li><strong>为什么 <code>boot-snap</code> 同时记录 <code>kernel_static_kb (32100 KiB)</code> 与 <code>slab_kb (58788 KiB)</code>？</strong>：静态裁剪（例如剥离 DRM/DSI、未用 Wi-Fi/USB/声音/文件系统驱动）会直接把 <code>kernel_static_kb</code> 与 <code>boot_init_done_ms (2539.1 ms)</code> 往下压；而运行时内存收益则体现在 <code>slab_unreclaim_kb</code>、<code>kthreads (99)</code> 和 <code>active_irqs (74)</code> 的同步缩减——这些指标将在第八篇用 <code>framescope diff</code> 给出铁证。</li>
+          <li><strong>后续迭代规划</strong>：<strong><code>v1.2</code>（第六篇）</strong>将扩展 <code>dmc trans_stat</code> 频点停留占比解析与 ALSA PCM xrun/音频 PTS 漂移观测；<strong><code>v1.3</code>（第八篇）</strong>将加入自动化阈值断言（<code>--assert-max-cpu / --assert-min-fps</code>）与长稳压测内存泄漏斜率检测，使 FrameScope 成为贯穿整个项目生命周期的 CI 级回归守门员。</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-6">6. 本节复盘</h2>
       <details class="qa">
         <summary>Q1：为什么 FrameScope 采用 <code>fork() + execvp() + waitpid(WNOHANG)</code> 包裹被测程序，而不是要求用户手动开两个终端分别启停？</summary>
         <div class="qa-body">

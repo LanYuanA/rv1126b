@@ -73,12 +73,12 @@
 
       <div class="nav-group">
         <div class="nav-group-title">第五篇 · 双摄全景拼接 AVS</div>
-        <a class="nav-link disabled" href="#part5"><span>5.1 相机标定与畸变模型</span><span class="status-dot todo"></span></a>
-        <a class="nav-link disabled" href="#part5"><span>5.2 Mesh LUT、投影与羽化</span><span class="status-dot todo"></span></a>
-        <a class="nav-link disabled" href="#part5"><span>5.3 AVS 硬件管线与 RTSP 推流</span><span class="status-dot todo"></span></a>
-        <a class="nav-link disabled" href="#part5"><span>5.4 重影、色差与不同步排错</span><span class="status-dot todo"></span></a>
-        <a class="nav-link disabled" href="#part5"><span>5.5 [进阶] FSIN 同步与多摄扩展</span><span class="status-dot todo"></span></a>
-        <a class="nav-link disabled" href="#part5"><span>5.6 [进阶] 全景多路分流与零拷贝</span><span class="status-dot todo"></span></a>
+        <a class="nav-link" href="chapters/05-01-相机标定与畸变模型.html"><span>5.1 相机标定与畸变模型</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/05-02-MeshLUT投影与接缝羽化.html"><span>5.2 Mesh LUT、投影与羽化</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/05-03-AVS硬件管线与RTSP推流.html"><span>5.3 AVS 硬件管线与 RTSP 推流</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/05-04-全景拼接排错专题.html"><span>5.4 重影、色差与不同步排错</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/05-05-进阶-FSIN同步与多摄扩展.html"><span>5.5 [进阶] FSIN 同步与多摄扩展</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/05-06-进阶-全景多路分流与零拷贝.html"><span>5.6 [进阶] 全景多路分流与零拷贝</span><span class="status-dot done"></span></a>
       </div>
 
       <div class="nav-group">
@@ -127,8 +127,8 @@
         </div>
         <div class="stat-card">
           <div class="stat-label">撰写进度</div>
-          <div class="stat-value">26 / 38 节</div>
-          <div class="stat-sub">第一至四篇 + 第七篇（FrameScope 观测工具）全部完成并实机验证</div>
+          <div class="stat-value">32 / 38 节</div>
+          <div class="stat-sub">第一至五篇 + 第七篇（FrameScope v1.1）全部完成并实机验证</div>
         </div>
         <div class="stat-card">
           <div class="stat-label">板端验证基线</div>
@@ -431,51 +431,51 @@
       <section class="part-card" id="part5">
         <div class="part-header">
           <h3 class="part-title">第五篇：双摄实时全景拼接（AVS 全流程）与无屏 RTSP 推流</h3>
-          <span class="badge todo">待开始</span>
+          <span class="badge done">已完成</span>
         </div>
-        <p class="part-desc">完整实现离线标定、几何校正、投影合成与接缝羽化的硬件实时全景，并拓展双摄硬件同步与全景多路分流提高节。</p>
+        <p class="part-desc">完整打通离线标定数学模型、自研柱面 Mesh LUT 与增益补偿羽化、实编 video_rkavsp/rkfec 点亮硬件、MPP H.265 编码与 RTSP 推流，并深入排错矩阵、FSIN 同步、四摄/NPU 与零拷贝多路分流。</p>
         <ul class="lesson-list">
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">5.1 相机内参/外参、畸变模型与离线标定实战</span>
-              <span class="lesson-meta">源码入口：external/avs/avs_calib/ · 标定板采集、径向/切向畸变与双目外参标定文件生成</span>
+              <a class="lesson-name" href="chapters/05-01-相机标定与畸变模型.html" style="text-decoration:none;color:var(--accent);">5.1 相机内参/外参、畸变模型与离线标定实战 →</a>
+              <span class="lesson-meta">要点：针孔内外参 [K, R|t]、Brown-Conrady/鱼眼畸变模型、Rockchip calib_file.xml 与双目重投影误差</span>
             </div>
-            <span class="badge todo">未开始</span>
+            <span class="badge done">已完成</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">5.2 几何校正 Mesh LUT、柱面/球面投影与接缝羽化（Blending）</span>
-              <span class="lesson-meta">源码入口：external/avs/avs_mesh/ · middle_lut/ · 查找表重映射与多频带融合原理</span>
+              <a class="lesson-name" href="chapters/05-02-MeshLUT投影与接缝羽化.html" style="text-decoration:none;color:var(--accent);">5.2 几何校正 Mesh LUT、柱面投影与接缝羽化（Blending） →</a>
+              <span class="lesson-meta">实机实编：dual_pano_stitch.c 柱面 Q12.4 LUT，接缝亮度差 11.65→0.23，CPU 软拼 48.76 ms/帧实证</span>
             </div>
-            <span class="badge todo">未开始</span>
+            <span class="badge done">已完成</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">5.3 Rockchip AVS 硬件管线（&amp;rkavsp / &amp;rkfec）与 RTSP 实时推流</span>
-              <span class="lesson-meta">源码入口：external/samples/simple_test/simple_vi_bind_avs_bind_venc.c · PC 端实时拉流验证</span>
+              <a class="lesson-name" href="chapters/05-03-AVS硬件管线与RTSP推流.html" style="text-decoration:none;color:var(--accent);">5.3 Rockchip AVS/FEC 硬件管线点亮与无屏 RTSP 推流 →</a>
+              <span class="lesson-meta">实机排坑：编出 video_rkavsp.ko/video_rkfec.ko 点亮 /dev/rockchip_avsp；MPP H.265 6ms/100fps 实测</span>
             </div>
-            <span class="badge todo">未开始</span>
+            <span class="badge done">已完成</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">5.4 拼接质量排错专题：重影、接缝色差与帧不同步定位</span>
-              <span class="lesson-meta">方法：区分标定误差、时间不同步、重叠区不足与 3A 色温不一致的分层排错流程</span>
+              <a class="lesson-name" href="chapters/05-04-全景拼接排错专题.html" style="text-decoration:none;color:var(--accent);">5.4 拼接质量排错专题：重影、色差与帧不同步定位 →</a>
+              <span class="lesson-meta">实证：三因重影解耦（31.8 ms 帧偏斜 vs 视差 vs 标定）、CamGroup+LSC+增益补偿、16px stride 与绿边根因</span>
             </div>
-            <span class="badge todo">未开始</span>
+            <span class="badge done">已完成</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">5.5 双摄硬件同步（FSIN/Sync）、四摄扩展与双目 NPU 联动 <span class="badge adv">进阶</span></span>
-              <span class="lesson-meta">要点：软件时间戳对齐局限 vs 硬件主从同步、四摄 DPHY 拆分（参考 evb-4x-cam.dtsi）、RKNPU 接入思路</span>
+              <a class="lesson-name" href="chapters/05-05-进阶-FSIN同步与多摄扩展.html" style="text-decoration:none;color:var(--accent);">5.5 双摄硬件同步（FSIN）、四摄扩展与 NPU 协同 → <span class="badge adv">进阶</span></a>
+              <span class="lesson-meta">源码：imx415.c XMSTA vs rkmodule_sync_mode/rkcif 仲裁、4×2-lane D-PHY 拆分预算、RKNPU 800 MHz 零拷贝</span>
             </div>
-            <span class="badge todo">未开始</span>
+            <span class="badge done">已完成</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <span class="lesson-name">5.6 双摄全景多路分流与零拷贝带宽优化 <span class="badge adv">进阶</span></span>
-              <span class="lesson-meta">要点：AVS 输出经 VPSS/VENC 拆分为高码率全景录像 + 低码率 RTSP 预览 + 抓拍，分析 DMA-BUF 共享与背压</span>
+              <a class="lesson-name" href="chapters/05-06-进阶-全景多路分流与零拷贝.html" style="text-decoration:none;color:var(--accent);">5.6 全景多路分流、DMABUF 零拷贝与 DDR 带宽核算 → <span class="badge adv">进阶</span></a>
+              <span class="lesson-meta">源码：AVS Chn0+Chn1 双通道绑定与 AFBC_16x16，联动 FrameScope v1.1 制定 25 fps 零抖动带宽账本</span>
             </div>
-            <span class="badge todo">未开始</span>
+            <span class="badge done">已完成</span>
           </li>
         </ul>
       </section>
@@ -541,8 +541,8 @@
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <a class="lesson-name" href="chapters/07-04-自研内核观测工具FrameScope.html" style="text-decoration:none;color:var(--accent);">7.4 自主研发可复用内核观测工具（FrameScope） →</a>
-              <span class="lesson-meta">工程产出：examples/framescope/framescope.c（30 KB、0.5% CPU、CSV/JSON 账本，修复归零溢出）</span>
+              <a class="lesson-name" href="chapters/07-04-自研内核观测工具FrameScope.html" style="text-decoration:none;color:var(--accent);">7.4 自主研发可复用内核观测工具（FrameScope v1.1） →</a>
+              <span class="lesson-meta">工程产出：examples/framescope/framescope.c（35 KB、0.5% CPU、monitor + boot-snap + diff + VENC/AVSP IRQ）</span>
             </div>
             <span class="badge done">已完成</span>
           </li>
@@ -589,7 +589,7 @@
 
       <div class="footer">
         <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
-        <span>更新日期：2026-12-10（8 篇 38 节大纲定稿）</span>
+        <span>更新日期：2026-12-12（第一至五篇 + 第七篇 FrameScope v1.1 共 32/38 节实机验证完成）</span>
       </div>
     </main>
   </div>

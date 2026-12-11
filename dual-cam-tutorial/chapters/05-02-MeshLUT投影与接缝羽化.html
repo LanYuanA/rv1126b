@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>5.2 几何校正 Mesh LUT、柱面投影与接缝羽化实战 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第五篇 · 双摄全景拼接 AVS</div>
+        <a class="nav-link" href="05-01-相机标定与畸变模型.html"><span>5.1 相机标定与畸变模型</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="05-02-MeshLUT投影与接缝羽化.html"><span>5.2 Mesh LUT、投影与羽化</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="05-03-AVS硬件管线与RTSP推流.html"><span>5.3 AVS 硬件管线与 RTSP 推流</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="05-04-全景拼接排错专题.html"><span>5.4 重影、色差与不同步排错</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="05-05-进阶-FSIN同步与多摄扩展.html"><span>5.5 [进阶] FSIN 同步与多摄扩展</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="05-06-进阶-全景多路分流与零拷贝.html"><span>5.6 [进阶] 全景多路分流与零拷贝</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. 为什么要做反向查表（Backward Remap）与稀疏 Mesh？</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 柱面、球面与平面投影的工程取舍</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 接缝消除：重叠区增益补偿 + 余弦/多频带金字塔羽化</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 自编代码上板实测：dual_pano_stitch.c + FrameScope 数据</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第五篇：双摄实时全景拼接（AVS 全流程）与无屏 RTSP 推流 / <strong>5.2 几何校正 Mesh LUT、柱面投影与接缝羽化实战</strong>
+      </div>
+
+      <section class="hero">
+        <h1>5.2 几何校正 Mesh LUT、柱面投影与接缝羽化实战</h1>
+        <p>
+          拿到相机内参、畸变系数与双目外参后，如果在运行期对每个像素实时算 <code>atan/tan/cos</code> 和五次多项式，4 核 ARM CPU 跑 1 帧就要几百毫秒。工业全景引擎全部采用<strong>“离线预计算反向查找表（Mesh LUT）+ 运行期定点双线性插值 + 重叠带羽化融合”</strong>。本节不仅讲透反向查表与多频带金字塔羽化的数学原理，还直接编写交叉编译了真机全景拼接程序 <a href="../examples/dual_pano_stitch.c" style="color:#bfdbfe;"><code>examples/dual_pano_stitch.c</code></a>，在 RV1126B 实机上挂着 <strong>FrameScope v1.1</strong> 实测了圆柱投影 LUT 查表、接缝亮度差从 <code>11.65 → 0.23</code> 的真实收敛效果，以及 CPU 软拼（48.8 ms/帧）与专用硬件 AVS 加速的量化鸿沟！
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">反向查表 Backward Remap</span>
+          <span class="hero-tag">Q12.4 定点双线性插值</span>
+          <span class="hero-tag">实测：接缝亮度差 11.65 → 0.23</span>
+          <span class="hero-tag">FrameScope 实测：48.8 ms 软拼极限</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 核心原理：为什么几何校正一律用“反向查表 + 稀疏网格”？</h2>
+      <ul>
+        <li><strong>正向映射的致命缺陷（空洞效应）</strong>：如果遍历原图每个整数像素 <code>(x_src, y_src)</code> 算它落到目标全景画布的哪里，非均匀拉伸会导致目标图上大量像素根本没有值落入，出现满屏黑点空洞；</li>
+        <li><strong>反向映射（Backward Mapping）</strong>：反过来遍历目标全景画布的每一个整数像素 <code>(u_dst, v_dst)</code>，通过逆投影 + 正向畸变公式算出它应该去原图哪一个浮点坐标 <code>(x_src, y_src)</code> 取值，再用周围 4 个像素做<strong>双线性插值（Bilinear Interpolation）</strong>——保证目标画布 100% 无空洞且边缘平滑；</li>
+        <li><strong>稀疏步长网格（Sparse Mesh，步长 16×16 或 32×32）</strong>：直接存储 4K 全像素 LUT 需要 <code>8.3M × 4B ≈ 33 MB</code> 内存，DDR 带宽吃不消；由于镜头畸变函数在局部极其平滑，Rockchip <code>rkfec</code> 硬件只需按每 <code>16×16</code> 或 <code>32×32</code> 像素存一个网格顶点（例如 SDK 目录 <code>external/avs/avs_mesh/6x/multiBand_8192x2700_5m-mesh_step_16</code>），硬件内部实时插值出中间像素坐标，把 LUT 体积暴降 <strong>256~1024 倍</strong>！</li>
+      </ul>
+
+      <h2 id="sec-2">2. 三种全景投影面的工程选型</h2>
+      <table>
+        <thead>
+          <tr><th>投影面类型</th><th>几何特点</th><th>适用场景</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>平面投影（Rectilinear / Homography）</strong></td>
+            <td>所有直线投影后仍保持笔直，但水平视场超过 110° 时边缘急剧拉扯变形</td>
+            <td>窄视角双摄拼接（总 FOV &lt; 100°）或文档/平面扫描</td>
+          </tr>
+          <tr>
+            <td><strong>柱面投影（Cylindrical，双摄最常用）</strong></td>
+            <td>将图像投到半径为焦距 <code>f</code> 的竖直圆柱面再展开：<strong>竖直建筑线条保持笔直</strong>，水平视角轻松扩展到 160°~360°</td>
+            <td>双摄/多摄 180° 安防广角、会议全景、本节 <code>dual_pano_stitch.c</code></td>
+          </tr>
+          <tr>
+            <td><strong>等距柱状球面投影（Equirectangular）</strong></td>
+            <td>经纬度展开（<code>AVS_PROJECTION_EQUIRECTANGULAR</code>），水平 360° × 垂直 180° 全包络</td>
+            <td>4~8 目全景球机、VR 360° 相机（Rockchip AVS 默认投影模式）</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2 id="sec-3">3. 接缝消除两步法：重叠区增益补偿 + 余弦/多频带金字塔融合</h2>
+      <p>即使几何 0 像素误差，两张图直接硬拼（Hard Seam）仍会有一条明显分界线，必须叠加上下两级融合算法：</p>
+      <ol>
+        <li><strong>一级：重叠带自动亮度/色度增益补偿（Gain Compensation）</strong>——实时统计左目右边缘 320px 重叠带均值 <code>mean0</code> 与右目左边缘均值 <code>mean1</code>，算出补偿系数 <code>gain_r = clamp(mean0 / mean1, 0.7, 1.4)</code> 对右目做平滑补偿（即使未开硬件 CamGroup，也能把接缝亮度突变压到几乎不可见）；</li>
+        <li><strong>二级：羽化融合（Cosine Feather vs Multi-Band Pyramid Blending）</strong>：
+          <ul>
+            <li><strong>余弦渐隐羽化（Raised-Cosine Alpha）</strong>：在重叠宽度 <code>W_ov</code> 内，左目权重 <code>w_L(x) = 0.5 × (1 + cos(π·x / W_ov))</code> 从 1 平滑降到 0，右目权重 <code>1 - w_L(x)</code>，计算量极低（单次乘加），适合快速原型或嵌入式软件兜底；</li>
+            <li><strong>多频带拉普拉斯金字塔融合（Multi-Band Blending，Rockchip <code>rkavsp</code> 硬件实现）</strong>：把左右图各自拆成 3~5 层不同频率的金字塔——<strong>低频光照/背景色用宽过渡带融合（彻底消除色差条带），高频边缘纹理用极窄过渡带切换（彻底消除细微错位引起的“双影/模糊”）</strong>，是当前工业全景画质的黄金标准。</li>
+          </ul>
+        </li>
+      </ol>
+
+      <h2 id="sec-4">4. 自编代码上板实测：<code>dual_pano_stitch.c</code> 在 RV1126B 上的真实数据</h2>
+      <p>
+        我们编写了完整可复现的 C 全景拼接程序 <a href="../examples/dual_pano_stitch.c"><code>examples/dual_pano_stitch.c</code></a>，直接同时采集双路 <code>rkvpss</code> 硬件缩放流（CAM0 <code>/dev/video41</code> 1280×720 + CAM1 <code>/dev/video47</code> 1280×720），离线构建 <code>Q12.4</code> 定点柱面+径向畸变（<code>k1=-0.16, k2=0.03</code>）Mesh LUT，在 320px 重叠区执行动态增益补偿与余弦羽化输出 <strong><code>2240×720 NV12</code></strong>（宽、高均 16 对齐以直喂 Rockchip MPP 硬件编码器）。来看最核心的离线 LUT 构建与定点融合代码：
+      </p>
+      <div class="code-header">
+        <span>dual-cam-tutorial/examples/dual_pano_stitch.c（离线柱面+畸变 LUT 构建与余弦羽化核心）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* 1. 离线构建反向 Mesh LUT：柱面逆投影 -&gt; 施加 Brown-Conrady 径向畸变 -&gt; 存 Q12.4 定点坐标 */
+static void build_cylindrical_lut(struct mesh_pt *lut, int w, int h,
+                                  double focal_px, double k1, double k2)
+{
+    double cx = w * 0.5, cy = h * 0.5;
+    for (int v = 0; v &lt; h; v++) {
+        for (int u = 0; u &lt; w; u++) {
+            double theta = (u - cx) / focal_px;
+            double xn = tan(theta), yn = ((v - cy) / focal_px) / cos(theta);
+            double r2 = xn * xn + yn * yn;
+            double radial = 1.0 + k1 * r2 + k2 * r2 * r2;
+            double sx = focal_px * (xn * radial) + cx;
+            double sy = focal_px * (yn * radial) + cy;
+            /* 量化为 Q12.4 定点数（低 4 位为 1/16 子像素分数，避免运行期浮点运算） */
+            p-&gt;sx_q4 = (uint16_t)(sx * 16.0 + 0.5);
+            p-&gt;sy_q4 = (uint16_t)(sy * 16.0 + 0.5);
+        }
+    }
+}
+
+/* 2. 运行期 320px 重叠区：Q8 定点增益补偿 + 余弦羽化融合（纯整数移位，零浮点！） */
+int p_l = sample_bilinear_y(y0, s0, &amp;lrow[left_only + x]);
+int p_r = (sample_bilinear_y(y1, s1, &amp;lrow[x]) * gain_r_q8) &gt;&gt; 8;
+if (p_r &gt; 255) p_r = 255;
+int wl = alpha_l[x]; /* 0..256 预计算余弦表 */
+dst[left_only + x] = (uint8_t)((p_l * wl + p_r * (256 - wl) + 128) &gt;&gt; 8);</code></pre>
+      <div class="callout info">
+        <strong>关键结构体、定点化技巧与实机 <code>FrameScope v1.1</code> 实测结果</strong>
+        <ul>
+          <li><strong>为什么离线算浮点、运行期全用 <code>Q12.4</code> / <code>Q8</code> 整数？</strong> <code>tan/cos</code> 只在启动时跑 1 次（实测构建 <code>1280×720</code> LUT 耗时 <code>174.86 ms</code>）；逐帧循环内全部退化为数组索引与移位，消除全部浮点开销；</li>
+          <li><strong>上板实跑 + FrameScope v1.1 联合测量输出</strong>：</li>
+        </ul>
+      </div>
+      <pre><code># 交叉编译并挂 FrameScope v1.1 实测 45 帧双摄全景拼接（RV1126B 实机原始输出）
+$ /tmp/pano-lab/framescope monitor -i 250 -- /tmp/pano-lab/dual_pano_stitch 45
+[PANO] Offline Cylindrical+Distortion Mesh LUT built (1280x720 -&gt; 2240x720, overlap=320px) in 174.86 ms
+=== [PANO] Dual-IMX415 Cylindrical LUT + Feather Stitch Summary ===
+  Output Canvas    : 2240x720 NV12 (overlap=320px, gain_comp=ON)
+  Frames / FPS     : 45 frames in 2.25s -&gt; 20.00 fps
+  Warp+Blend Time  : avg 48.76 ms/frame (CPU scalar baseline)
+  Inter-Cam Skew   : avg 31.82 ms
+  Seam Luma Delta  : Raw=11.65 -&gt; GainComp=0.23 (smooth cosine feather)
+
+=== FrameScope v1.1 Summary (17 samples, wall=4.27s) ===
+  CPU Total%   : P50=20.8%  P95=27.0%    # 整机 4 核占 26.3% = 单核 100% 跑满！
+  Media IRQ/s  : RKISP P50=103.3 P95=103.4 (Max_clk=500 MHz)
+  DMC DDR Freq : min=780 MHz  max=1332 MHz  transitions=2
+  Memory/DMA   : CMA_used_max=0.17 MiB  DMABUF_P95=97.10 MiB  Temp max=38.8 C</code></pre>
+      <div class="callout tip">
+        <strong>两组数字直接印证工业硬件架构的必要性</strong>
+        <ul>
+          <li><strong>接缝亮度平滑度立竿见影</strong>：重叠区原始明暗差高达 <code>11.65</code> 灰阶，开启增益补偿 + 余弦羽化后骤降至 <strong><code>0.23</code>（消除 98% 接缝阶跃）</strong>；</li>
+          <li><strong>暴露出 CPU 软拼的算力墙</strong>：仅仅 <code>2240×720</code>（1.6M 像素）全景图，单核 A53 软拼就需要 <strong><code>48.76 ms/帧</code>（上限 20 fps，吃掉 1 整颗 CPU 核）</strong>；如果是 <code>5088×1520</code> 或双 4K 全景（8~12M 像素），CPU 软拼连 3 fps 都跑不到！这就是下一节必须点亮 RV1126B 片上专用硬件引擎 <strong><code>rkfec</code>（500 MHz 几何重映射）+ <code>rkavsp</code>（硬件金字塔融合）</strong>的根本原因！</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-5">5. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：为什么多频带金字塔融合（Multi-Band Blending）在存在轻微几何错位时，观感远胜于单层线性/余弦羽化？</summary>
+        <div class="qa-body">
+          单层余弦羽化如果把过渡带设宽（如 320px），虽然能把明暗色差抹平，但一旦两图之间有 2~3 像素几何错位，整条 320px 宽带内所有边缘都会出现“半透明重影”；如果把过渡带设窄（如 16px），重影少了但明暗分界线又会变硬。多频带金字塔融合把低频亮度（宽带融合）与高频纹理（窄带切换）彻底解耦，同时实现“无明暗接缝”与“极小重影”。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：在设计全景输出分辨率（如 <code>2240×720</code>）时，为什么宽度和高度必须满足 16 像素对齐？</summary>
+        <div class="qa-body">
+          因为全景拼接完的 NV12 帧紧接着要送进 Rockchip MPP 硬件 H.264/H.265 编码器（<code>mpph264enc</code> / <code>mpph265enc</code>），硬件视频编码按 16×16 宏块/CTU 处理且要求 16 字节对齐步长。如果输出宽度设为非 16 对齐值（例如 <code>2250</code>），要么编码器强制补齐产生右侧绿边，要么触发额外的软件 stride 拷贝。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="05-01-相机标定与畸变模型.html">← 上一节：5.1 相机内参/外参、畸变模型与双目离线标定</a>
+        <a href="05-03-AVS硬件管线与RTSP推流.html">下一节：5.3 Rockchip AVS/FEC 硬件管线点亮与无屏 RTSP 推流 →</a>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>

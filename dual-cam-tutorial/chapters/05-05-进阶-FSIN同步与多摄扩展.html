@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>5.5 [进阶] 双摄硬件同步（FSIN）、四摄扩展与 NPU 协同 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第五篇 · 双摄全景拼接 AVS</div>
+        <a class="nav-link" href="05-01-相机标定与畸变模型.html"><span>5.1 相机标定与畸变模型</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="05-02-MeshLUT投影与接缝羽化.html"><span>5.2 Mesh LUT、投影与羽化</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="05-03-AVS硬件管线与RTSP推流.html"><span>5.3 AVS 硬件管线与 RTSP 推流</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="05-04-全景拼接排错专题.html"><span>5.4 重影、色差与不同步排错</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="05-05-进阶-FSIN同步与多摄扩展.html"><span>5.5 [进阶] FSIN 同步与多摄扩展</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="05-06-进阶-全景多路分流与零拷贝.html"><span>5.6 [进阶] 全景多路分流与零拷贝</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. 根治 31.8 ms 帧偏斜：IMX415 XVS/XHS 与内核 FSIN 同步框架</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 源码深度剖析：rkmodule_sync_mode、Sensor 与 rkcif 协同仲裁</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 从双摄扩展到四摄：RV1126B D-PHY 拆分拓扑与算力预算</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 双摄全景 + RKNPU 并发架构与内存零拷贝对接</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第五篇：双摄实时全景拼接（AVS 全流程）与无屏 RTSP 推流 / <strong>5.5 [进阶] 双摄硬件同步（FSIN）、四摄扩展与 NPU 协同</strong>
+      </div>
+
+      <section class="hero">
+        <h1>5.5 [进阶] 双摄硬件同步（FSIN）、四摄扩展与 NPU 协同</h1>
+        <p>
+          5.4 节实机测出无硬同步时双 IMX415 的时间戳偏斜高达 <code>31.8 ms</code>。本节作为第五篇的硬件架构进阶节，围绕工业级多摄全景产品的三大真实演进方向展开：① 剖析 <code>imx415.c</code> 为何默认自由跑以及如何基于 Rockchip <code>rkmodule_sync_mode</code> + <code>rkcif</code> 接入 <strong>XVS/XHS（FSIN）硬件帧同步</strong>；② 拆解 RV1126B <strong>从 2×4-lane 扩展到 4×2-lane 四摄</strong>的 D-PHY 拆分设备树与 500 MHz 单 ISP 算力天花板核算；③ 给出<strong>双摄全景 + RKNPU（<code>22000000.npu</code> 800 MHz）</strong>零拷贝并发推理的系统级落地方案。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">进阶选修：硬件架构扩展</span>
+          <span class="hero-tag">IMX415 XMSTA 与 rkcif sync_cfg</span>
+          <span class="hero-tag">4×2-lane D-PHY 拆分拓扑</span>
+          <span class="hero-tag">RKNPU 800 MHz 零拷贝协同</span>
+        </div>
+      </section>
+
+      <h2 id="sec-1">1. 根治 31.8 ms 帧偏斜：IMX415 XVS/XHS 与内核 FSIN 同步框架</h2>
+      <p>
+        软件丢帧配对最多只能把两路时间戳误差压到半帧（<code>16.6 ms</code>），对于高速运动目标、3D 双目深度测距或车载环视仍远远不够。要将双摄曝光起始时刻对齐到 <strong>微秒级（&lt; 100 μs）</strong>，必须依靠硬件同步信号（通常称为 <strong>FSIN / FSYNC</strong>，在 Sony STARVIS 传感器引脚上对应 <strong>XVS 垂直同步 + XHS 水平同步</strong>）。
+      </p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 900 205" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 11.5px;">
+          <defs>
+            <marker id="arr55" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
+            </marker>
+          </defs>
+          <!-- Mode A -->
+          <rect x="16" y="16" width="415" height="172" rx="8" fill="#eff6ff" stroke="#3b82f6"/>
+          <text x="223" y="38" text-anchor="middle" font-weight="bold" fill="#1e3a8a">方案 A：主从级联同步（INTERNAL_MASTER → SLAVE）</text>
+          <rect x="40" y="58" width="150" height="58" rx="6" fill="#dbeafe" stroke="#2563eb"/>
+          <text x="115" y="80" text-anchor="middle" font-weight="bold" fill="#1e40af">CAM0 (Master)</text>
+          <text x="115" y="100" text-anchor="middle" fill="#334155">XMSTA=0x00 · 输出 XVS</text>
+          <rect x="255" y="58" width="150" height="58" rx="6" fill="#e0e7ff" stroke="#4f46e5"/>
+          <text x="330" y="80" text-anchor="middle" font-weight="bold" fill="#3730a3">CAM1 (Slave)</text>
+          <text x="330" y="100" text-anchor="middle" fill="#334155">XMSTA=0x01 · 接收 XVS</text>
+          <line x1="190" y1="87" x2="251" y2="87" stroke="#dc2626" stroke-width="2" marker-end="url(#arr55)"/>
+          <text x="220" y="79" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#dc2626">XVS 脉冲</text>
+          <text x="223" y="146" text-anchor="middle" fill="#334155">• 硬件接线最简（仅直连两颗模组 XVS 焊盘）</text>
+          <text x="223" y="166" text-anchor="middle" fill="#475569">• 约束：必须先流启 Slave 等待脉冲，再流启 Master 发脉冲</text>
+
+          <!-- Mode B -->
+          <rect x="468" y="16" width="415" height="172" rx="8" fill="#ecfdf5" stroke="#10b981"/>
+          <text x="675" y="38" text-anchor="middle" font-weight="bold" fill="#065f46">方案 B：外部统一触发（EXTERNAL_MASTER / SoC PWM）</text>
+          <rect x="605" y="52" width="140" height="36" rx="6" fill="#d1fae5" stroke="#059669"/>
+          <text x="675" y="74" text-anchor="middle" font-weight="bold" fill="#065f46">RV1126B PWM / FSIN</text>
+          <rect x="492" y="114" width="155" height="44" rx="6" fill="#ffffff" stroke="#059669"/>
+          <text x="569" y="134" text-anchor="middle" font-weight="bold" fill="#065f46">CAM0 (Slave)</text>
+          <text x="569" y="150" text-anchor="middle" font-size="10.5" fill="#475569">等外部 30Hz 下降沿</text>
+          <rect x="703" y="114" width="155" height="44" rx="6" fill="#ffffff" stroke="#059669"/>
+          <text x="780" y="134" text-anchor="middle" font-weight="bold" fill="#065f46">CAM1..3 (Slave)</text>
+          <text x="780" y="150" text-anchor="middle" font-size="10.5" fill="#475569">同源触发（扩展至 4 摄）</text>
+          <path d="M 645 88 L 570 112" stroke="#dc2626" stroke-width="1.8" fill="none" marker-end="url(#arr55)"/>
+          <path d="M 705 88 L 780 112" stroke="#dc2626" stroke-width="1.8" fill="none" marker-end="url(#arr55)"/>
+          <text x="675" y="177" text-anchor="middle" fill="#047857">• 零累计相移、天然支持 4 摄同频，且支持 IMU/补光灯联动</text>
+        </svg>
+        <div class="diagram-caption">图 5.5-1 双摄与四摄硬件帧同步（FSIN/XVS）两种工程接线拓扑：主从级联 vs 外部 PWM 统一触发</div>
+      </div>
+
+      <h2 id="sec-2">2. 源码深度剖析：<code>rkmodule_sync_mode</code>、Sensor 与 <code>rkcif</code> 协同仲裁</h2>
+      <p>
+        查阅本板 SDK 真实内核源码后，我们发现了一个非常重要的现状：<strong>当前 <code>kernel-6.1/drivers/media/i2c/imx415.c</code> 尚未实现 <code>RKMODULE_SET_SYNC_MODE</code></strong>，而是直接把工作模式写死为 Master 自由跑！对比 SDK 中的原生接口定义与同系列驱动 <code>imx492.c</code>、<code>cif/capture.c</code>，就能看清 Rockchip Linux 6.1 完整的多摄同步机制：
+      </p>
+      <pre><code>/* ① 当前 imx415.c (L274 / L464) 写死为主模式自由跑，未接入同步模式切换： */
+static __maybe_unused const struct regval imx415_global_10bit_3864x2192_regs[] = {
+    {0x3002, 0x00},  /* XMSTA = 0x00 (Master Mode Start); 写 0x01 则切为 Slave Mode */
+    {0x3008, 0x7F},
+    {0x300A, 0x5B},
+    {0x3031, 0x00},  /* ADBIT = 10-bit */
+    {0x3032, 0x00},  /* MDBIT = 10-bit */
+    ...
+};
+
+/* ② 内核通用同步枚举：include/uapi/linux/rk-camera-module.h (L805-811) */
+enum rkmodule_sync_mode {
+    NO_SYNC_MODE = 0,       /* 默认：各路独立自由跑（本板当前状态） */
+    EXTERNAL_MASTER_MODE,   /* 外部主控（SoC PWM / 独立 MCU 产生 FSIN 脉冲） */
+    INTERNAL_MASTER_MODE,   /* 内部主摄（由该 Sensor 对外输出 XVS 脉冲） */
+    SLAVE_MODE,             /* 从摄（配置 XMSTA=0x01，等待外部 XVS/FSIN 脉冲触发曝光） */
+    SOFT_SYNC_MODE,         /* 软件 VTS 微调追赶同步（无硬件连线时的兜底方案） */
+};
+
+/* ③ 同系列 Sony 驱动示例：drivers/media/i2c/imx492.c (L1045-1052, L1775-1787) */
+/* probe() 解析 DTS 属性 "rockchip,camera-module-sync-mode" */
+ret = of_property_read_string(node, RKMODULE_CAMERA_SYNC_MODE, &amp;sync_mode_name);
+if (!ret) {
+    if (strcmp(sync_mode_name, RKMODULE_EXTERNAL_MASTER_MODE) == 0)
+        imx492-&gt;sync_mode = EXTERNAL_MASTER_MODE;
+    else if (strcmp(sync_mode_name, RKMODULE_INTERNAL_MASTER_MODE) == 0)
+        imx492-&gt;sync_mode = INTERNAL_MASTER_MODE;
+    else if (strcmp(sync_mode_name, RKMODULE_SLAVE_MODE) == 0)
+        imx492-&gt;sync_mode = SLAVE_MODE;
+}
+/* subdev ioctl 向上游 rkcif 暴露同步角色查询与动态切换 */
+case RKMODULE_GET_SYNC_MODE:
+    *(u32 *)arg = imx492-&gt;sync_mode;
+    break;
+case RKMODULE_SET_SYNC_MODE:
+    imx492-&gt;sync_mode = *(u32 *)arg;
+    break;
+
+/* ④ 上游 VICAP 仲裁：drivers/media/platform/rockchip/cif/capture.c (L8577-8615) */
+if (sync_cfg.group == cifdev-&gt;sync_cfg.group) {
+    if (sync_cfg.type == INTERNAL_MASTER_MODE) {
+        sync_config-&gt;int_master.cif_dev[count] = dev;
+        sync_config-&gt;sync_mask |= BIT(dev-&gt;csi_host_idx);
+    } else if (sync_cfg.type == SLAVE_MODE) {
+        sync_config-&gt;slave.cif_dev[count] = dev;
+        sync_config-&gt;sync_mask |= BIT(dev-&gt;csi_host_idx);
+    }
+}
+/* 当检测到 int_master.count == 1 且 slave.count &gt; 0 时，rkcif 自动编排开流时序：
+ * 先调用所有 slave subdev 的 s_stream(1) 进入待触发态，最后才启动 master 输出首个 XVS 脉冲！ */</code></pre>
+      <div class="callout info">
+        <strong>源码结构、调用链与移植清单（为 IMX415 补齐硬件同步的 4 个步骤）</strong>
+        <ul>
+          <li><strong>核心结构体与接口</strong>：<code>rk-camera-module.h</code> 定义了 5 种 <code>enum rkmodule_sync_mode</code>；<code>rkcif</code> 在所有子设备注册完成并开流前，通过 <code>v4l2_subdev_call(sd, core, ioctl, RKMODULE_GET_SYNC_MODE, &amp;sync_type)</code> 收集同组内所有摄像头的角色，写入 <code>sync_config-&gt;sync_mask</code>。</li>
+          <li><strong>为何必须由 <code>rkcif</code> 统一编排开流顺序？</strong>如果用户态两个线程并发调用 <code>VIDIOC_STREAMON</code>，万一 Master 比 Slave 早 5 ms 开流，Slave 会漏掉第 0 个脉冲并导致两路帧序号永久错位 1 帧！<code>rkcif</code> 的 <code>sync_config</code> 会在内核里把先到达的 Master 开流挂起等待，直到 <code>sync_mask</code> 里所有 Slave 都就绪并完成 <code>s_stream(1)</code>，再统一放行 Master——彻底消除“启动竞态”。</li>
+          <li><strong>给本板 <code>imx415.c</code> 补齐硬件同步的移植步骤</strong>：① 确认双摄模组 FPC 排线已引出 <code>XVS</code>/<code>XHS</code>（或自制转接板对接两颗 Sensor 的 <code>XVS</code>）；② 在 <code>imx415_probe()</code> 中参照 <code>imx492.c</code> 解析 <code>rockchip,camera-module-sync-mode</code>，并在 <code>imx415_ioctl()</code> 中实现 <code>RKMODULE_GET/SET_SYNC_MODE</code>；③ 在 <code>__imx415_start_stream()</code> 中依据 <code>sync_mode</code> 决定 <code>0x3002 (XMSTA)</code> 写 <code>0x00</code>（Master）还是 <code>0x01</code>（Slave，并配置 XVS/XHS 输入方向寄存器）；④ 在设备树中给 <code>cam0</code> 配 <code>"internal-master"</code>、给 <code>cam1</code> 配 <code>"slave"</code>。</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-3">3. 从双摄扩展到四摄：RV1126B D-PHY 拆分拓扑与算力预算</h2>
+      <p>
+        在安防四目拼接、商用车 360° 环视或农业无人机多光谱场景中，常需要用一块转接板将 RV1126B 从“双摄 4-lane”扩展为<strong>“四摄 2-lane”</strong>。这一扩展是否可行，取决于硬件上 <strong>D-PHY 拆分能力</strong> 与 <strong>ISP 像素吞吐天花板</strong> 两道硬门槛。
+      </p>
+
+      <h3>3.1 硬件物理底座：<code>rv1126b.dtsi</code> 中的 6 个虚拟 D-PHY 节点</h3>
+      <p>
+        查看 <code>kernel-6.1/arch/arm64/boot/dts/rockchip/rv1126b.dtsi</code>（L534–573 与 L2922–2933）可以看到，RV1126B 芯片内部共有 <strong>2 颗物理 4-lane CSI2 D-PHY 硬件核</strong>（<code>csi2_dphy0_hw@21c40000</code> 与 <code>csi2_dphy1_hw@21c50000</code>），每颗物理核既可以合并为 1 个 4-lane 接口（Full Mode），也可以拆分成 2 个独立的 2-lane 接口（Split Mode），因此在设备树中抽象出了 6 个逻辑节点：
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>物理 D-PHY 硬件核</th>
+            <th>Full Mode（1×4-lane，本板当前双摄）</th>
+            <th>Split Mode（2×2-lane，四摄扩展）</th>
+            <th>注意事项与约束</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>csi2_dphy0_hw@21c40000</code></td>
+            <td><code>csi2_dphy0</code>（4-lane → CAM0）</td>
+            <td><code>csi2_dphy1</code>（2-lane → CAM0）<br/><code>csi2_dphy2</code>（2-lane → CAM1）</td>
+            <td><code>dphy0</code> 与 <code>dphy1/dphy2</code> 互斥，同一物理核不能同时开 Full 和 Split</td>
+          </tr>
+          <tr>
+            <td><code>csi2_dphy1_hw@21c50000</code></td>
+            <td><code>csi2_dphy3</code>（4-lane → CAM1）</td>
+            <td><code>csi2_dphy4</code>（2-lane → CAM2）<br/><code>csi2_dphy5</code>（2-lane → CAM3）</td>
+            <td>4 路 Sensor 需分配独立 I2C 地址（或分挂 I2C3/I2C4 两条总线）及独立 <code>reset-gpios</code>、<code>mclk</code> 扇出</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h3>3.2 四摄 MIPI 带宽与 500 MHz 单 ISP 算力核算（结合 7.5 节实测）</h3>
+      <p>
+        很多初学者以为“D-PHY 能拆出 4 个 2-lane 就能跑 4 路 4K@30fps”，这在工程上会瞬间撞墙。用我们在 7.5 节 <code>FrameScope + ftrace</code> 实机测出的 RV1126B 硬件天花板反推四摄安全预算：
+      </p>
+      <ul>
+        <li><strong>单路 2-lane MIPI 物理速率约束</strong>：RV1126B 单 lane 最高约 <code>2.5 Gbps</code>（常规稳定运行在 <code>1.5 Gbps/lane</code>），2-lane 总有效带宽约 <code>3.0 Gbps</code>（扣掉 20% 消隐与协议开销后约 <code>2.4 Gbps</code>）。对 10-bit RAW 而言，<code>1920×1080@30fps</code> 仅需 <code>~0.75 Gbps</code>（2-lane 极度宽松）；而 <code>3840×2160@30fps</code> 需 <code>~3.0 Gbps</code>，在 2-lane 下必须降帧或提速至极高物理速率，抗干扰余量极低。</li>
+        <li><strong>500 MHz 单 ISP 时分复用总吞吐上限（7.5 节实测铁律）</strong>：RV1126B 全芯片只有 <strong>1 颗 500 MHz 硬件 ISP 核</strong>，多摄共享这颗核做帧级时分复用（<code>rkisp-vir0..3</code>）。我们在 7.5 节实测一帧 4K（8.29 MP）耗时 <code>18.94 ms</code>，总吞吐上限折合 <strong><code>~430 Mpixel/s</code></strong>（留 15% 安全余量建议控制在 <code>≤ 360 Mpixel/s</code>）。因此：
+          <ul>
+            <li><strong>4 路 1080p@30fps（推荐四摄甜点）</strong>：<code>4 × 2.07 MP × 30 = 248.8 Mpixel/s</code>，仅占 ISP 理论上限的 <strong>58%</strong>，可轻松满帧 30 fps 零掉帧，且留足 DDR 带宽给 4 路 AVS 360° 拼接与编码；</li>
+            <li><strong>4 路 2K (2560×1440)@20fps</strong>：<code>4 × 3.69 MP × 20 = 294.9 Mpixel/s</code>（占 68%），同样稳态可控；</li>
+            <li><strong>4 路 4K@30fps（绝对越界）</strong>：需 <code>995 Mpixel/s</code>，超出芯片 ISP 能力 2.3 倍，必然大规模丢帧！</li>
+          </ul>
+        </li>
+      </ul>
+
+      <h2 id="sec-4">4. 双摄全景 + RKNPU 并发架构与内存零拷贝对接</h2>
+      <p>
+        全景拼接摄像头在真实产品中极少只做“纯录像”，绝大多数还要叠加<strong>周界人形/车辆检测、越界告警或人脸抓拍</strong>。查阅 <code>rv1126b.dtsi</code>（L3533–3565）可知，RV1126B 内置了独立硬件加速核 <strong><code>rknpu: npu@22000000</code></strong>（GIC SPI <code>144</code>，独立电源域 <code>RV1126B_PD_NPU</code>，专属 <code>rknpu_mmu</code> IOMMU，初始主频 <code>800 MHz</code>，Linux 节点 <code>/dev/rknpu</code>）。
+      </p>
+
+      <div class="callout ok">
+        <strong>双摄全景 + RKNPU 并发设计的三条黄金法则</strong>
+        <ol>
+          <li><strong>AI 推理绝不直接吃 4K 主流，走小尺度副通道零拷贝直喂</strong>：利用 <code>rkvpss0/scale2</code>（<code>640×360</code>）或 <code>AVS Chn1</code>（<code>1280×480</code>，详见 5.6 节），通过 V4L2 <code>VIDIOC_EXPBUF</code> 导出 DMABUF fd，直接经 <code>rknn_create_mem_from_fd()</code> + <code>rknn_set_io_mem()</code> 传给 RKNPU 硬件 MMU。全程零 <code>memcpy</code>，单帧仅 345 KB（对比 4K 的 12.4 MB 节省 36 倍 DDR 读流量）。</li>
+          <li><strong>NPU 检测框坐标回映射到全景主码流（OSD 叠框）</strong>：如果在单路 <code>rkvpss</code> 小图上做 YOLOv5/v8 检测，得到的检测框 <code>(x, y, w, h)</code> 可直接查 5.2 节离线预建的反向 Mesh LUT，映射到全景 4K 画面坐标；如果直接对 <code>AVS Chn1</code> 拼接后小图做推理，则检测框天然对齐全景坐标系，只需按宽高比等比放大即可交给 <code>VENC OSD</code>（硬件叠框）输出，彻底解决跨接缝目标被重复检测两次的问题！</li>
+          <li><strong>用 FrameScope 监控 NPU 并发时的 DDR 与温升</strong>：开启双摄 + AVS + VENC + RKNPU 并发后，DDR 控制器（DMC）会在 <code>780 MHz / 1560 MHz</code> 之间高频波动，SoC 功耗上升；在第六篇（6.1–6.2 节）我们将结合 <code>devfreq/dmc</code> 与 <code>FrameScope</code> 给出并发场景的 DDR 锁频与热节流治理策略。</li>
+        </ol>
+      </div>
+
+      <h2 id="sec-5">5. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：如果两颗 IMX415 已经用硬件飞线把 CAM0 的 XVS 接到了 CAM1 的 XVS，但软件仍然用两个独立线程随意并发 <code>STREAMON</code>，可能出现什么隐患？<code>rkcif</code> 是怎么解决的？</summary>
+        <div class="qa-body">
+          如果 Master（CAM0）比 Slave（CAM1）先执行 <code>STREAMON</code>，Master 立刻发出第 0 个甚至第 1 个 XVS 脉冲，而此时 Slave 尚未完成寄存器初始化并进入等待态，导致 Slave 错失初始脉冲，两路捕获的帧序号将永久错位 1~2 帧。Rockchip <code>rkcif</code>（<code>capture.c</code>）通过 <code>RKMODULE_GET_SYNC_MODE</code> 汇总同组所有设备的 <code>sync_mask</code>，在内核态强制编排顺序：必须等组内所有 <code>SLAVE_MODE</code> 设备完成 <code>s_stream(1)</code> 进入待触发态后，再统一启动 <code>INTERNAL_MASTER_MODE</code> 发脉冲。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：从双摄扩展到四摄时，为什么必须把 <code>csi2_dphy0/3</code> 改为 <code>csi2_dphy1/2/4/5</code>？四路 IMX415 在 RV1126B 上最高能跑什么分辨率与帧率？</summary>
+        <div class="qa-body">
+          因为 RV1126B 只有 2 颗物理 4-lane D-PHY 硬件核（<code>21c40000</code> 和 <code>21c50000</code>）。双摄时工作在 Full Mode（每核 1×4-lane，对应 <code>dphy0/dphy3</code>）；扩展四摄时必须切换到 Split Mode，每颗硬件核一分为二提供 2×2-lane（分别对应 <code>dphy1+dphy2</code> 和 <code>dphy4+dphy5</code>）。受限于 2-lane 带宽以及 7.5 节实测出的 500 MHz 单 ISP 核总吞吐天花板（约 <code>430 Mpixel/s</code>），四摄工程稳态甜点是 <strong>4×1080p@30fps（249 MP/s）</strong> 或 <strong>4×2K@20fps（295 MP/s）</strong>，无法运行 4×4K@30fps。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q3：在“双摄全景 + AI 目标检测”产品里，把 RKNPU 挂在拼接前的两路 <code>rkvpss</code> 小图上，和挂在拼接后的 <code>AVS Chn1</code> 小图上，各有什么利弊？</summary>
+        <div class="qa-body">
+          挂在拼接前两路 <code>rkvpss</code> 上时，延迟低一帧且保持原始单镜头长宽比（畸变前目标形变小），但跨过接缝的行人会被两路分别检出两次，需要做跨摄去重与 Mesh 坐标变换；挂在拼接后 <code>AVS Chn1</code> 上时，单次 NPU 推理覆盖完整全景、天然无跨缝重复框、且检测框坐标等比放大就能直接叠加到 <code>AVS Chn0</code> 主流，但超宽幅画面（如 <code>1280×480</code>）输入常规 <code>640×640</code> 检测模型时需注意 letterbox 缩放比例避免远景小目标丢失（通常可采用横切 2 块 ROI 或宽幅输入模型）。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="05-04-全景拼接排错专题.html">← 上一节：5.4 拼接质量排错专题：重影、色差与帧不同步定位</a>
+        <a href="05-06-进阶-全景多路分流与零拷贝.html">下一节：5.6 [进阶] 全景多路分流、DMABUF 零拷贝与 DDR 带宽核算 →</a>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>
