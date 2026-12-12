@@ -15,6 +15,11 @@
     .tag-co { display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 99px; background: #fee2e2; color: #991b1b; font-weight: 600; margin-left: 6px; vertical-align: middle; }
     .tag-co.blue { background: #dbeafe; color: #1e40af; }
     .tag-co.green { background: #dcfce7; color: #166534; }
+    .concept-box { background: #f8fafc; border: 1px solid #cbd5e1; border-left: 4px solid #2563eb; border-radius: 10px; padding: 16px 20px; margin: 14px 0 22px; }
+    .concept-box h3 { margin: 0 0 10px; font-size: 15.5px; color: #1e3a8a; }
+    .concept-box p { margin: 6px 0 10px; line-height: 1.7; font-size: 14px; }
+    .concept-box ul, .concept-box ol { margin: 6px 0 10px 20px; font-size: 14px; line-height: 1.68; }
+    .qa-subhead { font-size: 15px; color: #0f172a; margin: 18px 0 10px; padding-left: 10px; border-left: 3px solid #f59e0b; }
   </style>
 </head>
 <body>
@@ -73,6 +78,21 @@
       </section>
 
       <h2 id="sec-1">1. V4L2 / Media Controller / VB2 与 DMA-BUF</h2>
+
+      <div class="concept-box">
+        <h3>核心知识体系精讲：Linux 影像子系统是如何靠“四层协作”把图像零拷贝送到应用层的？</h3>
+        <p>
+          <strong>1. 为什么一颗嵌入式摄像头需要 4 套内核框架协同？</strong>：在嵌入式 SoC 里，像素要依次穿越 <strong>Sensor → MIPI D-PHY → CSI-2 Host → VICAP → RKISP → RKVPSS → AVS/VENC/NPU</strong> 多颗独立硬件 IP。Linux 把这项复杂工程干净地拆成了 4 个正交层：
+        </p>
+        <ul>
+          <li><strong>拓扑编排层（Media Controller, <code>/dev/mediaX</code>）</strong>：用有向图抽象整条管线——每个硬件模块是一个 <code>entity</code>，数据出入口是 <code>pad</code>，硬件连线是 <code>link</code>；配合 <strong><code>v4l2_async</code></strong> 异步等待 I2C Sensor 与 Platform 控制器全部 probe 就绪后拼装成完整链路；</li>
+          <li><strong>控制面标准接口（V4L2, <code>/dev/videoX</code> &amp; <code>/dev/v4l-subdevX</code>）</strong>：向用户态提供统一 <code>ioctl</code> 状态机（查能力 → 设格式 → 申缓冲 → 入队 → 开流 → <code>poll</code> 等待 → 出队消费 → 归还）；</li>
+          <li><strong>缓冲队列引擎（Videobuf2 / VB2）</strong>：把 V4L2 驱动从繁琐的 DMA 内存管理中解放出来，统一维护 <code>queued_list → 硬件 DMA 写 → done_list</code> 三态流转与 <code>MMAP / USERPTR / DMABUF</code> 三种内存模式；</li>
+          <li><strong>跨引擎零拷贝底座（DMA-BUF）</strong>：把一帧图像封装成内核 <code>struct dma_buf</code> 并导出为普通整数 <code>fd</code>，下游 <code>rkavsp / rkvenc / rknpu</code> 通过各自的硬件 IOMMU 直接映射同一组物理离散页，全程 <strong>0 字节 CPU 拷贝</strong>，靠引用计数自动回收。</li>
+        </ul>
+      </div>
+
+      <h3 class="qa-subhead">本模块高频面试问答（融会贯通检验）</h3>
 
       <details class="qa" open>
         <summary>Q1：请完整口述应用层使用 V4L2 采集视频帧的 9 步标准 <code>ioctl</code> 流程？VB2 内部有哪三条缓冲队列？ <span class="tag-co">影石/大疆必考</span></summary>
@@ -142,6 +162,18 @@
 
       <h2 id="sec-2">2. Sensor、MIPI CSI-2 与无出图排错</h2>
 
+      <div class="concept-box">
+        <h3>核心知识体系精讲：光线怎么变成数字像素流？CMOS Sensor 时序与 MIPI CSI-2 协议全景</h3>
+        <p>
+          <strong>1. 光电转换与逐行读出（Rolling Shutter）</strong>：CMOS 感光像元在曝光时间内积攒光生电荷，经 <strong>模拟增益（AGain）</strong> 放大、<strong>ADC 量化</strong>成 10-bit/12-bit <strong>Bayer RAW</strong>（RGGB 滤光阵列），再按行逐一扫出。一帧的总行数为 <strong><code>VTS = 有效高度 Height + VBLANK（垂直消隐）</code></strong>，总列数为 <code>HTS</code>，硬件帧率严格由 <strong><code>FPS = Pixel_Clock / (HTS × VTS)</code></strong> 决定——拉大 <code>VBLANK</code> 即可降帧以容纳更长的暗光曝光时间。
+        </p>
+        <p>
+          <strong>2. MIPI D-PHY 与 CSI-2 协议栈怎么传高速 RAW？</strong>：D-PHY 采用 1 对差分时钟 + 1/2/4 对差分数据线，平时停在低功耗单端 <code>LP-11 (1.2 V)</code>，传像素前切入高速差分 <code>HS (~200 mV)</code> 并在同步字 <code>SoT</code> 后发送 CSI-2 数据包——<strong>短包（4 B）</strong>携带帧起止 <code>FS/FE</code>，<strong>长包</strong>由 <code>4 B 包头（VC 虚拟通道 + DT 数据类型 + WC 字节数 + ECC 纠错） + 像素 Payload + 2 B CRC16</code> 组成。车载多摄则通过 <strong>SerDes（GMSL2/FPD-Link）</strong> 把多路视频打上不同 <code>VC0~VC3</code> 标签经单根同轴电缆汇入 SoC。
+        </p>
+      </div>
+
+      <h3 class="qa-subhead">本模块高频面试问答（融会贯通检验）</h3>
+
       <details class="qa" open>
         <summary>Q4：新点亮一颗 MIPI 摄像头，<code>STREAMON</code> 后一直 <code>poll</code> 超时无出图（黑屏/0 帧），你的分层排查顺序是什么？ <span class="tag-co">影石/大疆/海康必考</span></summary>
         <div class="qa-body">
@@ -185,6 +217,18 @@
 
       <h2 id="sec-3">3. ISP 流水线、3A 算法与双摄全景拼接</h2>
 
+      <div class="concept-box">
+        <h3>核心知识体系精讲：原始 Bayer RAW 怎么变成清晰自然的全景画面？</h3>
+        <p>
+          <strong>1. 硬件 ISP 三域流水线与 3A 闭环</strong>：Sensor 吐出的 Bayer RAW 偏暗、带暗角、每个像素只有 R/G/B 一种颜色且布满传感器噪声。硬件 ISP 按严格物理先后依次完成 <strong>RAW 域</strong>（BLC 扣黑电平 → DPC 去坏点 → LSC 抹平镜头暗角 → Bayer 降噪 → AWB 白平衡 → Demosaic 彩色插值）→ <strong>RGB 域</strong>（CCM 校色 → Gamma 非线性映射 → DRC/HDR 压缩宽动态）→ <strong>YUV 域</strong>（3DNR 时空降噪 → 锐化 → 缩放输出 NV12）。同时，ISP 硬件实时提取曝光/色温/清晰度统计量喂给用户态 <strong>3A 算法（AE/AWB/AF，如 <code>rkaiq_3A_server</code>）</strong>，闭环回写 Sensor 曝光/增益与 ISP 寄存器；双摄场景必须启用 <strong>CamGroup</strong> 合并统计，防止左右阴阳脸。
+        </p>
+        <p>
+          <strong>2. 进阶影像增强（HDR / EIS）与双摄全景拼接</strong>：① <strong>HDR</strong> 通过多曝光合成（DOL-HDR 需做运动去鬼影）或单曝光双增益（DCG-HDR 物理零鬼影）同时保住高光与暗部；② <strong>EIS（电子防抖）</strong> 用高频陀螺仪与 VSYNC 硬件时间戳对齐，把画面切成多条带做逆向 Mesh 扭曲，同时消除手抖与 Rolling Shutter 果冻歪斜；③ <strong>双摄实时全景（AVS）</strong> 走“离线标定内外参 <code>[K, R|t]</code> + 畸变系数 → 预建柱面/球面 <strong>Mesh LUT</strong> → 硬件 <code>rkfec</code> 几何校正 → 重叠带增益补偿 + <code>rkavsp</code> 拉普拉斯多频带羽化”四步闭环。
+        </p>
+      </div>
+
+      <h3 class="qa-subhead">本模块高频面试问答（融会贯通检验）</h3>
+
       <details class="qa" open>
         <summary>Q6：简述典型硬件 ISP 流水线的关键处理模块顺序？为什么去马赛克（Demosaic）前要做 BLC、DPC 和 LSC？ <span class="tag-co">影石/手机影像必考</span></summary>
         <div class="qa-body">
@@ -220,6 +264,21 @@
       </details>
 
       <h2 id="sec-4">4. 视频编解码、低延迟图传与音画同步</h2>
+
+      <div class="concept-box">
+        <h3>核心知识体系精讲：音视频编码压缩、ALSA 音频子系统与跨时钟域 PTS 同步底座</h3>
+        <p>
+          <strong>1. 视频硬编码（H.264 / H.265）的核心压缩原理</strong>：未压缩 4K@30fps NV12 带宽高达 <strong>~370 MB/s</strong>，硬件编码器（如 RV1126B <code>rkvenc</code>）通过<strong>空间帧内预测（I/IDR 帧）+ 时间运动估计帧间预测（P/B 帧）+ 变换量化 + 熵编码（CABAC）</strong>把体积压缩 60~100 倍（本板实测 <code>68×</code>、延迟 <code>6 ms</code>）。低延迟图传必须关 B 帧、压浅队列并善用 <code>Slice / WrapBuf</code> 行环回缓冲。
+        </p>
+        <p>
+          <strong>2. 音频 ALSA + ASoC 三层架构</strong>：ASoC 将嵌入式声卡拆为 <strong>Machine（板级胶水 <code>dai_link</code>）+ Platform（SoC SAI/I2S 与 DMA 环形缓冲）+ Codec（I2C 音频芯片 + DAPM 按需供电防爆音）</strong>。录音时 DMA 每填满 1 个 <code>period</code> 触发一次中断推进 <code>hw_ptr</code>；用户态读慢了导致 <code>hw_ptr</code> 追上 <code>appl_ptr</code> 即发生 <strong>XRUN 丢音爆音</strong>。
+        </p>
+        <p>
+          <strong>3. 为什么音视频一定会慢慢错开？</strong>：系统主晶振（<code>CLOCK_MONOTONIC</code>）、摄像头像素 PLL 与音频 MCLK PLL 是三套独立物理时钟，存在 <code>±几~几十 ppm</code> 微小频偏。工业标准做法是统一用 <code>CLOCK_MONOTONIC</code> 建立共同纪元，以人耳最敏感的 <strong>音频为主时钟（Audio-Master）</strong> 调控视频节奏，并辅以 <strong>RTCP SR</strong>、真实 <code>buf.timestamp</code> 变帧率封装以及 <strong>硬件音频 PLL <code>ppm</code> 微调补偿</strong>根治长时漂移。
+        </p>
+      </div>
+
+      <h3 class="qa-subhead">本模块高频面试问答（融会贯通检验）</h3>
 
       <details class="qa" open>
         <summary>Q8：H.264/H.265 中 I/P/B 帧、IDR 帧、SPS/PPS、GOP 与码控（CBR/VBR）的区别？大疆图传/影石直播怎么压低端到端延迟？ <span class="tag-co blue">大疆/影石必考</span></summary>

@@ -15,6 +15,11 @@
     .tag-co { display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 99px; background: #fee2e2; color: #991b1b; font-weight: 600; margin-left: 6px; vertical-align: middle; }
     .tag-co.blue { background: #dbeafe; color: #1e40af; }
     .tag-co.green { background: #dcfce7; color: #166534; }
+    .concept-box { background: #f8fafc; border: 1px solid #cbd5e1; border-left: 4px solid #2563eb; border-radius: 10px; padding: 16px 20px; margin: 14px 0 22px; }
+    .concept-box h3 { margin: 0 0 10px; font-size: 15.5px; color: #1e3a8a; }
+    .concept-box p { margin: 6px 0 10px; line-height: 1.7; font-size: 14px; }
+    .concept-box ul, .concept-box ol { margin: 6px 0 10px 20px; font-size: 14px; line-height: 1.68; }
+    .qa-subhead { font-size: 15px; color: #0f172a; margin: 18px 0 10px; padding-left: 10px; border-left: 3px solid #f59e0b; }
   </style>
 </head>
 <body>
@@ -72,7 +77,22 @@
         </div>
       </section>
 
-      <h2 id="sec-1">1. C 语言底层内功与手撕高频题</h2>
+      <h2 id="sec-1">1. C / C++ 底层内存模型与核心机制</h2>
+
+      <div class="concept-box">
+        <h3>核心知识体系精讲：C/C++ 代码编译后在内存里到底长什么样？</h3>
+        <p>
+          <strong>1. C 程序的五大虚拟内存分区</strong>：从低地址到高地址依次为 <strong>代码段 <code>.text</code></strong>（只读指令）→ <strong>只读常量 <code>.rodata</code></strong> → <strong>已初始化全局/静态变量 <code>.data</code></strong> → <strong>未初始化全局/静态变量 <code>.bss</code></strong>（上电清零，不占 Flash）→ <strong>堆（Heap，向上增长，<code>malloc/free</code>）</strong> ↔ <strong>共享库 <code>mmap</code> 区</strong> ↔ <strong>栈（Stack，向下增长，局部变量与函数调用帧）</strong>。理解这五个区，就能一眼看透 <code>static</code> 作用域/生命周期、栈溢出崩溃和段错误根因。
+        </p>
+        <p>
+          <strong>2. 硬件感知三大关键点</strong>：① <strong><code>volatile</code></strong> 抑制编译器把 MMIO 寄存器或中断共享标志缓存到 CPU 寄存器（但不能替代多核硬件内存屏障）；② <strong>内存对齐</strong>让 CPU 单周期读完数据，<code>packed</code> 虽然省字节但会触发非对齐访存代价；③ <strong>大小端（Endianness）</strong>决定多字节整数低位存低地址（ARM64/x86 小端）还是高地址（网络序大端）。
+        </p>
+        <p>
+          <strong>3. 现代嵌入式 C++ 的底层开销模型</strong>：C++ 多态靠对象头隐藏的 8 字节 <strong><code>vptr</code></strong> 查 <code>.rodata</code> 中的 <strong><code>vtable</code></strong> 实现；资源管理靠 <strong>RAII</strong> 与 <strong><code>std::unique_ptr</code></strong>（零额外开销，强烈推荐），而 <strong><code>std::shared_ptr</code></strong> 因堆控制块与跨核原子引用计数在高频实时帧循环中需谨慎使用；固件常配 <code>-fno-exceptions -fno-rtti</code> 消除异常栈展开抖动与体积膨胀。
+        </p>
+      </div>
+
+      <h3 class="qa-subhead">本模块高频面试问答与手撕解析</h3>
 
       <details class="qa" open>
         <summary>Q1：<code>volatile</code> 的三个经典使用场景是什么？<code>const volatile</code> 合法吗？<code>static</code> 有哪三种作用？ <span class="tag-co">全厂一面必考</span></summary>
@@ -158,6 +178,18 @@ static inline uint32_t spsc_push(struct spsc_ring *r, const uint8_t *src, uint32
 
       <h2 id="sec-2">2. 编译链接、ELF 与动态库（PLT / GOT）</h2>
 
+      <div class="concept-box">
+        <h3>核心知识体系精讲：一条 <code>gcc</code> 命令背后，源码如何变成能在板子上跑的 ELF 可执行文件？</h3>
+        <p>
+          <strong>1. 四阶段流水线</strong>：<strong>预处理（<code>-E</code> 展开 <code>#include/#define</code>）→ 编译（<code>-S</code> 词法/语法/优化生成汇编）→ 汇编（<code>-c</code> 生成带重定位表的 <code>.o</code>）→ 链接（<code>ld</code> 合并所有 <code>.o/.a</code> 的同名段、分配最终虚拟地址 VMA 并修补跨文件符号引用）</strong>。交叉编译时，宿主（x86_64）工具链必须严格匹配目标机（AArch64）的 ABI、指令集与 <code>sysroot</code> 动态库版本。
+        </p>
+        <p>
+          <strong>2. 静态链接 vs 动态链接（PLT / GOT 延迟绑定）</strong>：静态库 <code>.a</code> 是 <code>.o</code> 打包归档，链接后直接塞进可执行文件、部署零依赖但体积大；动态库 <code>.so</code> 编译为位置无关代码（<code>-fPIC</code>），运行时由动态链接器 <code>ld.so</code> 映射共享物理代码页省内存，并通过 <strong>PLT（过程链接表）+ GOT（全局偏移表）</strong> 把外部函数地址解析推迟到首次真正调用时执行，极大加速程序启动。
+        </p>
+      </div>
+
+      <h3 class="qa-subhead">本模块高频面试问答（融会贯通检验）</h3>
+
       <details class="qa" open>
         <summary>Q4：从 C 源码到可执行 ELF 文件的四个阶段是什么？ELF 各段（<code>.text/.rodata/.data/.bss</code>）在 Flash 和 RAM 里怎么分布？ <span class="tag-co">华为/拓竹必考</span></summary>
         <div class="qa-body">
@@ -181,7 +213,22 @@ static inline uint32_t spsc_push(struct spsc_ring *r, const uint8_t *src, uint32
         </div>
       </details>
 
-      <h2 id="sec-3">3. Linux 多线程、IPC 与 RTOS 异构双系统</h2>
+      <h2 id="sec-3">3. Linux 多线程、网络协议栈与 RTOS 异构双系统</h2>
+
+      <div class="concept-box">
+        <h3>核心知识体系精讲：多任务通信、高并发网络收包与硬实时 RTOS 到底怎么配合？</h3>
+        <p>
+          <strong>1. Linux IPC 与高并发事件模型</strong>：进程间隔离地址空间，小控制指令用 <strong>Unix Socket / 管道 / 消息队列</strong>，大图像零拷贝用 <strong>共享内存（<code>shm_open + mmap</code>）或 Unix Socket <code>SCM_RIGHTS</code> 传 DMA-BUF fd</strong>；高并发 I/O 监听靠 <strong><code>epoll</code></strong>（内核红黑树管注册 + 回调就绪链表，O(1) 返回活跃事件，边缘触发 ET 必须配非阻塞循环读至 <code>EAGAIN</code>）。
+        </p>
+        <p>
+          <strong>2. Linux 网卡收包与传输层协议选型</strong>：网口 DMA 将数据包写入 RX Ring 封装为 <strong><code>sk_buff</code></strong> → 触发硬中断后立刻切 <strong>NAPI 软中断批量轮询</strong>防高吞吐中断风暴 → 逐层剥离以太网/IP/TCP 或 UDP 头送入 Socket 接收队列唤醒业务线程。TCP 靠序列号、滑动窗口、三次握手/四次挥手（<code>2MSL TIME_WAIT</code>）保可靠但弱网有队头阻塞；实时视频图传因此多走 UDP + RTP/FEC。
+        </p>
+        <p>
+          <strong>3. 硬实时 RTOS（FreeRTOS）核心机制</strong>：工业机器人/无人机/3D 打印机常把微秒级电机控制放 MCU 跑 FreeRTOS——每个任务拥有独立栈与 <strong>TCB</strong>，<code>SysTick</code> 周期节拍仅触发处于全芯片最低优先级的 <strong><code>PendSV</code> 异常</strong>，确保所有外设硬中断退净后再安全保存/恢复寄存器切任务；核间通过 RPMsg / 共享内存与 Linux 视觉核无缝协同。
+        </p>
+      </div>
+
+      <h3 class="qa-subhead">本模块高频面试问答（融会贯通检验）</h3>
 
       <details class="qa" open>
         <summary>Q6：Linux 常见进程间通信（IPC）方式有哪些？视频帧/大流量场景为什么选共享内存或 DMA-BUF？<code>epoll</code> 的 LT 与 ET 模式区别？ <span class="tag-co">全厂高频</span></summary>
@@ -239,6 +286,21 @@ static inline uint32_t spsc_push(struct spsc_ring *r, const uint8_t *src, uint32
       </details>
 
       <h2 id="sec-4">4. 嵌入式疑难排错方法论（Crash / 内存泄漏 / 性能剖析）</h2>
+
+      <div class="concept-box">
+        <h3>核心知识体系精讲：遇到疑难杂症别瞎猜——建立“现象 → 工具 → 证据 → 根因”四类排错体系</h3>
+        <p>
+          嵌入式工程师真正拉开差距的，不是写正常流程的速度，而是面对<strong>“跑了 8 小时偶发死机、内存每天涨 5 MB、画面偶发卡顿”</strong>时有没有系统化的观测方法论：
+        </p>
+        <ul>
+          <li><strong>崩溃踩内存类</strong>：用户态靠 <strong>Core Dump + GDB <code>bt</code> + ASan</strong>，内核态靠 <strong>串口 Oops PC/LR + <code>addr2line -e vmlinux</code> + KASAN / SLUB_DEBUG</strong>，绝不靠肉眼猜野指针；</li>
+          <li><strong>卡死与死锁类</strong>：用户态 <code>gdb thread apply all bt</code> 抓互等锁现场，内核态 <code>cat /proc/&lt;pid&gt;/stack</code>、<code>sysrq-w</code> 与 <code>lockdep</code> 秒定环路；</li>
+          <li><strong>内存泄漏类</strong>：区分用户态 RSS（<code>smaps</code>）、内核对象（<code>/proc/slabinfo</code>）还是多媒体缓冲（<code>/proc/rk_dmabuf/size</code>），用 <code>FrameScope v1.3</code> OLS 斜率与反复启停归零实证；</li>
+          <li><strong>性能与延迟类</strong>：先宏观（<code>FrameScope</code> 5 秒锁定 CPU/IRQ/ISP/DMC 哪一层撞墙），再微观（<code>ftrace</code> / <code>perf</code> 抓微秒时间线与火焰图直击热点函数）。</li>
+        </ul>
+      </div>
+
+      <h3 class="qa-subhead">本模块高频面试问答（融会贯通检验）</h3>
 
       <details class="qa" open>
         <summary>Q8：线上设备运行几小时后偶发段错误（Segfault）、内核 Oops、死锁或 OOM，你的标准化排查工具链是什么？ <span class="tag-co">全厂二面必考</span></summary>

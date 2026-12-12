@@ -15,6 +15,11 @@
     .tag-co { display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 99px; background: #fee2e2; color: #991b1b; font-weight: 600; margin-left: 6px; vertical-align: middle; }
     .tag-co.blue { background: #dbeafe; color: #1e40af; }
     .tag-co.green { background: #dcfce7; color: #166534; }
+    .concept-box { background: #f8fafc; border: 1px solid #cbd5e1; border-left: 4px solid #2563eb; border-radius: 10px; padding: 16px 20px; margin: 14px 0 22px; }
+    .concept-box h3 { margin: 0 0 10px; font-size: 15.5px; color: #1e3a8a; }
+    .concept-box p { margin: 6px 0 10px; line-height: 1.7; font-size: 14px; }
+    .concept-box ul, .concept-box ol { margin: 6px 0 10px 20px; font-size: 14px; line-height: 1.68; }
+    .qa-subhead { font-size: 15px; color: #0f172a; margin: 18px 0 10px; padding-left: 10px; border-left: 3px solid #f59e0b; }
   </style>
 </head>
 <body>
@@ -109,7 +114,25 @@
         <div class="diagram-caption">图 9.1-1 Linux 底软 / 内核工程师高频面试知识图谱（四维全覆盖）</div>
       </div>
 
-      <h2 id="sec-1">1. 进程管理与调度器（CFS / RT / 实时性）</h2>
+      <h2 id="sec-1">1. 进程管理与调度器（CFS / EAS / RT）</h2>
+
+      <div class="concept-box">
+        <h3>核心知识体系精讲：进程是什么？Linux 怎么实现多任务并发调度？</h3>
+        <p>
+          <strong>1. 进程的本质（资源的容器）与线程的本质（调度的单元）</strong>：操作系统要在有限的几颗 CPU 核上同时跑几十个程序，核心手段是把“程序运行现场”抽象成内核数据结构 <strong><code>struct task_struct</code>（进程控制块 PCB）</strong>。它记录了 PID、状态、优先级、打开的文件表（<code>files_struct</code>）、虚拟地址空间（<code>mm_struct</code>）以及指向独立内核栈（ARM64 通常 16 KB）的指针。Linux 没有单独的“线程结构体”，线程只是通过 <code>clone()</code> 创建、与其他线程共享同一份 <code>mm_struct</code> 与文件表的 <code>task_struct</code>。
+        </p>
+        <p>
+          <strong>2. 进程五状态机如何流转</strong>：创建进入 <code>TASK_RUNNING (R)</code> 排队等待 CPU → 拿到时间片上核运行 → 等待外设/锁/事件时主动让出 CPU 进入 <code>TASK_INTERRUPTIBLE (S)</code>（可被信号打断）或 <code>TASK_UNINTERRUPTIBLE (D)</code>（关键硬件 I/O 屏蔽信号）→ 事件完成被 <code>wake_up()</code> 移回就绪队列 → 进程退出变成 <code>EXIT_ZOMBIE (Z)</code>，等待父进程 <code>waitpid()</code> 回收最后的 <code>task_struct</code>。
+        </p>
+        <p>
+          <strong>3. 调度器怎么选“下一个跑谁”？</strong>：Linux 内核按严格优先级串联了 5 个调度类：<strong><code>Stop &gt; Deadline (DL) &gt; RT (FIFO/RR, 0~99) &gt; Fair (CFS/EEVDF, nice -20~+19) &gt; Idle</code></strong>。每颗 CPU 核各自维护一套运行队列 <code>struct rq</code>（锁在核内减少多核竞争），普通进程由 <strong>CFS（完全公平调度器）</strong> 按虚拟运行时间 <code>vruntime</code> 组织成红黑树，永远挑最左节点（欠账最多者）运行；内核每隔 1 ms~4 ms 的 <code>tick</code> 中断或任务唤醒瞬间检查是否需要置位 <code>TIF_NEED_RESCHED</code> 触发抢占，并在多核间通过 <strong>Load Balance（负载均衡）</strong> 或移动端 <strong>EAS（能效感知调度）</strong> 动态迁移任务。
+        </p>
+        <p>
+          <strong>4. 两条不可逾越的执行上下文边界</strong>：系统调用陷入内核属于<strong>进程上下文</strong>（有 <code>current</code>、可睡眠调度）；硬件 IRQ 异步打断 CPU 属于<strong>中断上下文</strong>（不属于任何进程、严禁睡眠）。所有关于锁、内存分配和延时的禁忌都源于这条红线。
+        </p>
+      </div>
+
+      <h3 class="qa-subhead">本模块高频面试问答（融会贯通检验）</h3>
 
       <details class="qa" open>
         <summary>Q1：Linux 内核中进程和线程的本质区别是什么？<code>fork()</code>、<code>vfork()</code>、<code>clone()</code> 有什么关系？ <span class="tag-co">华为/大疆高频</span></summary>
@@ -166,6 +189,29 @@
       </details>
 
       <h2 id="sec-2">2. 内存管理（MMU / Buddy / Slab / CMA / DMA）</h2>
+
+      <div class="concept-box">
+        <h3>核心知识体系精讲：Linux 内存管理是什么？从虚拟地址到物理 DDR 是怎么一层层实现的？</h3>
+        <p>
+          <strong>1. 内存管理要解决哪 4 个核心问题？</strong>：① <strong>隔离与扩展</strong>（每个进程以为自己独占连续的 48-bit 虚拟地址空间，互不踩踏）；② <strong>高效分配</strong>（大块物理页不产生外部碎片，小块内核结构体不产生内部碎片）；③ <strong>外设 DMA 协同</strong>（给摄像头/网卡/ISP 提供物理连续或 IOMMU 连续的大块缓冲，并保证 CPU Cache 与 DDR 数据一致）；④ <strong>兜底回收</strong>（内存紧张时先回收缓存，万不得已按规则 OOM 保系统不死）。
+        </p>
+        <p>
+          <strong>2. 虚拟地址如何翻译成物理地址（MMU + 多级页表 + TLB）</strong>：用户态看到的指针全是虚拟地址（VA）。Linux 用红黑树管理的 <strong><code>vm_area_struct (VMA)</code></strong> 描述进程有哪些合法虚拟区间（代码段、堆、mmap 区、栈）。CPU 访问 VA 时，硬件 <strong>MMU</strong> 先查高速缓存 <strong>TLB</strong>；若未命中，则按 <code>TTBR0_EL1</code>（用户）或 <code>TTBR1_EL1</code>（内核）自动走 <strong>四级页表（PGD → PUD → PMD → PTE）</strong> 查出物理页框号（PFN）+ 页内偏移（12 bit = 4 KB）。若 PTE 尚未建立，触发 <strong>缺页异常（Page Fault）</strong>，由内核按需补页（Demand Paging）或写时复制（COW）。
+        </p>
+        <p>
+          <strong>3. 物理内存的三层分配架构</strong>：
+        </p>
+        <ul>
+          <li><strong>底层页框管理 —— Buddy 伙伴系统</strong>：将空闲物理页按 <code>2⁰, 2¹, ..., 2¹⁰</code> 个连续页（4 KB ~ 4 MB）分成 11 条链表。分配时找不到恰好大小就向上拆分，释放时检查相邻“伙伴块”是否也空闲并向上合并，从根本上治理<strong>外部碎片</strong>；</li>
+          <li><strong>中层小对象池 —— SLUB 分配器</strong>：内核频繁创建几十字节的 <code>task_struct</code>、<code>inode</code>、<code>sk_buff</code>，若直接向 Buddy 要 4 KB 会浪费 95% 空间（内部碎片）。SLUB 向 Buddy 批发整页，切成固定尺寸的对象槽池（<code>/proc/slabinfo</code>）并配每核本地缓存（Per-CPU Slab），实现纳秒级无锁分配；</li>
+          <li><strong>大块 DMA 专用层 —— CMA 与 IOMMU</strong>：传统无 IOMMU 外设需要大块连续物理内存，Linux 用 <strong>CMA（连续内存分配器）</strong> 在空闲时借给系统当可迁移 Page Cache、外设需要时迁出页面腾出连续区；而像本板 RV1126B 的 ISP/AVSP/VENC/NPU 全部带独立 <strong>IOMMU</strong>，可直接由 <strong>DMA-BUF</strong> 分配离散 4 KB 物理页再映射成设备连续 IOVA，彻底打破 CMA 容量上限！</li>
+        </ul>
+        <p>
+          <strong>4. 多核与 DMA 一致性及内存回收</strong>：多核 CPU 之间靠硬件 <strong>MESI 协议</strong>自动维护 L1/L2 Cache 一致性（注意 64B Cache Line 伪共享）；但 CPU 与外部 DMA 之间往往没有硬件嗅探，必须在交接缓冲区时显式做 <strong>Clean（刷脏进 DDR） / Invalidate（作废旧缓存）</strong>。当空闲页低于 <code>low</code> 水位时，内核唤醒后台 <code>kswapd</code> 扫描 <strong>Active/Inactive LRU</strong> 链表回收冷页；跌破 <code>min</code> 则触发同步 <strong>Direct Reclaim</strong>（造成业务卡顿）直至 <strong>OOM Killer</strong>。
+        </p>
+      </div>
+
+      <h3 class="qa-subhead">本模块高频面试问答（融会贯通检验）</h3>
 
       <details class="qa" open>
         <summary>Q5：1 GB 物理内存的嵌入式 Linux 板子上，用户态 <code>malloc(1.5GB)</code> 会成功吗？写出从 <code>malloc</code> 到拿到真实物理页的完整过程。 <span class="tag-co">华为/影石必考</span></summary>
@@ -243,6 +289,21 @@
 
       <h2 id="sec-3">3. 文件系统（VFS / Page Cache / mmap）</h2>
 
+      <div class="concept-box">
+        <h3>核心知识体系精讲：Linux “一切皆文件”是怎么靠 VFS 和 Page Cache 落地的？</h3>
+        <p>
+          <strong>1. VFS（虚拟文件系统）的分层解耦</strong>：底层存储形态千差万别——eMMC 上的 ext4、只读根文件系统 SquashFS/EROFS、内存盘 tmpfs、内核虚拟接口 procfs/sysfs，甚至摄像头 <code>/dev/video24</code> 字符设备。Linux 在用户态系统调用（<code>open/read/write/ioctl/mmap</code>）与底层实现之间插入一层面向对象的抽象接口 <strong>VFS</strong>，用四个核心结构体统一全局视图：<strong><code>super_block</code>（文件系统实例） → <code>dentry</code>（路径目录项缓存） → <code>inode</code>（唯一文件实体与权限/大小） ← <code>file</code>（单次 <code>open</code> 的会话与读写偏移 <code>f_pos</code>）</strong>。
+        </p>
+        <p>
+          <strong>2. 磁盘 I/O 为什么那么快？—— Page Cache 页缓存</strong>：机械盘/eMMC 读写延迟高达毫秒级，而内存只需几十纳秒。Linux 默认的 <strong>Buffered IO</strong> 在内存中维护以 4 KB 页为单位的 <strong>Page Cache</strong>：读文件时顺带预读（Readahead）进缓存；写文件时先写进 Page Cache 标为脏页（Dirty Page）立即返回，由后台回写线程批量合并落盘。对于大文件视频流，则可通过 <code>O_DIRECT</code> 绕过页缓存防污染，或通过 <code>mmap</code> 把内核页直接映射进用户虚拟地址省去一次 <code>copy_to_user</code>。
+        </p>
+        <p>
+          <strong>3. 嵌入式闪存与掉电保护设计</strong>：嵌入式设备随时可能被强拔电源，量产系统通常采用 <strong>只读抗掉电根分区（SquashFS / EROFS） + 可写数据分区（ext4 JBD2 日志 / F2FS） + OverlayFS 联合挂载</strong>，配合“写临时文件 → <code>fsync()</code> → <code>rename()</code> 原子替换”，确保系统底包与关键配置永不因断电损坏。
+        </p>
+      </div>
+
+      <h3 class="qa-subhead">本模块高频面试问答（融会贯通检验）</h3>
+
       <details class="qa" open>
         <summary>Q8：Linux VFS（虚拟文件系统）的四大核心对象是什么？打开同一个文件两次时，哪些对象共享、哪些独立？ <span class="tag-co">华为高频</span></summary>
         <div class="qa-body">
@@ -301,6 +362,27 @@
       </details>
 
       <h2 id="sec-4">4. 内核并发、同步原语与内存屏障</h2>
+
+      <div class="concept-box">
+        <h3>核心知识体系精讲：内核为什么会产生并发竞态？同步原语与内存屏障的底层机制是什么？</h3>
+        <p>
+          <strong>1. 内核态的四大并发来源</strong>：① <strong>SMP 多核真正并行</strong>（核 0 和核 1 同时跑同一段驱动代码）；② <strong>内核抢占（Preempt）</strong>（高优先级任务在进程上下文打断当前内核路径）；③ <strong>硬中断 / 软中断异步打断</strong>（刚改了一半链表就被 IRQ 抢走 CPU 并访问同一链表）；④ <strong>DMA 与 CPU 并发访问同一块内存</strong>。
+        </p>
+        <p>
+          <strong>2. 四层同步机制怎么实现、怎么选？</strong>
+        </p>
+        <ul>
+          <li><strong>最轻：原子操作（<code>atomic_t</code>）</strong>：编译为 ARM64 硬件独占指令（<code>LDXR/STXR</code>）或 LSE 原子指令（<code>LDADD</code>），适合纯计数器/状态位；</li>
+          <li><strong>短临界区 / 中断上下文：自旋锁（<code>spinlock_t</code>）</strong>：拿不到锁不睡眠、原地忙等并关抢占；若该锁同时被硬中断访问，<strong>必须用 <code>spin_lock_irqsave()</code> 关本地中断</strong>，否则“本核持锁 → 被中断打断 → ISR 再去抢同一把锁”会 100% 永久死锁！</li>
+          <li><strong>长临界区 / 可能睡眠：互斥锁（<code>mutex</code>）与读写信号量（<code>rwsem</code>）</strong>：拿不到锁主动切出睡眠（带乐观自旋 MCS 优化），严禁用于中断上下文；</li>
+          <li><strong>极端读多写少：RCU（Read-Copy-Update）</strong>：读者仅关闭抢占（<code>rcu_read_lock</code>，几乎 0 开销），写者复制一份新数据修改后原子替换指针，等所有核都经历一次静止状态（宽限期 Grace Period）后再安全释放旧副本。</li>
+        </ul>
+        <p>
+          <strong>3. 为什么加了无锁标志还会错？—— 两层乱序与内存屏障</strong>：GCC 优化会做<strong>编译器乱序</strong>，ARM64 弱内存模型 CPU 还会做<strong>硬件发射/写缓冲乱序</strong>。<code>volatile</code> 只能防第一层；跨核无锁通信（如 SPSC 队列、RPMsg 共享内存）必须插入 <strong>硬件内存屏障（<code>smp_wmb / smp_rmb</code> → ARM64 <code>dmb ishst/ishld</code>，或 C11 <code>release/acquire</code>）</strong>，确保数据本体先于完成标志对其他核可见。
+        </p>
+      </div>
+
+      <h3 class="qa-subhead">本模块高频面试问答（融会贯通检验）</h3>
 
       <details class="qa" open>
         <summary>Q11：<code>spinlock</code>、<code>mutex</code>、<code>semaphore</code>、<code>rwsem</code>、<code>RCU</code> 的底层区别与选型口诀是什么？ <span class="tag-co">全厂必考</span></summary>

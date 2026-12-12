@@ -15,6 +15,11 @@
     .tag-co { display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 99px; background: #fee2e2; color: #991b1b; font-weight: 600; margin-left: 6px; vertical-align: middle; }
     .tag-co.blue { background: #dbeafe; color: #1e40af; }
     .tag-co.green { background: #dcfce7; color: #166534; }
+    .concept-box { background: #f8fafc; border: 1px solid #cbd5e1; border-left: 4px solid #2563eb; border-radius: 10px; padding: 16px 20px; margin: 14px 0 22px; }
+    .concept-box h3 { margin: 0 0 10px; font-size: 15.5px; color: #1e3a8a; }
+    .concept-box p { margin: 6px 0 10px; line-height: 1.7; font-size: 14px; }
+    .concept-box ul, .concept-box ol { margin: 6px 0 10px 20px; font-size: 14px; line-height: 1.68; }
+    .qa-subhead { font-size: 15px; color: #0f172a; margin: 18px 0 10px; padding-left: 10px; border-left: 3px solid #f59e0b; }
   </style>
 </head>
 <body>
@@ -74,6 +79,22 @@
 
       <h2 id="sec-1">1. 系统启动链路（BootROM → U-Boot → Kernel → PID 1）</h2>
 
+      <div class="concept-box">
+        <h3>核心知识体系精讲：一块裸板通电后，到底是怎么一步步跑起 Linux 的？</h3>
+        <p>
+          <strong>1. 为什么不能一步直接启动 Linux 内核？</strong>：因为上电瞬间片外 DDR 还没初始化（完全不能读写）、片内 SRAM 只有几十到几百 KB、外设控制器全在复位态，而 Linux 内核镜像动辄 30~40 MiB。因此嵌入式启动必然是一场<strong>“以小载大、逐级交棒”</strong>的五阶段接力：
+        </p>
+        <ol>
+          <li><strong>BootROM（掩膜固化在芯片里）</strong>：上电从复位地址执行，按启动顺序扫 eMMC/SPI-Flash/USB MaskROM，把几百 KB 的第一阶段引导程序读进片内 SRAM；</li>
+          <li><strong>TPL / SPL（极简二级引导）</strong>：干最脏最累的底层活——初始化主时钟 PLL 和 DDR 控制器并完成 DDR 物理训练（Training）。一旦 DDR 可用，立刻把大块头固件搬入 DDR；</li>
+          <li><strong>TF-A（BL31，运行在 EL3）</strong>：常驻高特权安全监控器，负责多核开关（PSCI）、TrustZone 切换以及 6.1 节的 DDR 在线自刷新切频；</li>
+          <li><strong>U-Boot（EL2/EL1）</strong>：具备网卡/USB/eMMC 驱动与命令行，读取 FIT 镜像（<code>boot.img</code> 中的 <code>Image</code> + <code>DTB</code> + 本板 <code>resource.img</code>），做好自我重定位腾出低端 DDR，将 DTB 地址装入 <code>x0</code>、关 MMU/D-Cache 后纵身跳入内核入口；</li>
+          <li><strong>Linux Kernel → PID 1</strong>：汇编 <code>head.S</code> 建临时页表开 MMU → C 入口 <code>start_kernel()</code> 初始化内存/调度/GIC/设备树 → <code>rest_init()</code> 拉起 PID 1（<code>kernel_init</code>）按 <code>initcall 0~7</code> 依次加载驱动 → 挂载 rootfs 并 <code>execve("/sbin/init")</code> 进入用户空间！</li>
+        </ol>
+      </div>
+
+      <h3 class="qa-subhead">本模块高频面试问答（融会贯通检验）</h3>
+
       <details class="qa" open>
         <summary>Q1：ARM64 嵌入式 Linux 从上电到进入用户态 Shell 的完整启动流程是什么？U-Boot 为什么要做重定位（Relocation）？ <span class="tag-co">全厂必考</span></summary>
         <div class="qa-body">
@@ -100,6 +121,21 @@
       </details>
 
       <h2 id="sec-2">2. 设备模型、设备树与板级 Bring-up 全链路</h2>
+
+      <div class="concept-box">
+        <h3>核心知识体系精讲：Linux 设备模型与设备树（DTS）是如何把“硬件描述”和“驱动逻辑”彻底解耦的？</h3>
+        <p>
+          <strong>1. 设备驱动模型三巨头（Bus / Device / Driver）</strong>：Linux 把所有驱动统一组织到 <code>/sys/bus/</code> 下的虚拟或物理总线上（<code>platform</code>、<code>i2c</code>、<code>spi</code>、<code>pci</code>、<code>usb</code>）。每条总线维护两条链表——<strong>设备链表（<code>device</code>，描述“板子上焊了什么硬件、地址/中断/引脚是多少”）</strong> 和 <strong>驱动链表（<code>driver</code>，描述“怎么操作这类芯片的通用 C 代码”）</strong>。无论先注册设备还是先注册驱动，总线都会立刻调用 <code>.match()</code> 两两撮合；配对成功则回调 <code>probe()</code> 初始化硬件，并依托底层 <code>kobject</code> 在 <code>/sys</code> 下自动投影出层级目录树。
+        </p>
+        <p>
+          <strong>2. 为什么必须有设备树（Device Tree）？</strong>：早期 ARM Linux 把每个板子的 GPIO/寄存器地址硬编码在海量 <code>board-xxx.c</code> 文件里，换一块底板就要重编整个内核。引入设备树后，SoC 通用定义写在 <code>rv1126b.dtsi</code>，板级差异写在 <code>rv1126b-alientek-nodisplay.dts</code>，经 <code>dtc</code> 编译成二进制 <code>.dtb</code> 传给内核。同一份内核 <code>Image</code> 只需更换不同 <code>.dtb</code> 就能无缝点亮几十款不同板卡。
+        </p>
+        <p>
+          <strong>3. 现代驱动的三大工程底座</strong>：① <strong><code>-EPROBE_DEFER</code></strong> 自动解决供电/时钟/PHY 依赖的加载先后顺序；② <strong><code>devm_*</code> 托管资源管理</strong>（<code>devm_kzalloc / devm_gpiod_get / devm_request_threaded_irq</code>）在 <code>probe</code> 失败或卸载时自动逆序释放防泄漏；③ <strong><code>pinctrl_bind_pins()</code></strong> 在进入驱动 <code>probe()</code> 前由内核核心自动完成默认引脚复用。
+        </p>
+      </div>
+
+      <h3 class="qa-subhead">本模块高频面试问答（融会贯通检验）</h3>
 
       <details class="qa" open>
         <summary>Q3：设备树（DTS）里的节点是如何与驱动 <code>probe()</code> 匹配上的？如果遇到 <code>-EPROBE_DEFER</code> 是怎么回事？ <span class="tag-co">全厂必考</span></summary>
@@ -152,6 +188,22 @@ module_platform_driver() -&gt; platform_driver_register()
       </details>
 
       <h2 id="sec-3">3. 中断底半部、字符设备与硬件总线（I2C / SPI / UART / MIPI）</h2>
+
+      <div class="concept-box">
+        <h3>核心知识体系精讲：硬件中断怎么送进驱动？五大常见板级总线各自怎么工作？</h3>
+        <p>
+          <strong>1. Linux 中断子系统两大核心设计</strong>：① <strong>编号隔离（<code>irq_domain</code>）</strong>：面对“GIC 主控制器 → GPIO 级联控制器 → PMIC I2C 扩展中断”多层结构，内核为每个控制器建立 <code>irq_domain</code> 将各自从 0 开始的硬件号 <code>hwirq</code> 映射为全局唯一虚拟号 <code>virq</code>；② <strong>顶底半部解耦</strong>：硬中断上半部必须微秒级快进快出（清标志、收急件），耗时或需睡眠（如走 I2C 读外设状态）的逻辑统统推迟到下半部（<code>softirq / tasklet</code> 不可睡眠，<code>workqueue / request_threaded_irq</code> 运行在内核线程可安全睡眠）。
+        </p>
+        <p>
+          <strong>2. 驱动开发必须吃透的五类总线分工</strong>：
+        </p>
+        <ul>
+          <li><strong>控制面低速总线</strong>：<strong>UART</strong>（2 线异步控制台/模组通信）、<strong>I2C</strong>（2 线开漏上拉“线与”仲裁，带 7-bit 地址与 ACK，专配 Sensor/Codec/PMIC 寄存器）、<strong>SPI</strong>（4 线全双工无 ACK，高速直连 Flash 与 8 kHz IMU）；</li>
+          <li><strong>数据面高速总线</strong>：<strong>MIPI CSI-2</strong>（差分 LP/HS 双态切换，单向高速传摄像头 RAW 像素）；<strong>PCIe</strong>（树状点对点差分链路，枚举探测 BDF 与 BAR 窗口，现代用 MSI/MSI-X 写内存消息替代共享电平中断）；<strong>USB</strong>（Host 轮询主从架构，分层为 HCD 控制器 / USB Core / Class &amp; Gadget 驱动，按业务分为 Control/Bulk/Interrupt/Isochronous 四种传输，内核统一用异步 <strong>URB</strong> 提交）。</li>
+        </ul>
+      </div>
+
+      <h3 class="qa-subhead">本模块高频面试问答（融会贯通检验）</h3>
 
       <details class="qa" open>
         <summary>Q5：中断上半部和下半部（<code>softirq</code> / <code>tasklet</code> / <code>workqueue</code> / <code>threaded_irq</code>）的区别与选型？ <span class="tag-co">全厂必考</span></summary>
@@ -233,6 +285,21 @@ module_platform_driver() -&gt; platform_driver_register()
       </details>
 
       <h2 id="sec-4">4. 功耗管理、时钟/电源子系统与 DVFS / DMC</h2>
+
+      <div class="concept-box">
+        <h3>核心知识体系精讲：Linux 如何统一管理一颗 SoC 的供电、时钟、动态调频与休眠温控？</h3>
+        <p>
+          <strong>1. 公共资源引用计数树（Common Clock + Regulator + Power Domain）</strong>：SoC 内部几十个外设共享寥寥几颗 PLL 时钟与 LDO 电源轨。内核把所有时钟和电源抽象成带引用计数的父子树——消费者只需按规范成对调用 <code>clk_prepare_enable / disable_unprepare</code> 与 <code>regulator_enable / disable</code>，引用计数归零时底层才真正关门控断电，彻底消除外设间“误关别人电”的冲突。
+        </p>
+        <p>
+          <strong>2. 功耗管理的两个层级</strong>：① <strong>Runtime PM（设备级动态功耗）</strong>：系统正常运行时，摄像头/AVSP/NPU 等外设一旦空闲即自动断电停钟，开流时 <code>pm_runtime_get_sync()</code> 毫秒级唤醒；② <strong>System Sleep（整机级休眠 STR）</strong>：当没有任何活跃 <strong>Wakeup Source（Wakelock）</strong> 阻止休眠时，冻结进程 → 逐一调用外设 <code>dev_pm_ops.suspend()</code> → 关从核 → 经 PSCI 令 DDR 进自刷新、CPU 断电等待唤醒源中断。
+        </p>
+        <p>
+          <strong>3. 性能与发热的动态平衡（DVFS + Thermal）</strong>：CPU 用 <code>cpufreq</code>、DDR/NPU/GPU 用 <code>devfreq</code>，依据 OPP 频压表遵守<strong>“升频先升压、降频先降频”</strong>铁律动态伸缩算力（其中 DMC 切频需经 SMC 在 SRAM 执行）；同时由 <strong>Thermal 框架（温度 Sensor → Governor 策略 → Cooling Device 降频/风扇）</strong> 在高温时兜底限频，保系统 7×24 小时不热死机。
+        </p>
+      </div>
+
+      <h3 class="qa-subhead">本模块高频面试问答（融会贯通检验）</h3>
 
       <details class="qa" open>
         <summary>Q8：Linux 驱动如何规范使用 <code>Common Clock</code>、<code>Regulator</code> 与 <code>Runtime PM</code>？为什么不能用全局变量手动管理？ <span class="tag-co">华为/影石高频</span></summary>

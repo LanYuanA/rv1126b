@@ -15,6 +15,11 @@
     .tag-co { display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 99px; background: #fee2e2; color: #991b1b; font-weight: 600; margin-left: 6px; vertical-align: middle; }
     .tag-co.blue { background: #dbeafe; color: #1e40af; }
     .tag-co.green { background: #dcfce7; color: #166534; }
+    .concept-box { background: #f8fafc; border: 1px solid #cbd5e1; border-left: 4px solid #2563eb; border-radius: 10px; padding: 16px 20px; margin: 14px 0 22px; }
+    .concept-box h3 { margin: 0 0 10px; font-size: 15.5px; color: #1e3a8a; }
+    .concept-box p { margin: 6px 0 10px; line-height: 1.7; font-size: 14px; }
+    .concept-box ul, .concept-box ol { margin: 6px 0 10px 20px; font-size: 14px; line-height: 1.68; }
+    .qa-subhead { font-size: 15px; color: #0f172a; margin: 18px 0 10px; padding-left: 10px; border-left: 3px solid #f59e0b; }
   </style>
 </head>
 <body>
@@ -116,6 +121,18 @@
 
       <h2 id="sec-1">1. ARMv8 (AArch64) 体系结构与寄存器级核心</h2>
 
+      <div class="concept-box">
+        <h3>核心知识体系精讲：ARMv8 (AArch64) 处理器架构全景——特权、安全世界、页表与内存属性</h3>
+        <p>
+          <strong>1. 二维权限隔离（异常级别 EL0~EL3 × 普通/安全世界）</strong>：ARMv8 把 CPU 执行权限划分为 4 级：<strong>EL0（应用） → EL1（Linux / OP-TEE 内核） → EL2（Hypervisor 虚拟化） → EL3（TF-A 安全监控器）</strong>。同时引入 <strong>TrustZone</strong> 将硬件总线一分为二（普通世界 Non-Secure vs 安全世界 Secure），指纹/密钥/安全启动逻辑隔离在 EL1s（OP-TEE）与 EL3，即使 Linux 内核被攻破也无法窃取密钥。
+        </p>
+        <p>
+          <strong>2. 高效虚实地址转换与内存属性模型</strong>：ARM64 为用户空间（<code>TTBR0_EL1</code>）与内核空间（<code>TTBR1_EL1</code>）配备双页表基址寄存器，进程切换配合 <strong>ASID</strong> 无需刷新内核 TLB。每块页表项不仅存物理地址，还经 <code>MAIR_EL1</code> 严格标注<strong>内存属性</strong>——普通内存标为 <code>Normal Cacheable</code>（允许乱序、合并与缓存提速），而硬件外设寄存器必须标为 <strong><code>Device-nGnRnE</code></strong>（禁止写合并、禁止重排、禁止半路提前应答）。核间原子同步也从早期 LL/SC（<code>LDXR/STXR</code>）演进到了 ARMv8.1 单指令 LSE（<code>LDADD/CAS</code>）。
+        </p>
+      </div>
+
+      <h3 class="qa-subhead">本模块高频面试问答（融会贯通检验）</h3>
+
       <details class="qa" open>
         <summary>Q1：简述 ARMv8 的四个异常级别（<code>EL0 ~ EL3</code>）、<code>TTBR0_EL1 / TTBR1_EL1</code> 双页表基址机制，以及为什么 MMIO 外设寄存器必须映射为 <code>Device-nGnRnE</code>？ <span class="tag-co">华为海思/地平线必考</span></summary>
         <div class="qa-body">
@@ -145,6 +162,18 @@
 
       <h2 id="sec-2">2. 异构多核核间通信（OpenAMP / RPMsg / Mailbox）</h2>
 
+      <div class="concept-box">
+        <h3>核心知识体系精讲：为什么高端 SoC 采用“Linux 大核 + RTOS/MCU 小核”异构架构？它们怎么对话？</h3>
+        <p>
+          <strong>1. AMP（非对称多处理）分工哲学</strong>：Linux 擅长视觉 AI、全景编解码、网络协议栈与文件系统，但中断抖动在毫秒级；Cortex-M/R 或 RISC-V 实时核擅长 200 ms 极速冷启动、微秒级 FOC 电机控制、CAN 报文收发与功能安全（ASIL-B/D）。把两类核塞进同一颗芯片各司其职，就形成了现代智驾域控、3D 打印机与具身机器人的主流 <strong>AMP 异构架构</strong>。
+        </p>
+        <p>
+          <strong>2. 核间协同三件套（<code>remoteproc</code> + <code>RPMsg / Virtio</code> + <code>Mailbox</code>）</strong>：① <strong><code>remoteproc</code></strong> 管生命周期（Linux 负责把 MCU 固件 ELF 载入内存、解复位、心跳监控及死机热重启）；② <strong><code>Virtio Vring + RPMsg</code></strong> 管数据面（双方在预留共享 DDR/SRAM 上维护无锁环形描述符表，小控制包直传、大帧只传物理地址零拷贝）；③ <strong><code>Hardware Mailbox</code></strong> 管控制面（一方写完数据 + <code>dma_wmb()</code> 后，写门铃寄存器向另一方核发硬件核间中断唤醒处理）。
+        </p>
+      </div>
+
+      <h3 class="qa-subhead">本模块高频面试问答（融会贯通检验）</h3>
+
       <details class="qa" open>
         <summary>Q3：在“Linux A核 + RTOS/MCU 核”异构 SoC（如地平线 J5/J6、瑞芯微、车规域控、拓竹/大疆飞控）中，核间通信（IPC）如何设计？写出 OpenAMP / RPMsg 完整调用链。 <span class="tag-co">地平线/拓竹/车厂必考</span></summary>
         <div class="qa-body">
@@ -172,6 +201,18 @@ MCU/RTOS 侧收到 Mailbox 硬中断
 
       <h2 id="sec-3">3. 车规总线（CAN-FD / 车载以太网 / gPTP 同步）</h2>
 
+      <div class="concept-box">
+        <h3>核心知识体系精讲：车规控制总线、服务化以太网与多传感器亚微秒时钟同步</h3>
+        <p>
+          <strong>1. 实时控制层：CAN / CAN-FD 与机器人 EtherCAT</strong>：汽车底盘与动力域极度看重抗干扰和确定性优先级。<strong>CAN</strong> 用双绞差分线和“显性 0 覆盖隐性 1”的物理线与特性实现<strong>非破坏性逐位仲裁</strong>（ID 越小优先级越高、永不丢帧重传）；<strong>CAN-FD</strong> 在此基础上引入数据段变速（升至 5~8 Mbps）与 64 字节大载荷。人形/工业机器人多关节伺服则常走 <strong>EtherCAT</strong>（单以太网帧飞速穿过全部关节从站原地读写，1 kHz+ 控制环抖动 &lt; 1 μs）。
+        </p>
+        <p>
+          <strong>2. 高带宽骨干与统一授时：SOME/IP 与 IEEE 802.1AS (gPTP)</strong>：车内摄像头/雷达数据汇聚后，ECU 间面向服务的通信采用车载以太网 <strong>SOME/IP</strong>；而为了让分布全车的激光雷达、8 路摄像头与 IMU 处于同一微秒级时间轴，全网运行 <strong>gPTP（IEEE 802.1AS）</strong> 依靠网卡硬件时间戳（PHC）校准链路延迟，再由主域控硬件分频输出 <strong>PPS 秒脉冲 + FSYNC 帧脉冲</strong> 锁死所有传感器采样时刻。
+        </p>
+      </div>
+
+      <h3 class="qa-subhead">本模块高频面试问答（融会贯通检验）</h3>
+
       <details class="qa" open>
         <summary>Q4：CAN 总线的非破坏性逐位仲裁原理是什么？CAN-FD 相对经典 CAN 做了哪两项关键突破？智驾/机器人多传感器（相机 + 激光雷达 + IMU）怎么做到亚微秒级时间同步？ <span class="tag-co blue">车厂/地平线/机器人必考</span></summary>
         <div class="qa-body">
@@ -184,6 +225,18 @@ MCU/RTOS 侧收到 Mailbox 硬中断
       </details>
 
       <h2 id="sec-4">4. 安全启动（Secure Boot / TrustZone）与 A/B OTA</h2>
+
+      <div class="concept-box">
+        <h3>核心知识体系精讲：硬件信任链如何防篡改？双槽 A/B 分区 OTA 如何保证“拔电池永不变砖”？</h3>
+        <p>
+          <strong>1. 安全启动（Secure Boot）的本质——密码学信任链传递</strong>：系统安全必须有一个<strong>物理上不可修改的起点（信任根 ROT）</strong>——厂商在产线把非对称公钥的 SHA-256 哈希永久烧断进芯片 <strong>OTP / eFuse</strong>。每次开机，硬件固化的 BootROM 先验证下一级 SPL 的数字签名，通过才交权；SPL 验 TF-A/U-Boot → U-Boot 验 FIT <code>boot.img</code> → Linux 内核挂载只读 rootfs 时用 <strong><code>dm-verity</code></strong> 对每个 4 KB 磁盘块实时查 Merkle 哈希树验签。链条上任一字节被黑客改写，启动或读取立刻熔断。
+        </p>
+        <p>
+          <strong>2. A/B 双槽无缝 OTA 状态机</strong>：传统单分区原地覆盖升级一旦中途断电就会直接变砖。工业级设备把核心启动与系统分区做成对称双槽（<code>boot_a/b + rootfs_a/b</code>），运行在 <code>Slot A</code> 时静默把校验通过的新包写入闲置的 <code>Slot B</code>；随后在 <code>misc</code> 元数据区原子切槽并设置重试次数 <code>tries_remaining = 3</code>。只有新系统开机拉起全部核心服务并自检健康后才写 <code>boot_successful = 1</code>；否则看门狗连续重启 3 次耗尽计数，U-Boot 第 4 次自动回退 <code>Slot A</code>，彻底实现 0 变砖率。
+        </p>
+      </div>
+
+      <h3 class="qa-subhead">本模块高频面试问答（融会贯通检验）</h3>
 
       <details class="qa" open>
         <summary>Q5：请画出嵌入式 Linux 安全启动（Secure Boot）的信任链；如何设计一套“升级途中任意时刻拔电池都绝不变砖”的 A/B 分区 OTA 方案？ <span class="tag-co">影石/大疆/拓竹/车厂必考</span></summary>
