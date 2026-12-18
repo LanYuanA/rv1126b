@@ -261,6 +261,34 @@ MODULE_LICENSE("GPL");</code></pre>
         <li><strong>用户态 <code>/dev/i2c-X</code>（<code>drivers/i2c/i2c-dev.c</code>）</strong>：内核为每个 <code>i2c_adapter</code> 注册字符设备（主设备号 89），允许用户态程序通过 <code>ioctl(fd, I2C_RDWR, &amp;rdwr_data)</code> 或 <code>i2cdetect / i2cget / i2cset / i2ctransfer</code> 直接透传到内核 <code>i2c_transfer()</code>（注意：若目标地址已被内核驱动占用，需用 <code>I2C_SLAVE_FORCE</code> 或 <code>-f</code> 参数，且仅限只读诊断）。</li>
       </ul>
 
+      <div class="code-header">
+        <span>进阶实战代码：内核 regmap_i2c 标准用法 + 用户态 /dev/i2c-3 复合读（I2C_RDWR）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* 1. 内核态 regmap_i2c（ES8390/PMIC/Sensor 现代驱动主流写法：自带锁+缓存+debugfs） */
+static const struct regmap_config demo_regmap_cfg = {
+	.reg_bits = 16,                         /* 16-bit 寄存器地址 */
+	.val_bits = 8,                          /* 8-bit 寄存器值 */
+	.max_register = 0x3fff,
+};
+struct regmap *map = devm_regmap_init_i2c(client, &amp;demo_regmap_cfg);
+regmap_read(map, 0x311a, &amp;chip_id);             /* 自动构造 2 段 i2c_msg 大端地址复合读 */
+regmap_update_bits(map, 0x3000, BIT(0), 0);     /* 原子读-改-写，仅修改 bit0 不破坏其余位 */
+
+/* 2. 用户态通过 /dev/i2c-3 直接发 Repeated-START 读 16-bit 寄存器（不依赖内核驱动） */
+int fd = open("/dev/i2c-3", O_RDWR);
+uint8_t reg_be[2] = { 0x31, 0x1a }, val = 0;
+struct i2c_msg msgs[2] = {
+	{ .addr = 0x1a, .flags = 0,        .len = 2, .buf = reg_be },
+	{ .addr = 0x1a, .flags = I2C_M_RD, .len = 1, .buf = &amp;val   },
+};
+struct i2c_rdwr_ioctl_data pkt = { .msgs = msgs, .nmsgs = 2 };
+if (ioctl(fd, I2C_RDWR, &amp;pkt) &lt; 0)
+	perror("I2C_RDWR failed (check NACK/ENXIO or ETIMEDOUT)");</code></pre>
+      <div class="callout info">
+        <strong>为什么用户态调试 16-bit Sensor 推荐用 <code>I2C_RDWR</code> 而不是 <code>write() + read()</code>？</strong> 因为两次独立的 <code>write()</code> 和 <code>read()</code> 系统调用中间会发出 <code>STOP</code> 并释放总线锁，许多 CMOS Sensor（包括 IMX415）收到 <code>STOP</code> 后会重置内部寄存器地址指针，只有 <code>I2C_RDWR</code> 才能在内核单次 <code>i2c_transfer()</code> 里发出无缝 Repeated-START。
+      </div>
+
       <h2 id="sec-4">4. 深入内核：从 <code>i2c_transfer()</code> 到控制器状态机中断唤醒</h2>
       <p>一次 <code>i2c_transfer(adap, msgs, 2)</code> 调用内部到底经过哪些锁、睡眠与中断路径？结合本板 <code>drivers/i2c/i2c-core-base.c</code>（L2345）与 <code>drivers/i2c/busses/i2c-rk3x.c</code>（L918, L1532, L1646）逐级追踪：</p>
       <ol>
@@ -269,6 +297,41 @@ MODULE_LICENSE("GPL");</code></pre>
         <li><strong>配置硬件状态机并睡眠让出 CPU（L1585）</strong>：驱动写控制器寄存器装填首字节（7-bit 地址+方向）与 32 字节 TX FIFO，触发硬件发出 START 波形，随即调用 <code>wait_event_timeout(i2c-&gt;wait, !i2c-&gt;busy, msecs_to_jiffies(WAIT_TIMEOUT))</code> 挂起当前线程，CPU 转去调度其他任务；</li>
         <li><strong>中断状态机推进与唤醒（<code>rk3x_i2c_irq()</code> L918）</strong>：每完成一段写（<code>rk3x_i2c_handle_write</code> L819）、读（<code>rk3x_i2c_handle_read</code> L860）、停止（<code>rk3x_i2c_handle_stop</code> L880）或检测到从机 NACK 错误时，控制器拉高 GICv2 中断线；ISR 从硬件 FIFO 取走字节或记录 <code>-ENXIO</code> 错误码，全部完成后置 <code>i2c-&gt;busy = false</code> 并调用 <code>wake_up(&amp;i2c-&gt;wait)</code> 唤醒睡眠线程。</li>
       </ol>
+
+      <div class="code-header">
+        <span>SDK 源码实证：drivers/i2c/busses/i2c-rk3x.c（L918–978：控制器中断状态机与 NACK 捕获）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>static irqreturn_t rk3x_i2c_irq(int irqno, void *dev_id)
+{
+	struct rk3x_i2c *i2c = dev_id;
+	unsigned int ipd;
+
+	spin_lock(&amp;i2c-&gt;lock);                             /* 与进程上下文 rk3x_i2c_xfer_common 互斥 */
+	ipd = i2c_readl(i2c, REG_IPD);                     /* 读硬件中断挂起寄存器 */
+
+	if (ipd &amp; REG_INT_NAKRCV) {                        /* ① 检测到从机第 9 周期未拉低 SDA (NACK)！ */
+		i2c_writel(i2c, REG_INT_NAKRCV, REG_IPD);
+		ipd &amp;= ~REG_INT_NAKRCV;
+		if (!(i2c-&gt;msg-&gt;flags &amp; I2C_M_IGNORE_NAK)) {
+			rk3x_i2c_stop(i2c, -ENXIO);        /* ② 立刻置错误码 -ENXIO(-6) 并发 STOP 唤醒线程 */
+			goto out;
+		}
+	}
+
+	switch (i2c-&gt;state) {                              /* ③ 有限状态机推进数据读写与收尾 */
+	case STATE_WRITE: rk3x_i2c_handle_write(i2c, ipd); break;
+	case STATE_READ:  rk3x_i2c_handle_read(i2c, ipd);  break;
+	case STATE_STOP:  rk3x_i2c_handle_stop(i2c, ipd);  break; /* 内置 i2c-&gt;busy=false + wake_up(&amp;i2c-&gt;wait) */
+	case STATE_IDLE:  break;
+	}
+out:
+	spin_unlock(&amp;i2c-&gt;lock);
+	return IRQ_HANDLED;
+}</code></pre>
+      <div class="callout info">
+        <strong>源码直击 <code>-ENXIO</code> 真相</strong>：平时排错看到驱动报 <code>ret = -6 (-ENXIO)</code>，就是 <code>rk3x_i2c_irq()</code> L940 读到硬件状态位 <code>REG_INT_NAKRCV</code> 触发的——这证明 SoC I2C 控制器时钟、引脚和中断本身完全工作正常，故障点 100% 落在从机未应答（地址错、供电/时钟/复位未就绪或排线虚焊）。
+      </div>
 
       <h2 id="sec-5">5. 工业级高频故障：I2C 总线死锁（SDA 被拉死）与 9-SCL 脉冲恢复源码</h2>
       <p>

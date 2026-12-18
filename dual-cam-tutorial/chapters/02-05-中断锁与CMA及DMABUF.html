@@ -259,6 +259,74 @@ ret = devm_request_threaded_irq(dev, priv-&gt;irq,
         </div>
       </div>
 
+      <div class="code-header">
+        <span>实战源码：Workqueue 工作队列 + Wait Queue 阻塞唤醒标准写法</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>struct demo_dev {
+	wait_queue_head_t wq;
+	struct work_struct async_work;
+	spinlock_t lock;
+	bool data_ready;
+	u32  hw_val;
+};
+
+/* 1. 硬中断顶半部：极简取状态并调度工作队列（不可睡眠） */
+static irqreturn_t demo_isr(int irq, void *dev_id)
+{
+	struct demo_dev *d = dev_id;
+	schedule_work(&amp;d-&gt;async_work);          /* 投递给系统全局 kworker 线程池 */
+	return IRQ_HANDLED;
+}
+
+/* 2. 工作队列底半部（进程上下文，可睡眠调 I2C/SPI）：先更新状态再唤醒 */
+static void demo_work_fn(struct work_struct *work)
+{
+	struct demo_dev *d = container_of(work, struct demo_dev, async_work);
+	unsigned long flags;
+	u32 val = read_sensor_via_i2c(d);       /* 可安全睡眠 */
+
+	spin_lock_irqsave(&amp;d-&gt;lock, flags);
+	d-&gt;hw_val = val;
+	d-&gt;data_ready = true;                   /* ① 必须先置位条件变量 */
+	spin_unlock_irqrestore(&amp;d-&gt;lock, flags);
+
+	wake_up_interruptible(&amp;d-&gt;wq);          /* ② 再唤醒等待队列上的用户读线程 */
+}
+
+/* 3. 字符设备 read() 阻塞等待逻辑（支持 Ctrl+C 打断与 O_NONBLOCK） */
+static ssize_t demo_read(struct file *filp, char __user *ubuf, size_t cnt, loff_t *pos)
+{
+	struct demo_dev *d = filp-&gt;private_data;
+	unsigned long flags;
+	u32 val;
+	int ret;
+
+	if (!d-&gt;data_ready &amp;&amp; (filp-&gt;f_flags &amp; O_NONBLOCK))
+		return -EAGAIN;
+
+	ret = wait_event_interruptible(d-&gt;wq, READ_ONCE(d-&gt;data_ready));
+	if (ret)
+		return -ERESTARTSYS;            /* 收到信号立刻退出，由内核/用户决定重试或返回 EINTR */
+
+	spin_lock_irqsave(&amp;d-&gt;lock, flags);
+	val = d-&gt;hw_val;
+	d-&gt;data_ready = false;
+	spin_unlock_irqrestore(&amp;d-&gt;lock, flags);
+
+	return copy_to_user(ubuf, &amp;val, sizeof(val)) ? -EFAULT : sizeof(val);
+}
+
+/* 4. 卸载驱动时防 UAF 红线：先停中断，再同步等残留 work 彻底跑完！ */
+static void demo_cleanup(struct demo_dev *d, int irq)
+{
+	disable_irq(irq);
+	cancel_work_sync(&amp;d-&gt;async_work);
+}</code></pre>
+      <div class="callout info">
+        <strong>源码关键细节拆解</strong>：<code>INIT_WORK(&amp;d-&gt;async_work, demo_work_fn)</code> 与 <code>init_waitqueue_head(&amp;d-&gt;wq)</code> 在 <code>probe()</code> 中初始化；若驱动耗时任务较重且不希望堵住共享的 <code>system_wq</code>，应通过 <code>alloc_workqueue("my_wq", WQ_UNBOUND | WQ_HIGHPRI, 0)</code> 创建专属队列并在卸载时调用 <code>destroy_workqueue()</code>。
+      </div>
+
       <h2 id="sec-3">3. 并发同步原语全家族、同核死锁剖析与 ARM64 内存屏障</h2>
       <p>在多核 SMP + 抢占式 Linux 内核中，共享数据同时面临三种并发打断源：<strong>多核并发执行</strong>、<strong>内核抢占调度</strong>、<strong>硬/软中断异步打断当前线程</strong>。下表覆盖驱动与内核开发全部八类同步机制：</p>
 
@@ -329,6 +397,62 @@ ret = devm_request_threaded_irq(dev, priv-&gt;irq,
         <li><strong>外设/DMA 屏障</strong>：<code>mb()</code> / <code>rmb()</code> / <code>wmb()</code>（<code>DSB SY</code>）与轻量 <code>dma_wmb()</code> / <code>dma_rmb()</code>（<code>DMB OSHST/OSHLD</code>）—— 在把描述符写入内存后、写外设“启动 DMA”寄存器前插一道 <code>dma_wmb()</code>，确保 DMA 引擎一定先看到写完的描述符（注：Linux 的 <code>writel()</code> 已内置 <code>wmb()</code>，而高速路径 <code>writel_relaxed()</code> 不含屏障，需驱动自行把控）。</li>
       </ul>
 
+      <h3>3.3 六大核心同步原语与内存屏障完整 C 代码用法</h3>
+      <div class="code-header">
+        <span>生产级 C 示范：spinlock / mutex / atomic / completion / RCU / dma_wmb 正确用法</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* 1. 原子操作：无锁计数与防并发重复打开 */
+static atomic_t open_cnt = ATOMIC_INIT(0);
+if (atomic_inc_return(&amp;open_cnt) &gt; 1) {
+	atomic_dec(&amp;open_cnt);
+	return -EBUSY;
+}
+
+/* 2. 自旋锁（进程与硬中断共享链表）：必须用 spin_lock_irqsave 关本核中断！ */
+DEFINE_SPINLOCK(queue_lock);               /* 动态分配结构体中用 spin_lock_init(&amp;priv-&gt;lock) */
+unsigned long flags;
+spin_lock_irqsave(&amp;queue_lock, flags);     /* 禁抢占 + 保存 PSTATE.I + 关本核 IRQ */
+list_add_tail(&amp;buf-&gt;node, &amp;priv-&gt;active_list);
+spin_unlock_irqrestore(&amp;queue_lock, flags);/* 恢复原中断状态（不要写死 spin_unlock_irq！） */
+
+/* 3. 互斥锁（可睡眠的长临界区，如 I2C 配置 / V4L2 ioctl）：优先用 _interruptible */
+DEFINE_MUTEX(cfg_lock);                    /* 动态结构体用 mutex_init(&amp;priv-&gt;cfg_lock) */
+if (mutex_lock_interruptible(&amp;cfg_lock))
+	return -ERESTARTSYS;               /* 允许用户态 Ctrl+C 取消等待 */
+ret = imx415_write_reg(client, 0x3000, 0x00);
+mutex_unlock(&amp;cfg_lock);
+
+/* 4. Completion 一次性事件同步（典型用法：等硬件 DMA 复位完成中断） */
+reinit_completion(&amp;priv-&gt;dma_done);
+start_hw_dma(priv);
+if (!wait_for_completion_timeout(&amp;priv-&gt;dma_done, msecs_to_jiffies(500)))
+	return -ETIMEDOUT;                 /* ISR 中调用 complete(&amp;priv-&gt;dma_done) 唤醒 */
+
+/* 5. RCU（极度读多写少配置表，如网络路由/动态校准参数）：读端零锁，写端拷贝替换 */
+struct isp_cfg __rcu *g_cfg;               /* 共享指针必须标 __rcu */
+/* 读端（可在中断/多核高并发路径）： */
+rcu_read_lock();
+struct isp_cfg *c = rcu_dereference(g_cfg);
+u32 gain = c-&gt;awb_gain;                    /* 临界区内严禁睡眠！ */
+rcu_read_unlock();
+/* 写端（进程上下文）：先分配修改新副本 → 原子切换指针 → 等所有旧读端退出再释放旧块 */
+struct isp_cfg *new_cfg = kmemdup(old_cfg, sizeof(*old_cfg), GFP_KERNEL);
+new_cfg-&gt;awb_gain = 1024;
+rcu_assign_pointer(g_cfg, new_cfg);        /* 内置释放屏障，确保新结构体字段对其他核先可见 */
+synchronize_rcu();                         /* 等待一个宽限期（Grace Period）结束 */
+kfree(old_cfg);
+
+/* 6. ARM64 外设 DMA 写屏障：防止写缓冲乱序导致 DMA 读到半成品描述符 */
+desc-&gt;addr = dma_addr;
+desc-&gt;len  = frame_size;
+desc-&gt;ctrl = DESC_VALID;
+dma_wmb();                                 /* 确保上面 3 条写操作对外部 DMA 引擎全部可见 */
+writel_relaxed(DMA_START_BIT, base + REG_DMA_TRIG);</code></pre>
+      <div class="callout info">
+        <strong>常见并发编码陷阱避坑</strong>：① 为什么用 <code>spin_lock_irqsave</code> 而不是 <code>spin_lock_irq</code>？因为如果调用者外层原本就已经关了中断，<code>spin_unlock_irq()</code> 会鲁莽地把中断错误打开，而 <code>irqsave/irqrestore</code> 精准保存并恢复进入前的中断标志；② <code>mutex</code> 严禁递归加锁、严禁在线程 A 加锁由线程 B 解锁、严禁在中断/软中断或持有自旋锁时调用。
+      </div>
+
       <h2 id="sec-4">4. 四层地址空间、内核分配器与 DMA Cache 一致性</h2>
       <p>写多媒体与外设驱动前，必须彻底分清 Linux 里的四种地址概念（更深入的页表、Buddy/SLUB 与内存回收机制见 2.7 节）：</p>
       <ol>
@@ -376,6 +500,64 @@ ret = devm_request_threaded_irq(dev, priv-&gt;irq,
         在 RV1126B 上，<code>rkcif</code>、<code>rkisp</code>、<code>rkavsp</code>、<code>rkvpss</code>、<code>rga</code>、<code>rknpu</code> 均配有独立的 <strong>IOMMU（<code>*_mmu</code>）</strong>，允许驱动将分散在各处的 4 KB 物理页组装成 <code>scatter-gather list</code> 映射为一段连续的 IOVA，彻底摆脱“系统跑久了内存碎片化导致 4K 帧申请失败”的顽疾。
       </p>
 
+      <h3>4.1 内核内存分配（<code>kmalloc / vmalloc / kvzalloc / alloc_pages / SLUB</code>）与 DMA 完整 C 用法</h3>
+      <div class="code-header">
+        <span>生产级 C 示范：五大内核内存分配 API 与一致性/流式 DMA 完整生命周期</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* === 一、五大内核内存分配 API 正确用法 === */
+/* 1. kmalloc / kzalloc（物理连续，走 SLUB，上限通常 4 MB）： */
+struct my_priv *p = kzalloc(sizeof(*p), GFP_KERNEL);   /* 进程上下文，可睡眠触发内存回收 */
+void *pkt = kmalloc(256, GFP_ATOMIC);                  /* 硬中断/持自旋锁上下文，绝对不可睡眠！ */
+kfree(pkt); kfree(p);                                  /* 驱动 probe 优先用 devm_kzalloc() 自动释放 */
+
+/* 2. vmalloc / vzalloc（仅虚拟连续、物理离散，会改页表并可能睡眠，严禁在中断调用）： */
+u8 *lut = vzalloc(8 * 1024 * 1024);                    /* 适合几 MB 纯软件查找表/固件缓存 */
+vfree(lut);
+
+/* 3. kvzalloc（现代内核最推荐）：先尝试快速 kmalloc，碎片化失败时自动无缝回退 vmalloc！ */
+void *big = kvzalloc(256 * 1024, GFP_KERNEL);
+kvfree(big);                                           /* 统一释放，不用操心底层是 kmalloc 还是 vmalloc */
+
+/* 4. Buddy 伙伴系统整页分配（2^order 个连续 4KB 页）： */
+struct page *pg = alloc_pages(GFP_KERNEL | __GFP_ZERO, 2); /* 分配 2^2 = 4 页 = 16 KB 连续物理页 */
+void *kaddr = page_address(pg);
+__free_pages(pg, 2);
+
+/* 5. 自定义 SLUB 对象池（高频固定尺寸结构体，零内部碎片 + 每 CPU 无锁热路径）： */
+struct kmem_cache *frame_cache = kmem_cache_create("demo_frame", sizeof(struct frame_meta),
+						   0, SLAB_HWCACHE_ALIGN, NULL);
+struct frame_meta *m = kmem_cache_alloc(frame_cache, GFP_ATOMIC);
+kmem_cache_free(frame_cache, m);
+kmem_cache_destroy(frame_cache);
+
+/* === 二、DMA 内存映射与 Cache 一致性维护 === */
+/* A. 一致性 DMA（无 Cache / Write-Combine，适合高频描述符环）： */
+dma_addr_t desc_dma;
+void *desc_cpu = dma_alloc_coherent(dev, 4096, &amp;desc_dma, GFP_KERNEL);
+if (!desc_cpu) return -ENOMEM;
+/* 把 desc_dma 写入外设硬件寄存器，CPU 直接读写 desc_cpu 无需手动刷 Cache */
+dma_free_coherent(dev, 4096, desc_cpu, desc_dma);
+
+/* B. 流式 DMA（带 CPU Cache 性能更高，必须严格按方向同步 Cache！）： */
+void *rx_buf = kmalloc(4096, GFP_KERNEL);              /* 必须物理连续（不可用 vmalloc/栈变量） */
+dma_addr_t rx_dma = dma_map_single(dev, rx_buf, 4096, DMA_FROM_DEVICE);
+if (dma_mapping_error(dev, rx_dma)) {                  /* 必须用 dma_mapping_error() 判错！ */
+	kfree(rx_buf);
+	return -ENOMEM;
+}
+/* 硬件 DMA 写完触发中断后、CPU 读取 rx_buf 前：Invalidate CPU Cache 防止读到旧数据 */
+dma_sync_single_for_cpu(dev, rx_dma, 4096, DMA_FROM_DEVICE);
+process_rx_data(rx_buf);
+/* 再次把 rx_buf 交给硬件 DMA 写之前：归还所有权给设备 */
+dma_sync_single_for_device(dev, rx_dma, 4096, DMA_FROM_DEVICE);
+/* 全部结束解除映射： */
+dma_unmap_single(dev, rx_dma, 4096, DMA_FROM_DEVICE);
+kfree(rx_buf);</code></pre>
+      <div class="callout info">
+        <strong>源码关键边界拆解</strong>：流式 DMA 映射期间（<code>dma_map_single</code> 到 <code>dma_unmap_single</code> 之间），CPU 与设备严禁同时访问同一块缓冲区——所有权必须在 <code>for_cpu</code> 与 <code>for_device</code> 之间明确交接；此外，若流式 DMA 方向为 <code>DMA_TO_DEVICE</code>（CPU 写数据给外设发送），<code>dma_map_single()</code> / <code>for_device()</code> 执行 <strong>Clean</strong>（将脏 Cache 刷入 DDR）。
+      </div>
+
       <h2 id="sec-5">5. DMA-BUF 跨模块零拷贝模型</h2>
       <p>
         当一帧 4K 图像需要依次流经 <code>RKISP → RKAVSP（拼接） → VENC（编码）</code> 时，<strong>DMA-BUF</strong> 框架充当了内核级“共享帧缓冲标准护照”：
@@ -411,6 +593,39 @@ ret = devm_request_threaded_irq(dev, priv-&gt;irq,
           <line x1="400" y1="70" x2="433" y2="70" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
           <line x1="631" y1="70" x2="664" y2="70" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
         </svg>
+      </div>
+
+      <div class="code-header">
+        <span>生产级 C 示范：DMA-BUF Exporter 导出、Importer 零拷贝导入与用户态 Cache 同步</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* 1. Exporter 侧（如 RKISP/DRM 驱动）：封装物理帧缓冲并导出给用户态 int fd */
+DEFINE_DMA_BUF_EXPORT_INFO(exp_info);
+exp_info.ops  = &amp;my_dmabuf_ops;           /* 实现 .attach / .map_dma_buf / .release / .mmap */
+exp_info.size = frame_bytes;
+exp_info.flags = O_RDWR;
+exp_info.priv = my_buf_obj;
+struct dma_buf *dmabuf = dma_buf_export(&amp;exp_info);   /* drivers/dma-buf/dma-buf.c L771 */
+int dmabuf_fd = dma_buf_fd(dmabuf, O_CLOEXEC);        /* 绑定匿名 struct file 返回用户态 fd */
+
+/* 2. Importer 侧（如 RKAVSP/VENC 驱动）：接收 fd 映射进本引擎 IOMMU 拿到硬件 DMA 地址 */
+struct dma_buf *dbuf = dma_buf_get(dmabuf_fd);        /* 引用计数 +1 */
+struct dma_buf_attachment *attach = dma_buf_attach(dbuf, importer_dev);
+struct sg_table *sgt = dma_buf_map_attachment(attach, DMA_TO_DEVICE); /* 自动建立本设备 IOMMU 映射 */
+dma_addr_t hw_iova = sg_dma_address(sgt-&gt;sgl);        /* 直接喂给硬件编码器/拼接器寄存器！ */
+/* 使用完毕必须严格按逆序归还引用（漏掉任意一步即造成 12MB/帧 级 DMA-BUF 永久泄漏！）： */
+dma_buf_unmap_attachment(attach, sgt, DMA_TO_DEVICE);
+dma_buf_detach(dbuf, attach);
+dma_buf_put(dbuf);
+
+/* 3. 用户态若需 mmap 后由 CPU 直接读写 DMA-BUF 像素，前后必须包 DMA_BUF_IOCTL_SYNC！ */
+struct dma_buf_sync sync = { .flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ };
+ioctl(dmabuf_fd, DMA_BUF_IOCTL_SYNC, &amp;sync);          /* 触发内核 Invalidate Cache，防读旧帧花屏 */
+/* ... CPU 安全读取 mmap 指针 ... */
+sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
+ioctl(dmabuf_fd, DMA_BUF_IOCTL_SYNC, &amp;sync);</code></pre>
+      <div class="callout info">
+        <strong>源码链路拆解</strong>：<code>dma_buf_export()</code> 分配匿名内核文件并绑定 <code>dma_buf_fops</code>；用户态把 <code>dmabuf_fd</code> 传给下游后，<code>dma_buf_map_attachment()</code>（<code>drivers/dma-buf/dma-buf.c</code> L1212）把同一份物理页表映射到下游设备自己的 IOMMU 地址空间，真正实现跨硬件引擎 0 字节拷贝。
       </div>
 
       <h2 id="sec-6">6. 回归项目：双摄 746 MB/s 数据流与本板实测</h2>

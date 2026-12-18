@@ -152,6 +152,38 @@
         </tbody>
       </table>
 
+      <div class="code-header">
+        <span>核心算法 C 实现：由标定内参/畸变系数预生成离线去畸变 Mesh LUT（硬件 FEC/AVS 查表底座）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>struct cam_intrinsics {
+	float fx, fy, cx, cy;            /* 相机内参矩阵 K */
+	float k1, k2, p1, p2, k3;        /* Brown-Conrady 径向/切向畸变系数 */
+};
+
+/* 反向映射核心（避免输出空洞）：遍历理想输出像素 (u_dst, v_dst)，算出它在原畸变图里的采样坐标 (u_src, v_src) */
+void build_undistort_lut(const struct cam_intrinsics *cam, int w, int h,
+			 float *lut_x, float *lut_y)
+{
+	for (int v = 0; v &lt; h; v++) {
+		for (int u = 0; u &lt; w; u++) {
+			float xn = (u - cam-&gt;cx) / cam-&gt;fx;    /* ① 反投影到归一化平面 */
+			float yn = (v - cam-&gt;cy) / cam-&gt;fy;
+			float r2 = xn * xn + yn * yn;
+			float radial = 1.0f + cam-&gt;k1 * r2 + cam-&gt;k2 * r2 * r2 + cam-&gt;k3 * r2 * r2 * r2;
+			/* ② 叠加径向 + 切向畸变 */
+			float xd = xn * radial + 2.0f * cam-&gt;p1 * xn * yn + cam-&gt;p2 * (r2 + 2.0f * xn * xn);
+			float yd = yn * radial + cam-&gt;p1 * (r2 + 2.0f * yn * yn) + 2.0f * cam-&gt;p2 * xn * yn;
+			/* ③ 映射回原图浮点像素坐标，存入 Mesh LUT 供硬件/NEON 双线性插值采样 */
+			lut_x[v * w + u] = xd * cam-&gt;fx + cam-&gt;cx;
+			lut_y[v * w + u] = yd * cam-&gt;fy + cam-&gt;cy;
+		}
+	}
+}</code></pre>
+      <div class="callout info">
+        <strong>为什么必须用“反向映射（输出坐标反推输入坐标）”建表？</strong> 如果用正向映射遍历原图像素往目标图里扔，目标图上会出现大量无像素落点的黑色空洞；反向映射保证输出图每个像素都能拿到精确浮点原图坐标，再通过 2×2 邻域双线性插值（硬件 <code>rkfec/rkavsp</code> 单周期完成）得到平滑无锯齿的校正画面。
+      </div>
+
       <h2 id="sec-4">4. 回归 SDK：Rockchip AVS 离线标定资产与 API 契约</h2>
       <p>
         查看本地 SDK 的 <code>external/avs/avs_calib/</code> 目录，原厂支持两种标准标定输入格式：<strong>PTGui/Hugin <code>.pto</code> 工程文件</strong>（适合人工/半自动双目特征点标定，如 <code>1_6x_pos_calib_file.pto</code>）与 <strong>Rockchip 专有 XML 标定文件</strong>（如 <code>rk_3_camera_result.xml</code>，由标定工具自动导出）。在 <code>external/avs/lib/rk_algo_avs_tool_api_v2.h</code> 中，标定文件进入 AVS 引擎的标准调用链非常清晰：

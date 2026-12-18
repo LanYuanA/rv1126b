@@ -161,6 +161,48 @@
         </tbody>
       </table>
 
+      <h3>2.1 驱动侧完整 C 实现：如何规范导出 <code>procfs</code> / <code>sysfs</code> / <code>debugfs</code> 节点？</h3>
+      <div class="code-header">
+        <span>生产级 C 示范：三大内核观测伪文件系统导出标准写法（Linux 6.1）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* 1. sysfs（稳定 ABI，遵循一文件一值）：用 sysfs_emit() 防缓冲区溢出，kstrtou32() 防非法输入 */
+static ssize_t fps_limit_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct cam_priv *p = dev_get_drvdata(dev);
+	return sysfs_emit(buf, "%u\n", p-&gt;fps_limit);      /* Linux 6.1 推荐替代 sprintf() */
+}
+static ssize_t fps_limit_store(struct device *dev, struct device_attribute *attr,
+			       const char *buf, size_t count)
+{
+	struct cam_priv *p = dev_get_drvdata(dev);
+	u32 val;
+	if (kstrtou32(buf, 10, &amp;val) || val &gt; 60)
+		return -EINVAL;
+	p-&gt;fps_limit = val;
+	return count;
+}
+static DEVICE_ATTR_RW(fps_limit);                          /* 生成 /sys/devices/.../fps_limit */
+/* probe() 注册：device_create_file(dev, &amp;dev_attr_fps_limit); 或挂到 dev-&gt;driver-&gt;dev_groups 自动回收 */
+
+/* 2. procfs（大段只读统计表，基于 seq_file 自动分页防超 4KB 页截断）： */
+static int cam_proc_show(struct seq_file *m, void *v)
+{
+	struct cam_priv *p = m-&gt;private;
+	seq_printf(m, "frames=%llu drops=%llu\n", atomic64_read(&amp;p-&gt;frames), atomic64_read(&amp;p-&gt;drops));
+	return 0;
+}
+/* probe() 中一行注册：proc_create_single_data("cam_stat", 0444, NULL, cam_proc_show, priv); */
+
+/* 3. debugfs（开发者内部调试寄存器/内部状态，无需判错，裁剪关闭 CONFIG_DEBUG_FS 自动退化为空操作）： */
+struct dentry *dir = debugfs_create_dir("my_cam", NULL);
+debugfs_create_u32("drop_cnt", 0444, dir, &amp;priv-&gt;drop_cnt);
+debugfs_create_file("regs", 0444, dir, priv, &amp;cam_regs_fops);
+/* remove() 时一行递归清理：debugfs_remove_recursive(dir); */</code></pre>
+      <div class="callout info">
+        <strong>三大接口选型与安全规范</strong>：① 给用户态工具或自动化脚本长期消费的稳定参数放 <strong><code>sysfs</code></strong>（优先通过 <code>ATTRIBUTE_GROUPS</code> 挂到驱动上，避免 <code>probe</code> 后的竞态与漏删）；② 输出超过 4 KB 的多行表格统计（如 <code>/proc/rkisp-vir0</code>）必须基于 <strong><code>seq_file</code></strong>；③ 仅供研发抓内部寄存器快照、随时可能改动格式的调试节点放 <strong><code>debugfs</code></strong>，生产裁剪关闭 <code>CONFIG_DEBUG_FS</code> 时驱动无需改一行代码。
+      </div>
+
       <h2 id="sec-3">3. 回归项目：RV1126B 板端全部观测节点实机核验</h2>
       <p>
         在写一行观测工具代码之前，必须先在目标板上逐项验证路径是否存在、单位是什么、空闲态基线值是多少。以下是本板 RV1126B（Linux 6.1.141）实机只读勘察输出：

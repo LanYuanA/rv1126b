@@ -134,6 +134,37 @@
         <li><strong>Full Range (0~255) vs Limited Range (Y:16~235, UV:16~240) &amp; BT.601 / BT.709</strong>：颜色转换矩阵和量化范围必须两端匹配。4K 高清标准通常使用 BT.709；如果 ISP 输出 Full Range 而播放器按 Limited Range 渲染，画面就会对比度过冲（黑部死黑、白部发爆）。</li>
       </ul>
 
+      <div class="code-header">
+        <span>核心像素解析 C 代码：MIPI RAW10 紧凑解包（5 字节 → 4 像素）与 NV12 带 Stride 像素索引</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* 1. MIPI CSI-2 RAW10 紧凑格式（SRGGB10P）：每 5 字节携带 4 个 10-bit 像素
+ *    字节排布：[P0[9:2]] [P1[9:2]] [P2[9:2]] [P3[9:2]] [P3[1:0]|P2[1:0]|P1[1:0]|P0[1:0]] */
+static inline void unpack_mipi_raw10_4px(const uint8_t in[5], uint16_t out[4])
+{
+	uint8_t lsb = in[4];
+	out[0] = ((uint16_t)in[0] &lt;&lt; 2) | ((lsb &gt;&gt; 0) &amp; 0x03);
+	out[1] = ((uint16_t)in[1] &lt;&lt; 2) | ((lsb &gt;&gt; 2) &amp; 0x03);
+	out[2] = ((uint16_t)in[2] &lt;&lt; 2) | ((lsb &gt;&gt; 4) &amp; 0x03);
+	out[3] = ((uint16_t)in[3] &lt;&lt; 2) | ((lsb &gt;&gt; 6) &amp; 0x03);
+}
+
+/* 2. NV12 带硬件对齐 Stride 读取坐标 (x, y) 的 (Y, U, V) 三分量 */
+static inline void nv12_get_yuv(const uint8_t *buf, int stride, int aligned_h,
+				int x, int y, uint8_t *Y, uint8_t *U, uint8_t *V)
+{
+	const uint8_t *y_plane  = buf;
+	const uint8_t *uv_plane = buf + (size_t)stride * aligned_h; /* UV 起始偏移必须用 16 对齐后的高度！ */
+	int uv_idx = (y &gt;&gt; 1) * stride + (x &amp; ~1);                  /* 每 2×2 像素共享 1 对 (U, V) */
+
+	*Y = y_plane[y * stride + x];
+	*U = uv_plane[uv_idx + 0];
+	*V = uv_plane[uv_idx + 1];
+}</code></pre>
+      <div class="callout info">
+        <strong>算法与工程排错要点</strong>：<code>uv_plane</code> 起始偏移量用的是 <code>stride * ALIGN(height, 16)</code>（回顾 3.4 节 <code>rkisp_queue_setup</code> 的 16 行对齐逻辑！）。如果写视频叠加 OSD/水印或抓图转 RGB 时错误地用了 <code>width * height</code>，画面下半部就会出现明显的彩色重影与绿条偏移。
+      </div>
+
       <h2 id="sec-4">4. 回归项目：本板双路 IMX415 格式链实测核对</h2>
       <div class="code-header">
         <span>板端实测：从 Sensor 到 RKISP 主输出的格式变换链</span>

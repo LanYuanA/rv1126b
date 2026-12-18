@@ -113,6 +113,35 @@
         <strong>为什么我们采帧时总是加 <code>--stream-skip=20</code> 或 <code>30</code>？</strong> 因为刚开流时第 0 帧用的是默认曝光和白平衡，AE/AWB 需要经过 10~20 帧的统计→计算→I2C 生效（每轮有 2 帧硬件生效延迟）反馈迭代才能收敛到准确亮度和白点。
       </p>
 
+      <div class="code-header">
+        <span>3A 闭环底层交互 C 骨架：订阅帧同步事件 + 取 3A 统计 META + 下发参数与曝光</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* 用户态 3A 守护进程（如 rkaiq_3A_server）与内核驱动交互的核心循环逻辑 */
+/* 1. 向 ISP Subdev 订阅硬件帧起始事件 (SOF)，驱动每帧帧头触发 v4l2_event_queue() */
+struct v4l2_event_subscription sub = { .type = V4L2_EVENT_FRAME_SYNC };
+ioctl(isp_subdev_fd, VIDIOC_SUBSCRIBE_EVENT, &amp;sub);
+
+/* 2. 监听 stats 节点（V4L2_BUF_TYPE_META_CAPTURE）取硬件 AE/AWB/AF 统计直方图 */
+struct v4l2_buffer stat_buf = { .type = V4L2_BUF_TYPE_META_CAPTURE, .memory = V4L2_MEMORY_MMAP };
+ioctl(stats_fd, VIDIOC_DQBUF, &amp;stat_buf);
+const struct rkisp35_stat_buffer *st = stats_mmap[stat_buf.index];
+uint32_t frame_id = st-&gt;frame_id;            /* 严格记录统计帧号，匹配 N+2 生效延迟 */
+
+/* 3. 算法计算出新曝光与白平衡增益 → 双路回写：
+ *    A) 通过 V4L2_BUF_TYPE_META_OUTPUT 把新 ISP 寄存器表塞进 rkisp-input-params
+ *    B) 通过 VIDIOC_S_EXT_CTRLS 经 Sensor Subdev (/dev/v4l-subdevX) 写 I2C 曝光与模拟增益 */
+struct v4l2_ext_control ctrls[2] = {
+	{ .id = V4L2_CID_EXPOSURE,      .value = new_exp_lines },
+	{ .id = V4L2_CID_ANALOGUE_GAIN, .value = new_again_reg },
+};
+struct v4l2_ext_controls ext = { .count = 2, .controls = ctrls };
+ioctl(sensor_subdev_fd, VIDIOC_S_EXT_CTRLS, &amp;ext);
+ioctl(stats_fd, VIDIOC_QBUF, &amp;stat_buf);     /* 归还统计缓冲等待下一帧 */</code></pre>
+      <div class="callout info">
+        <strong>源码要点拆解</strong>：这就是为什么 <code>ls -l /proc/572/fd</code> 里 <code>rkaiq_3A_server</code> 同时打开了 <code>rkisp-statistics</code>（<code>META_CAPTURE</code>）、<code>rkisp-input-params</code>（<code>META_OUTPUT</code>）与两个 Sensor 的 <code>/dev/v4l-subdev*</code>——3A 闭环本质就是围绕 <code>frame_id</code> 展开的“帧同步统计读取 → 算法收敛 → 跨设备原子参数下发”状态机。
+      </div>
+
       <h2 id="sec-3">3. 双摄全景核心痛点：为什么必须用 RKAIQ <code>CamGroup</code>？</h2>
       <p>
         双摄全景拼接最难看的问题，就是<strong>左右两半画面在中间接缝处出现一条刺眼的明暗/色温分界线</strong>：比如左目朝向窗户强光，左目独立 AE 压低了曝光、AWB 偏向日光 5500K；右目朝向室内阴暗，右目独立 AE 拉高了增益、AWB 偏向暖黄 3200K——哪怕几何拼接 0 像素误差，两张图拼在一起也像两块补丁！

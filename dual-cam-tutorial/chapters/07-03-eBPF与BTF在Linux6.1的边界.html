@@ -126,6 +126,46 @@ CONFIG_DEBUG_INFO_BTF=y       # 需宿主机安装 pahole &gt;= 1.21，链接 vm
         </ul>
       </div>
 
+      <div class="code-header">
+        <span>eBPF CO-RE 实战 C 示例：零修改内核精确统计每个 IRQ 的执行耗时（纳秒级）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>#include "vmlinux.h"                      /* 由 bpftool btf dump file /sys/kernel/btf/vmlinux format c 生成 */
+#include &lt;bpf/bpf_helpers.h&gt;
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 256);
+	__type(key, u32);                 /* key = Linux virq 编号 */
+	__type(value, u64);               /* val = 进入 ISR 的纳秒时间戳 */
+} irq_start_ts SEC(".maps");
+
+SEC("tp/irq/irq_handler_entry")
+int handle_irq_enter(struct trace_event_raw_irq_handler_entry *ctx)
+{
+	u32 irq = ctx-&gt;irq;
+	u64 ts  = bpf_ktime_get_ns();
+	bpf_map_update_elem(&amp;irq_start_ts, &amp;irq, &amp;ts, BPF_ANY);
+	return 0;
+}
+
+SEC("tp/irq/irq_handler_exit")
+int handle_irq_exit(struct trace_event_raw_irq_handler_exit *ctx)
+{
+	u32 irq = ctx-&gt;irq;
+	u64 *start = bpf_map_lookup_elem(&amp;irq_start_ts, &amp;irq);
+	if (start) {
+		u64 delta_ns = bpf_ktime_get_ns() - *start; /* 内核态就地算完延迟，可聚合直方图不惊动用户态 */
+		if (delta_ns &gt; 200000)                      /* 仅当某次 ISR 超过 200 us 时上报异常毛刺 */
+			bpf_printk("LONG IRQ %u: %llu ns\n", irq, delta_ns);
+	}
+	return 0;
+}
+char LICENSE[] SEC("license") = "GPL";</code></pre>
+      <div class="callout info">
+        <strong>代码对比洞察</strong>：传统 <code>ftrace</code> 需要把每秒上万条事件全部刷到环形缓冲再由用户态解析过滤；而上面这段 30 行 eBPF 程序经 Verifier 安全校验和 ARM64 JIT 编译成原生机器码后，直接在内核态通过 <code>BPF_MAP_TYPE_HASH</code> 就地完成起止配对与 <code>&gt; 200 us</code> 阈值过滤，只把真正超标的异常毛刺上报给用户态，带宽与 CPU 开销降低一个数量级。
+      </div>
+
       <h2 id="sec-4">4. 务实选型决策矩阵：为什么本项目自研 <code>FrameScope + ftrace</code>？</h2>
       <table>
         <thead>

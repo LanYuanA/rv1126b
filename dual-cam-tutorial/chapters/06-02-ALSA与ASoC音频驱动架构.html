@@ -229,6 +229,44 @@ static struct snd_soc_dai_driver es8389_dai = {
         </ol>
       </div>
 
+      <div class="code-header">
+        <span>SDK 源码实证：sound/soc/rockchip/rockchip_sai.c（L868–915：原子 trigger 与硬件 PPM 晶振补偿！）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* 1. 音频流原子启停回调（L868，持 substream 自旋锁且关本地中断，绝对禁止睡眠或调 I2C！） */
+static int rockchip_sai_trigger(struct snd_pcm_substream *substream,
+				int cmd, struct snd_soc_dai *dai)
+{
+	struct rk_sai_dev *sai = snd_soc_dai_get_drvdata(dai);
+	switch (cmd) {
+	case SNDRV_PCM_TRIGGER_START:
+	case SNDRV_PCM_TRIGGER_RESUME:
+		rockchip_sai_start(sai, substream-&gt;stream);  /* 写 SAI_XFER 寄存器置位使能 DMA/FIFO */
+		break;
+	case SNDRV_PCM_TRIGGER_STOP:
+	case SNDRV_PCM_TRIGGER_SUSPEND:
+		rockchip_sai_stop(sai, substream-&gt;stream);
+		break;
+	default:
+		return -EINVAL;
+	}
+	return 0;
+}
+
+/* 2. Rockchip SAI 内建硬件级时钟微调接口（L895）：支持按 ppm 级别调节音频 MCLK 抵消长时音画漂移！ */
+static int rockchip_sai_set_mclk_root_ppm(struct rk_sai_dev *sai, int ppm)
+{
+	unsigned long rate = sai-&gt;mclk_root_rate;
+	int ret = rockchip_pll_clk_compensation(sai-&gt;mclk_root, ppm); /* 优先走硬件 PLL 小数补偿 */
+	if (ret != -ENOSYS)
+		return ret;
+	/* 回退路径：按 target = rate + rate * ppm / 1e6 直接重设时钟频率 */
+	...
+}</code></pre>
+      <div class="callout info">
+        <strong>源码与音画同步跨章联动</strong>：注意 L868 <code>rockchip_sai_trigger()</code> 运行在原子上下文（严禁睡眠），而耗时的 I2C 写 Codec 寄存器（如 <code>es8389_pcm_hw_params</code> / <code>es8389_mute</code>）都在进程上下文的 <code>hw_params / prepare / mute_stream</code> 完成；更精彩的是 L895 的 <code>rockchip_sai_set_mclk_root_ppm()</code>——这正是 6.3 节解决 10 小时推流 <code>+4.1 ppm</code> 跨晶振漂移的底层硬件抓手！
+      </div>
+
       <h2 id="sec-4">4. RV1126B 实机核验：<code>/proc/asound</code>、DAPM、Mixer 与 48 kHz 实录</h2>
       <p>
         我们在 RV1126B 实机上依次核查了 ASoC 绑定拓扑、Mixer 控件与 <code>arecord</code> 实录时的实时内核状态：

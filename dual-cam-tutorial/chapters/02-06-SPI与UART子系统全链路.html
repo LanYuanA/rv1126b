@@ -288,8 +288,43 @@ static int rockchip_spi_transfer_one(struct spi_controller *ctlr,
         <strong>Rockchip SPI 传输引擎拆解与 <code>spidev</code> 用户态调试</strong>
         <ul>
           <li><strong>为什么 <code>spi-rockchip.c</code> 要按长度动态切换 IRQ-PIO 与 DMA？</strong> 每次启动 DMAC 都需要映射 SG 表、配置链表描述符并维护 Cache，固定开销约十几微秒；当只读写 IMU 的 2 字节寄存器时直接用 FIFO 中断（PIO）反而延迟更低；而连续刷 SPI 屏或读 4 KB Flash 页时，长度超过硬件 FIFO 深度（<code>can_dma()</code> 返回 true），自动切到 DMA 搬运解放 CPU；</li>
-          <li><strong>用户态快速验证通道 <code>/dev/spidevX.Y</code></strong>：若在 DTS 节点下挂接 <code>compatible = "rohm,dh2228fv"</code>（或内核 <code>CONFIG_SPI_SPIDEV=y</code> 匹配的绑定名），应用层可直接打开 <code>/dev/spidev0.0</code>，用 <code>ioctl(fd, SPI_IOC_WR_MODE, &amp;mode)</code> 与 <code>ioctl(fd, SPI_IOC_MESSAGE(1), &amp;tr)</code> 发起全双工回环测试（短接 MOSI 与 MISO 即可零外设自检 SPI 控制器与引脚复用是否正常）。</li>
+          <li><strong>用户态快速验证通道 <code>/dev/spidevX.Y</code></strong>：若在 DTS 节点下挂接 <code>spidev</code> 匹配节点，应用层可直接打开 <code>/dev/spidev0.0</code> 发起全双工回环自检（短接 MOSI 与 MISO 即可零外设验证 SPI 控制器与 pinctrl 复用）。</li>
         </ul>
+      </div>
+
+      <div class="code-header">
+        <span>用户态实战 C 代码：/dev/spidev0.0 全双工 SPI_IOC_MESSAGE 收发自检</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>#include &lt;linux/spi/spidev.h&gt;
+#include &lt;sys/ioctl.h&gt;
+#include &lt;fcntl.h&gt;
+
+int spi_loopback_test(const char *dev_path)
+{
+	int fd = open(dev_path, O_RDWR);
+	uint8_t mode = SPI_MODE_3, bits = 8;
+	uint32_t speed = 10000000;                  /* 10 MHz */
+	uint8_t tx[4] = { 0x9F, 0xA5, 0x5A, 0x00 }; /* 同步发送缓冲 */
+	uint8_t rx[4] = { 0 };                      /* 同步接收缓冲 */
+
+	ioctl(fd, SPI_IOC_WR_MODE, &amp;mode);
+	ioctl(fd, SPI_IOC_WR_BITS_PER_WORD, &amp;bits);
+	ioctl(fd, SPI_IOC_WR_MAX_SPEED_HZ, &amp;speed);
+
+	struct spi_ioc_transfer tr = {
+		.tx_buf = (unsigned long)tx,
+		.rx_buf = (unsigned long)rx,
+		.len = sizeof(tx),
+		.speed_hz = speed,
+		.bits_per_word = bits,
+		.cs_change = 0,                     /* 传输结束后拉高 CS 释放从机 */
+	};
+	/* 陷入内核 drivers/spi/spidev.c spidev_ioctl() -&gt; spi_sync() */
+	return ioctl(fd, SPI_IOC_MESSAGE(1), &amp;tr);
+}</code></pre>
+      <div class="callout info">
+        <strong>源码要点拆解</strong>：<code>SPI_IOC_MESSAGE(N)</code> 宏按段数 N 编码 ioctl 长度，内核 <code>spidev_message()</code> 自动将用户态 <code>tx_buf</code> 拷贝到内核 <code>kmalloc</code> 的 DMA 安全缓冲区再调用 <code>spi_sync()</code>，因此用户态传入栈数组是完全安全的。
       </div>
 
       <h2 id="sec-4">4. UART 物理层帧格式、波特率误差容限与硬件流控</h2>
@@ -349,6 +384,40 @@ static int rockchip_spi_transfer_one(struct spi_controller *ctlr,
         <li><strong>RV1126B 设备树实证（<code>rv1126b.dtsi</code> L2594–2606 &amp; L656）</strong>：通用串口 <code>uart2: serial@21170000</code> 使用 <code>compatible = "rockchip,rv1126b-uart", "snps,dw-apb-uart"</code>，绑定 <code>drivers/tty/serial/8250/8250_dw.c</code>，同时配置了双 DMA 通道 <code>dmas = &lt;&amp;dmac 5&gt;, &lt;&amp;dmac 4&gt;</code> 与硬件流控引脚 <code>uart2m0_ctsn_pins &amp; uart2m0_rtsn_pins</code>；而调试控制台则由 <code>fiq-debugger</code>（<code>rockchip,baudrate = &lt;1500000&gt;</code>）接管，在内核死锁/关普通 IRQ 时仍能响应串口调试命令打印栈回溯；</li>
         <li><strong>高速串口防丢包（DMA + RX Timeout 组合拳）</strong>：仅靠每收 1 字节触发一次硬中断，在 1.5 Mbps 下每秒高达 15 万次中断，CPU 直接被打满。<code>8250_dw.c</code> 通过开启硬件 FIFO 水位触发 + DMA 接收，并在一帧不定长数据包结束（未攒满 DMA 长度）时触发硬件 <strong>Character Timeout（RX Timeout）中断</strong>，在 <code>dw8250_handle_irq()</code> 中排空残余 FIFO 字节推入 <code>tty_flip_buffer</code>，兼顾低 CPU 占用与低延迟响应。</li>
       </ul>
+
+      <div class="code-header">
+        <span>工业级实战 C 代码：Linux Raw UART 配置（1.5Mbps + 硬件流控 + poll 防阻塞丢包）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>#include &lt;termios.h&gt;
+#include &lt;poll.h&gt;
+#include &lt;fcntl.h&gt;
+
+int uart_open_raw_rtscst(const char *tty_dev)
+{
+	int fd = open(tty_dev, O_RDWR | O_NOCTTY | O_NONBLOCK);
+	struct termios tio;
+
+	tcgetattr(fd, &amp;tio);
+	cfmakeraw(&amp;tio);                            /* ① 必调！关闭 n_tty 行缓冲、回显、\n→\r\n 及 Ctrl+C 拦截 */
+	cfsetspeed(&amp;tio, B1500000);                 /* ② 设置 1.5 Mbps（调用驱动 uart_ops-&gt;set_termios 配分频器） */
+	tio.c_cflag &amp;= ~(PARENB | CSTOPB | CSIZE);
+	tio.c_cflag |= (CS8 | CREAD | CLOCAL | CRTSCTS); /* ③ 8N1 + 使能硬件 RTS/CTS 流控防 RX FIFO Overrun */
+	tio.c_cc[VMIN]  = 1;                        /* 至少收到 1 字节即唤醒 read */
+	tio.c_cc[VTIME] = 0;
+	tcflush(fd, TCIOFLUSH);                     /* 清空打开前的残留脏 FIFO 数据 */
+	tcsetattr(fd, TCSANOW, &amp;tio);
+	return fd;
+}
+
+/* 使用 poll() 事件驱动收包，避免忙等空转 CPU */
+struct pollfd pfd = { .fd = fd, .events = POLLIN };
+if (poll(&amp;pfd, 1, 100) &gt; 0 &amp;&amp; (pfd.revents &amp; POLLIN)) {
+	ssize_t n = read(fd, rx_ring, sizeof(rx_ring)); /* 一次尽可能多读出 tty_flip_buffer 数据 */
+}</code></pre>
+      <div class="callout info">
+        <strong>源码关键标志解析</strong>：<code>O_NOCTTY</code> 防止该串口意外成为当前进程的控制终端；<code>CLOCAL</code> 忽略调制解调器载波检测线（DCD），防止无 DCD 线时 <code>open()</code> 永久阻塞；<code>tcsetattr(TCSANOW)</code> 经 VFS → TTY Core 最终回调 <code>8250_dw.c</code> 的 <code>dw8250_set_termios()</code> 改写波特率除数锁存器 <code>DLL/DLH</code> 与流控寄存器 <code>MCR</code>。
+      </div>
 
       <h2 id="sec-6">6. 五大板级总线横向工程对比与排错矩阵</h2>
       <p>把第二篇（2.4 / 2.6）与第三篇、第六篇涉及的所有核心板级总线放在一张工程决策表里横向打通：</p>

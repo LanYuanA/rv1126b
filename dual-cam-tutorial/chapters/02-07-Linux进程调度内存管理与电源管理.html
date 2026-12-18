@@ -130,6 +130,48 @@
         <strong>上下文切换（<code>__schedule() → context_switch()</code>）到底干了什么？</strong> ① 若跨进程切换（<code>prev-&gt;mm != next-&gt;mm</code>），调用 <code>switch_mm()</code> 切换 ARM64 用户页表基址寄存器 <code>TTBR0_EL1</code> 与 ASID（进程地址空间 ID）；② 调用 <code>switch_to()</code> 保存前一个任务的 callee-saved 寄存器、栈指针 <code>SP</code> 和程序计数器 <code>PC</code>，恢复新任务现场。<strong>隐藏性能代价</strong>不仅是直接保存寄存器的几微秒，更在于切换后新任务访问的数据与指令不在 <strong>L1/L2 Cache 和 TLB</strong> 中，造成大量的 Cache Miss 与 TLB Miss 抖动（这也是高帧率双摄管线要减少无谓线程切换、用绑核 <code>sched_setaffinity</code> 稳定延时的根因）。
       </p>
 
+      <div class="code-header">
+        <span>SDK 源码实证与工程用法：CFS update_curr()（kernel/sched/fair.c L882）+ 内核线程/实时绑核</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* 1. Linux 6.1 CFS 虚拟运行时间核心计算（kernel/sched/fair.c L882-920 精简） */
+static void update_curr(struct cfs_rq *cfs_rq)
+{
+	struct sched_entity *curr = cfs_rq-&gt;curr;
+	u64 now = rq_clock_task(rq_of(cfs_rq));
+	u64 delta_exec = now - curr-&gt;exec_start;       /* 本次实际占用 CPU 的纳秒数 */
+
+	curr-&gt;exec_start = now;
+	curr-&gt;sum_exec_runtime += delta_exec;
+	/* 核心公式：nice 权重越高，calc_delta_fair 算出的 vruntime 增量越小，红黑树位置越靠左！ */
+	curr-&gt;vruntime += calc_delta_fair(delta_exec, curr);
+	update_min_vruntime(cfs_rq);                   /* 单调推进队列基准水位，防止新唤醒任务无限插队 */
+}
+
+/* 2. 驱动内创建实时内核线程（如高优先级采帧/看门狗线程）标准写法 */
+static int my_rt_thread_fn(void *arg)
+{
+	sched_set_fifo(current);                       /* 设为 SCHED_FIFO 实时优先级（50） */
+	while (!kthread_should_stop()) {               /* 必须检查退出哨兵，配合 kthread_stop() */
+		wait_event_interruptible_timeout(priv-&gt;wq, priv-&gt;evt, msecs_to_jiffies(100));
+		...
+	}
+	return 0;
+}
+struct task_struct *tsk = kthread_run(my_rt_thread_fn, priv, "demo_rt_worker");
+/* 驱动卸载时：kthread_stop(tsk); 会先唤醒线程再同步等待其 return 0 */
+
+/* 3. 用户态音频/关键视频线程设置 SCHED_FIFO + 绑核 CPU3 防止 Cache 迁移抖动 */
+cpu_set_t set;
+CPU_ZERO(&amp;set);
+CPU_SET(3, &amp;set);
+sched_setaffinity(0, sizeof(set), &amp;set);
+struct sched_param sp = { .sched_priority = 60 };
+pthread_setschedparam(pthread_self(), SCHED_FIFO, &amp;sp);</code></pre>
+      <div class="callout info">
+        <strong>源码与实战拆解</strong>：<code>kthread_run()</code> 创建的内核线程没有用户地址空间（<code>mm == NULL</code>），切换时直接借用前一个进程的内核页表（Lazy TLB），省掉 <code>TTBR0_EL1</code> 切换开销；退出时必须配合 <code>kthread_stop()</code> 避免卸载模块后线程继续跑在已释放的代码段上。
+      </div>
+
       <h2 id="sec-3">3. ARM64 虚拟内存布局、四级页表与缺页异常全链路</h2>
       <p>
         ARM64（AArch64）采用 64 位虚拟地址（Linux 6.1 常用 39-bit 或 48-bit 有效虚拟地址宽度，4 KB 页大小），将虚拟地址空间天然拆为两半：低地址空间（<code>0x0000_0000_...</code>）由 <strong><code>TTBR0_EL1</code></strong> 指向当前进程私有页表（用户空间）；高地址空间（<code>0xffff_...</code>）由 <strong><code>TTBR1_EL1</code></strong> 指向全局共享内核页表。因此<strong>系统调用陷入内核（EL0 → EL1）时根本不需要切换页表、不会冲刷内核 TLB！</strong>
@@ -193,6 +235,44 @@
         <li><strong>非法越界（<code>SIGSEGV</code> 段错误）</strong>：访问的虚拟地址根本不在任何合法 VMA 内（如解引用空指针 <code>NULL</code>），或向只读代码段写入，内核直接向进程发送 <code>SIGSEGV</code> 终止并生成 Core Dump。</li>
       </ol>
 
+      <div class="code-header">
+        <span>驱动层实现 mmap() 零拷贝映射的两种标准 C 写法（一次性建页表 vs 按需缺页）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* 方式 A：一次性建立页表映射（适合 CMA / dma_alloc_coherent 物理连续内存或外设寄存器） */
+static int demo_mmap(struct file *filp, struct vm_area_struct *vma)
+{
+	struct demo_priv *priv = filp-&gt;private_data;
+	unsigned long size = vma-&gt;vm_end - vma-&gt;vm_start;
+
+	if (size &gt; priv-&gt;buf_size)
+		return -EINVAL;
+
+	/* 若映射外设寄存器/非一致 DMA，必须设置 Non-Cacheable 或 Write-Combine 属性！ */
+	vma-&gt;vm_page_prot = pgprot_writecombine(vma-&gt;vm_page_prot);
+	/* 把物理页框号 (phys_addr &gt;&gt; PAGE_SHIFT) 直接写入当前进程 PTE 页表 */
+	return remap_pfn_range(vma, vma-&gt;vm_start,
+			       priv-&gt;phys_addr &gt;&gt; PAGE_SHIFT,
+			       size, vma-&gt;vm_page_prot);
+}
+
+/* 方式 B：按需缺页映射（适合 vmalloc 离散页或延迟分配大缓冲） */
+static vm_fault_t demo_vma_fault(struct vm_fault *vmf)
+{
+	struct demo_priv *priv = vmf-&gt;vma-&gt;vm_private_data;
+	unsigned long offset = vmf-&gt;pgoff &lt;&lt; PAGE_SHIFT;
+	struct page *page = vmalloc_to_page(priv-&gt;vbuf + offset);
+	if (!page)
+		return VM_FAULT_SIGBUS;
+	get_page(page);                 /* 必须递增物理页引用计数，munmap 时内核会自动 put_page */
+	vmf-&gt;page = page;
+	return 0;
+}
+static const struct vm_operations_struct demo_vm_ops = { .fault = demo_vma_fault };</code></pre>
+      <div class="callout info">
+        <strong>源码要点拆解</strong>：<code>remap_pfn_range()</code> 在 <code>mmap()</code> 系统调用当下就把整个区间的 PTE 填完，访问时 0 缺页延迟，但要求目标物理页连续；<code>demo_vma_fault()</code> 则挂到 <code>vma-&gt;vm_ops</code>，用户首次触碰某一 4 KB 页时由 MMU 缺页异常按需填入单页 <code>struct page</code>，天然支持 <code>vmalloc</code> 物理离散内存零拷贝共享。
+      </div>
+
       <h2 id="sec-4">4. 物理内存管理：Buddy 伙伴系统、SLUB 分配器、内存回收与 OOM</h2>
       <p>物理 DDR 内存以 <strong>4 KB 页框（<code>struct page</code>）</strong> 为基本单位，按硬件寻址限制划分为不同内存域（<code>Zone</code>，ARM64 常见 <code>ZONE_DMA32</code> 与 <code>ZONE_NORMAL</code>），由两级经典分配器协作管理：</p>
 
@@ -235,6 +315,55 @@
         <li><strong>动态调频调压（CPUFreq / Devfreq / OPP）</strong>：根据负载动态切换 CPU 与 DDR 频率/电压工作点（OPP 表），第六篇 6.1 节实测了 RV1126B <code>rockchip_dmc.c</code> 与 <code>dmc_ondemand</code> 策略对双摄带宽的影响；</li>
         <li><strong>热管理框架（Thermal Framework）</strong>：由片上温度传感器（TSADC，<code>thermal_zone_device</code>）、温控策略（如 IPA / Step-Wise）与降温设备（<code>thermal_cooling_device</code>：CPU 降频、ISP/NPU 降频、风扇）组成；当芯片结温超过 Trip Point（如 85°C 降频、115°C 硬件热关机）时自动分级限流，防止长时间 4K 录像烧毁芯片。</li>
       </ol>
+
+      <div class="code-header">
+        <span>生产级驱动 C 骨架：System Suspend (STR) + Runtime PM 双模式协同（对照 imx415.c）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* 1. Runtime PM 回调：单外设空闲时自动断电，开流前按需上电 */
+static int __maybe_unused demo_runtime_suspend(struct device *dev)
+{
+	struct demo_priv *priv = dev_get_drvdata(dev);
+	gpiod_set_value_cansleep(priv-&gt;reset_gpio, 1);     /* 拉入复位 */
+	clk_disable_unprepare(priv-&gt;xvclk);                /* 关 MCLK */
+	regulator_bulk_disable(ARRAY_SIZE(priv-&gt;supplies), priv-&gt;supplies);
+	return 0;
+}
+
+static int __maybe_unused demo_runtime_resume(struct device *dev)
+{
+	struct demo_priv *priv = dev_get_drvdata(dev);
+	int ret = regulator_bulk_enable(ARRAY_SIZE(priv-&gt;supplies), priv-&gt;supplies);
+	if (ret) return ret;
+	clk_prepare_enable(priv-&gt;xvclk);
+	gpiod_set_value_cansleep(priv-&gt;reset_gpio, 0);     /* 释放复位 */
+	usleep_range(2000, 3000);
+	return 0;
+}
+
+/* 2. 合并注册 STR 休眠与 Runtime PM：整机休眠时复用 runtime_suspend，避免重复写两套断电代码！ */
+static const struct dev_pm_ops demo_pm_ops = {
+	SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, pm_runtime_force_resume)
+	SET_RUNTIME_PM_OPS(demo_runtime_suspend, demo_runtime_resume, NULL)
+};
+
+/* 3. probe() 中初始化 Autosuspend + 业务路径标准配对调用 */
+pm_runtime_set_active(dev);
+pm_runtime_enable(dev);
+pm_runtime_set_autosuspend_delay(dev, 2000);           /* 停流 2 秒后自动断电，防频繁启停抖动 */
+pm_runtime_use_autosuspend(dev);
+pm_runtime_idle(dev);
+
+/* 开流前上电（注意失败必须调用 pm_runtime_put_noidle 回滚引用计数！）： */
+ret = pm_runtime_resume_and_get(dev);                  /* Linux 6.1 推荐替代旧 pm_runtime_get_sync */
+if (ret &lt; 0)
+	return ret;                                    /* _resume_and_get 失败已自动减回计数，防泄漏！ */
+/* ... 推流工作 ... */
+pm_runtime_mark_last_busy(dev);
+pm_runtime_put_autosuspend(dev);                       /* 引用计数归零后启动 2 秒自动下电定时器 */</code></pre>
+      <div class="callout info">
+        <strong>Linux 6.1 高频排坑点</strong>：旧代码 <code>pm_runtime_get_sync()</code> 即使返回负错误码也会把 <code>usage_count</code> 加 1，若忘记紧跟 <code>pm_runtime_put_noidle()</code> 就会造成设备永远睡不下去！Linux 5.10+/6.1 推荐一律使用 <code>pm_runtime_resume_and_get(dev)</code>，它在失败路径内部自动回滚引用计数，彻底杜绝计数泄漏。
+      </div>
 
       <h2 id="sec-6">6. 板端实测观测命令与常见底软故障定位</h2>
       <div class="code-header">

@@ -106,6 +106,37 @@
         </tbody>
       </table>
 
+      <div class="code-header">
+        <span>内核源码原理：静态 Tracepoint 如何用 TRACE_EVENT 实现“未开启时近零开销”</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* 1. 头文件 include/trace/events/vb2.h 定义静态事件（自动生成 /sys/kernel/debug/tracing/events/vb2/） */
+TRACE_EVENT(vb2_buf_done,
+	TP_PROTO(struct vb2_queue *q, struct vb2_buffer *vb),
+	TP_ARGS(q, vb),
+	TP_STRUCT__entry(                                  /* 写入无锁 Per-CPU RingBuffer 的紧凑二进制记录 */
+		__field(void *, owner)
+		__field(u32,    index)
+		__field(u32,    sequence)
+		__field(u64,    timestamp)
+	),
+	TP_fast_assign(                                    /* 热路径：严禁做字符串格式化，只做纯内存拷贝！ */
+		__entry-&gt;owner     = q-&gt;owner;
+		__entry-&gt;index     = vb-&gt;index;
+		__entry-&gt;sequence  = to_vb2_v4l2_buffer(vb)-&gt;sequence;
+		__entry-&gt;timestamp = vb-&gt;timestamp;
+	),
+	TP_printk("index=%u seq=%u ts=%llu",               /* 仅当用户 cat trace 时才在慢路径格式化文本 */
+		  __entry-&gt;index, __entry-&gt;sequence, __entry-&gt;timestamp)
+);
+
+/* 2. 驱动调用点（drivers/media/common/videobuf2/videobuf2-core.c L1104）：
+ *    编译期通过 Static Key 替换成单条 ARM64 NOP 指令；echo 1 &gt; enable 时内核热补丁改写为跳转指令！ */
+trace_vb2_buf_done(q, vb);</code></pre>
+      <div class="callout info">
+        <strong>为什么生产环境也敢留着静态 Tracepoint？</strong> 一是因为未启用时在代码段中仅是一条 <code>NOP</code> 空指令（几乎 0 性能损耗）；二是因为启用时 <code>TP_fast_assign</code> 只向 Per-CPU 无锁环形缓冲写几十字节二进制整数，把昂贵的 <code>printf</code> 字符串拼接推迟到用户读取 <code>trace</code> 文件时再做。
+      </div>
+
       <h2 id="sec-3">3. 上板实操：在 RV1126B 安全抓取 <code>v4l2 + irq + devfreq</code> 跨层时间线</h2>
       <p>
         使用 <code>tracefs</code> 必须养成一条工程铁律：<strong>所有操作必须包在 <code>trap clean_trace EXIT</code> 里</strong>，用完立刻把 <code>tracing_on</code> 置 <code>0</code>、清空 <code>set_event</code> 与 <code>trace</code>，绝不把高频率追踪留在后台拖慢后续实验！下面是在 RV1126B 双路 4K 并发期间实机执行的完整命令与原始捕获日志：

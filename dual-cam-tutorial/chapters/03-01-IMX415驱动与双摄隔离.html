@@ -161,6 +161,46 @@ $ adb push build/i2c_sensor_bringup /tmp/rv1126b-lab4/ &amp;&amp; adb shell /tmp
         <li>真正等到 <code>s_stream(1)</code> 调用 <code>pm_runtime_get_sync()</code> 完成上电并写入模式寄存器表之后，驱动调用一次 <code>__v4l2_ctrl_handler_setup(&amp;imx415-&gt;ctrl_handler)</code>，把之前缓存的所有控制项一次性冲刷进 Sensor 寄存器！</li>
       </ul>
 
+      <div class="code-header">
+        <span>SDK 源码实证：drivers/media/i2c/imx415.c（L2925–2970：延迟写入、VBLANK 联动曝光上限与 SHR0 换算）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>static int imx415_set_ctrl(struct v4l2_ctrl *ctrl)
+{
+	struct imx415 *imx415 = container_of(ctrl-&gt;handler, struct imx415, ctrl_handler);
+	struct i2c_client *client = imx415-&gt;client;
+	u32 shr0 = 0;
+
+	/* ① 当用户改 VBLANK（帧率）时，无论上电与否都立刻更新 V4L2_CID_EXPOSURE 的最大合法范围 */
+	if (ctrl-&gt;id == V4L2_CID_VBLANK &amp;&amp; imx415-&gt;cur_mode-&gt;hdr_mode == NO_HDR) {
+		s64 max = imx415-&gt;cur_mode-&gt;height + ctrl-&gt;val - 8;
+		__v4l2_ctrl_modify_range(imx415-&gt;exposure, imx415-&gt;exposure-&gt;minimum,
+					 max, imx415-&gt;exposure-&gt;step, imx415-&gt;exposure-&gt;default_value);
+	}
+
+	/* ② 关键核心！若 Sensor 尚未上电 (runtime_suspended)，直接返回 0，值保留在 ctrl-&gt;val 里延迟生效 */
+	if (!pm_runtime_get_if_in_use(&amp;client-&gt;dev))
+		return 0;
+
+	switch (ctrl-&gt;id) {
+	case V4L2_CID_EXPOSURE:
+		/* Sony IMX415 硬件寄存器写的是“快门释放行号 SHR0 = 总行数 VTS - 曝光行数”！ */
+		shr0 = imx415-&gt;cur_vts - ctrl-&gt;val;
+		imx415_write_reg(client, IMX415_LF_EXPO_REG_L, IMX415_REG_VALUE_08BIT, IMX415_FETCH_EXP_L(shr0));
+		imx415_write_reg(client, IMX415_LF_EXPO_REG_M, IMX415_REG_VALUE_08BIT, IMX415_FETCH_EXP_M(shr0));
+		imx415_write_reg(client, IMX415_LF_EXPO_REG_H, IMX415_REG_VALUE_08BIT, IMX415_FETCH_EXP_H(shr0));
+		break;
+	case V4L2_CID_ANALOGUE_GAIN:
+		imx415_write_reg(client, IMX415_LF_GAIN_REG_H, IMX415_REG_VALUE_08BIT, IMX415_FETCH_GAIN_H(ctrl-&gt;val));
+		break;
+	}
+	pm_runtime_put(&amp;client-&gt;dev);
+	return 0;
+}</code></pre>
+      <div class="callout info">
+        <strong>源码要点拆解</strong>：L2948 的 <code>pm_runtime_get_if_in_use()</code> 是所有现代 V4L2 Sensor 驱动的标配惯用法——它只在设备当前已上电时把使用计数 +1 并执行 I2C 写入；若未上电则安全跳过，直到开流 <code>__v4l2_ctrl_handler_setup()</code> 时统一重放所有挂起的控制项。
+      </div>
+
       <h2 id="sec-4">4. 回归项目：<code>drivers/media/i2c/imx415.c</code> 源码逐段剖析</h2>
       <p>打开本板 SDK 源码 <code>kernel-6.1/drivers/media/i2c/imx415.c</code>，对照上面通用骨架看真实实现：</p>
 
