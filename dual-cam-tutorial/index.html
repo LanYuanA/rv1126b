@@ -56,7 +56,9 @@
         <a class="nav-link" href="chapters/02-02-设备模型与设备树解析.html"><span>2.2 设备模型与设备树解析</span><span class="status-dot done"></span></a>
         <a class="nav-link" href="chapters/02-03-pinctrl与GPIO时钟电源.html"><span>2.3 pinctrl / GPIO / 时钟 / 电源</span><span class="status-dot done"></span></a>
         <a class="nav-link" href="chapters/02-04-I2C核心与控制器全链路.html"><span>2.4 I2C 核心与控制器全链路</span><span class="status-dot done"></span></a>
-        <a class="nav-link" href="chapters/02-05-中断锁与CMA及DMABUF.html"><span>2.5 中断、锁、CMA 与 DMA-BUF</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/02-05-中断锁与CMA及DMABUF.html"><span>2.5 中断上下文、锁与 DMA-BUF</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/02-06-SPI与UART子系统全链路.html"><span>2.6 SPI 与 UART/TTY 子系统</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="chapters/02-07-Linux进程调度内存管理与电源管理.html"><span>2.7 进程调度、内存与电源管理</span><span class="status-dot done"></span></a>
       </div>
 
       <div class="nav-group">
@@ -141,13 +143,13 @@
       <div class="stats-grid">
         <div class="stat-card">
           <div class="stat-label">文档结构</div>
-          <div class="stat-value">9 篇 / 45 节</div>
-          <div class="stat-sub">主线 34 节 + 进阶 4 节 + 大厂全岗位面试专题 7 节</div>
+          <div class="stat-value">9 篇 / 47 节</div>
+          <div class="stat-sub">主线 36 节 + 进阶 4 节 + 大厂全岗位面试专题 7 节</div>
         </div>
         <div class="stat-card">
           <div class="stat-label">撰写进度</div>
-          <div class="stat-value">45 / 45 节</div>
-          <div class="stat-sub">全书 9 篇 100% 完结并全部实机验证上线（含两阶段内核裁剪与 CI 门禁）</div>
+          <div class="stat-value">47 / 47 节</div>
+          <div class="stat-sub">全书 9 篇 100% 完结（含全套 Linux 驱动子系统、内核底座与大厂面经互链）</div>
         </div>
         <div class="stat-card">
           <div class="stat-label">自研实战代码</div>
@@ -342,21 +344,35 @@
           <li class="lesson-item">
             <div class="lesson-left">
               <a class="lesson-name" href="chapters/02-03-pinctrl与GPIO时钟电源.html" style="text-decoration:none;color:var(--accent);">2.3 板级公共子系统：pinctrl、GPIO、Common Clock 与 Regulator →</a>
-              <span class="lesson-meta">实测：37.125 MHz xvclk、gpio-128~131、gpio4-8/9 pinmux 与 dummy regulator</span>
+              <span class="lesson-meta">源码与实测：pinctrl_dev/pinmux/pinconf、gpio_chip 级联中断、37.125 MHz xvclk 与 debugfs</span>
             </div>
             <span class="badge done">已完成</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <a class="lesson-name" href="chapters/02-04-I2C核心与控制器全链路.html" style="text-decoration:none;color:var(--accent);">2.4 I2C 核心框架与控制器驱动全链路 →</a>
-              <span class="lesson-meta">源码与实测：imx415_read_reg 双消息、rk3x_i2c_xfer 睡眠唤醒与 IRQ 98/99</span>
+              <a class="lesson-name" href="chapters/02-04-I2C核心与控制器全链路.html" style="text-decoration:none;color:var(--accent);">2.4 I2C 核心框架、9-SCL 总线恢复与控制器驱动全链路 →</a>
+              <span class="lesson-meta">源码与实测：开漏仲裁/复合读波形、i2c_generic_scl_recovery 源码、rk3x_i2c 状态机与 IRQ 98/99</span>
             </div>
             <span class="badge done">已完成</span>
           </li>
           <li class="lesson-item">
             <div class="lesson-left">
-              <a class="lesson-name" href="chapters/02-05-中断锁与CMA及DMABUF.html" style="text-decoration:none;color:var(--accent);">2.5 内核并发、中断与内存基础：中断/锁/CMA/IOMMU/DMA-BUF →</a>
-              <span class="lesson-meta">实测：spinlock_irqsave vs mutex、CMA 48 MiB、IOMMU 与 dma_buf/bufinfo</span>
+              <a class="lesson-name" href="chapters/02-05-中断锁与CMA及DMABUF.html" style="text-decoration:none;color:var(--accent);">2.5 中断上下文、底半部、并发同步、内存屏障与 DMA-BUF →</a>
+              <span class="lesson-meta">源码与实测：GICv2/irq_domain、preempt_count 禁睡铁律、四大底半部、RCU/自旋锁与 DMA Cache</span>
+            </div>
+            <span class="badge done">已完成</span>
+          </li>
+          <li class="lesson-item">
+            <div class="lesson-left">
+              <a class="lesson-name" href="chapters/02-06-SPI与UART子系统全链路.html" style="text-decoration:none;color:var(--accent);">2.6 SPI 与 UART/TTY 子系统全链路及五大板级总线对比 →</a>
+              <span class="lesson-meta">源码与原理：CPOL/CPHA 四模式、spi-rockchip.c DMA/PIO、TTY/n_tty/8250_dw 流控与防丢包</span>
+            </div>
+            <span class="badge done">已完成</span>
+          </li>
+          <li class="lesson-item">
+            <div class="lesson-left">
+              <a class="lesson-name" href="chapters/02-07-Linux进程调度内存管理与电源管理.html" style="text-decoration:none;color:var(--accent);">2.7 Linux 进程调度、内存管理（MMU/Buddy/SLUB/回收）与系统电源管理 →</a>
+              <span class="lesson-meta">内核底座：COW/状态机/CFS/RT、ARM64 页表与缺页、Buddy/SLUB/kswapd/OOM、STR/Runtime PM/温控</span>
             </div>
             <span class="badge done">已完成</span>
           </li>

@@ -76,6 +76,7 @@
           <span class="hero-tag">直连本指南第 3~6 篇实机验证</span>
         </div>
       </section>
+      <div class="source-jump-bar" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:11px 16px;margin:-6px 0 22px;border-radius:10px;border:1px solid #bfdbfe;background:#eff6ff;font-size:13px;"><div><strong>回到教材正文精读：</strong><span style="color:#334155;">对照第三篇 RV1126B 真实 V4L2/MIPI/VB2 内核源码，彻底吃透每个细节</span></div><div style="display:flex;gap:8px;flex-wrap:wrap;"><a href="03-01-IMX415驱动与双摄隔离.html" style="display:inline-flex;align-items:center;padding:5px 10px;border-radius:6px;background:#ffffff;border:1px solid #93c5fd;color:#1d4ed8;text-decoration:none;font-weight:600;">3.1 IMX415 Sensor →</a><a href="03-02-MIPI-DPHY与CSI2及RKCIF.html" style="display:inline-flex;align-items:center;padding:5px 10px;border-radius:6px;background:#ffffff;border:1px solid #93c5fd;color:#1d4ed8;text-decoration:none;font-weight:600;">3.2 MIPI CSI-2/D-PHY →</a><a href="03-03-MediaController异步绑定.html" style="display:inline-flex;align-items:center;padding:5px 10px;border-radius:6px;background:#ffffff;border:1px solid #93c5fd;color:#1d4ed8;text-decoration:none;font-weight:600;">3.3 Media Controller →</a><a href="03-04-V4L2与VB2缓冲队列.html" style="display:inline-flex;align-items:center;padding:5px 12px;border-radius:6px;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;">3.4 V4L2 / VB2 唤醒源码 →</a></div></div>
 
       <h2 id="sec-1">1. V4L2 / Media Controller / VB2 与 DMA-BUF</h2>
 
@@ -211,6 +212,17 @@
               </ul>
             </li>
             <li><strong>车规 SerDes + Virtual Channel 多摄汇聚（地平线/蔚小理必考）</strong>：车载 7~8 路摄像头距离域控长达 5~10 米，MIPI 走线超 30 cm 就会严重衰减，必须经 <strong>GMSL2 (Maxim) / FPD-Link (TI) 串行解串器（SerDes）</strong> 转同轴线缆传输（同时单线供电 PoC + 反向透传 I2C 控制与 FSYNC 同步脉冲）；解串器把 4 路摄像头像素打上不同的 <strong>2-bit Virtual Channel ID（<code>VC0 / VC1 / VC2 / VC3</code>）</strong> 汇聚进 SoC 的同一组 4-lane MIPI CSI-2，由 SoC 的 VICAP 按 VC 通道硬件拆分到 4 路独立 DMA 缓冲！</li>
+          </ul>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q4-C：海康/影石实战追问——<code>VIDIOC_DQBUF</code> 阻塞时为何必须先释放驱动大锁？MIPI Continuous vs Non-Continuous Clock 与室外 ESD 导致 MIPI FIFO Overflow 如何自动自愈？ <span class="tag-co">海康/影石挂经必考</span></summary>
+        <div class="qa-body">
+          <ul>
+            <li><strong><code>VIDIOC_DQBUF</code> 阻塞睡眠与双锁协同（源码见 <a href="03-04-V4L2与VB2缓冲队列.html#sec-4">3.4 节第 4.1 节</a>）</strong>：在 <code>videobuf2-core.c</code> L1863 中，<code>__vb2_wait_for_done_vb()</code> 进入 <code>wait_event_interruptible(q-&gt;done_wq, ...)</code> 前，必须先调用 <code>wait_prepare()</code> 释放外层互斥锁 <code>q-&gt;lock</code>（否则另一线程调用 <code>VIDIOC_STREAMOFF</code> 或 <code>QBUF</code> 会死锁在抢 <code>mutex</code> 上）；硬件 DMA 帧完成中断中，<code>vb2_buffer_done()</code> 先调 <code>__vb2_buf_mem_finish()</code> 刷失效 Cache，再持 <code>spin_lock_irqsave(&amp;q-&gt;done_lock)</code> 将帧挂入 <code>done_list</code> 并调用 <code>wake_up(&amp;q-&gt;done_wq)</code>，唤醒后由 <code>wait_finish()</code> 拿回外层锁。</li>
+            <li><strong>MIPI 时钟模式与极性失配（详解见 <a href="03-02-MIPI-DPHY与CSI2及RKCIF.html#sec-6">3.2 节第 6 节</a>）</strong>：Continuous Clock 在消隐期保持高速时钟（锁相最稳），Non-Continuous Clock 在消隐期切回 LP-11 省电；Host 与 Sensor 必须一致，且 DTS 中 <code>data-lanes</code> 顺序与 P/N 极性需严格匹配硬件布线，否则会出现画面撕裂、ECC 狂报或彻底无同步。</li>
+            <li><strong>室外 ESD / 电源跌落引发死流的工业级自愈闭环</strong>：安防/运动相机驱动应配备帧超时看门狗或严重 FIFO Overflow 中断回调 → 触发 Workqueue（进程上下文）依次执行：① 停 DMA 并软复位 CSI-2/CIF 控制器 → ② 必要时对 I2C 执行 9-SCL 脉冲恢复并拉动 Sensor <code>reset-gpios</code> 硬件重启 → ③ 重下寄存器表与 3A 参数恢复推流，实现百毫秒级无感自愈。</li>
           </ul>
         </div>
       </details>

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>2.5 内核并发、中断与内存基础：中断、锁、CMA、IOMMU 与 DMA-BUF · RV1126B 双摄开发指南</title>
+  <title>2.5 中断上下文、底半部、并发同步、内存屏障与 DMA-BUF · RV1126B 双摄开发指南</title>
   <link rel="stylesheet" href="../assets/style.css" />
   <style>
     .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
@@ -12,7 +12,6 @@
     .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
     .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
     .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
-    .chapter-nav a.disabled { color: #94a3b8; pointer-events: none; background: var(--surface-alt); }
   </style>
 </head>
 <body>
@@ -38,15 +37,17 @@
         <a class="nav-link" href="02-02-设备模型与设备树解析.html"><span>2.2 设备模型与设备树解析</span><span class="status-dot done"></span></a>
         <a class="nav-link" href="02-03-pinctrl与GPIO时钟电源.html"><span>2.3 pinctrl / GPIO / 时钟 / 电源</span><span class="status-dot done"></span></a>
         <a class="nav-link" href="02-04-I2C核心与控制器全链路.html"><span>2.4 I2C 核心与控制器全链路</span><span class="status-dot done"></span></a>
-        <a class="nav-link active" href="02-05-中断锁与CMA及DMABUF.html"><span>2.5 中断、锁、CMA 与 DMA-BUF</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="02-05-中断锁与CMA及DMABUF.html"><span>2.5 中断上下文、锁与 DMA-BUF</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-06-SPI与UART子系统全链路.html"><span>2.6 SPI 与 UART/TTY 子系统</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-07-Linux进程调度内存管理与电源管理.html"><span>2.7 进程调度、内存与电源管理</span><span class="status-dot done"></span></a>
       </div>
 
       <div class="nav-group">
         <div class="nav-group-title">本节目录</div>
-        <a class="nav-link" href="#sec-1"><span>1. 中断分发、顶底半部与等待队列</span></a>
-        <a class="nav-link" href="#sec-2"><span>2. 并发竞态与四大同步原语</span></a>
-        <a class="nav-link" href="#sec-3"><span>3. 四层地址空间与内核内存分配</span></a>
-        <a class="nav-link" href="#sec-4"><span>4. DMA Cache 一致性与 IOMMU</span></a>
+        <a class="nav-link" href="#sec-1"><span>1. GICv2、irq_domain 与中断分发链</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. 中断上下文铁律与四大底半部机制</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. 并发同步原语全家族与内存屏障</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 四层地址空间与 DMA Cache 一致性</span></a>
         <a class="nav-link" href="#sec-5"><span>5. DMA-BUF 跨模块零拷贝模型</span></a>
         <a class="nav-link" href="#sec-6"><span>6. 回归项目：双摄数据流与板端实测</span></a>
         <a class="nav-link" href="#sec-7"><span>7. 本节复盘</span></a>
@@ -55,117 +56,289 @@
 
     <main class="main">
       <div class="breadcrumb">
-        <a href="../index.html">首页</a> / 第二篇：Linux 字符设备、内核核心机制与设备模型 / <strong>2.5 内核并发、中断与内存基础：中断、锁、CMA、IOMMU 与 DMA-BUF</strong>
+        <a href="../index.html">首页</a> / 第二篇：Linux 字符设备、内核核心机制与设备模型 / <strong>2.5 中断上下文、底半部、并发同步、内存屏障与 DMA-BUF</strong>
       </div>
 
       <section class="hero">
-        <h1>2.5 内核并发、中断与内存基础：中断、锁、CMA、IOMMU 与 DMA-BUF</h1>
+        <h1>2.5 中断上下文、底半部、并发同步、内存屏障与 DMA-BUF</h1>
         <p>
-          系统打通嵌入式 Linux 驱动开发中最容易踩坑的三大底层机制：ARM64 中断顶/底半部与等待队列、多核并发与锁选型、以及内核内存分配（Buddy/SLUB/CMA）+ DMA Cache 一致性 + IOMMU/DMA-BUF 零拷贝，最后结合 RV1126B 双路 4K 746 MB/s 像素流与板端实测数据融会贯通。
+          系统打通嵌入式 Linux 驱动开发中最核心也最易踩坑的底层并发与数据通路机制：从 ARM64 GICv2 硬件中断到 <code>irq_domain</code> 的全链路分发源码、<strong>中断上下文与进程上下文的本质边界</strong>（<code>preempt_count</code>、为什么严禁睡眠）、四大底半部机制与 <code>request_threaded_irq()</code> 标准骨架、完整内核同步原语家族（atomic/spinlock/rwlock/seqlock/mutex/semaphore/completion/RCU）与 ARM64 内存屏障，再到四层地址空间、DMA Cache 一致性与 IOMMU/DMA-BUF 零拷贝全貌。
         </p>
         <div class="hero-tags">
-          <span class="hero-tag">GICv2 · irqdomain · 顶/底半部</span>
-          <span class="hero-tag">atomic / spinlock / mutex / completion</span>
-          <span class="hero-tag">Buddy · SLUB · CMA · GFP</span>
+          <span class="hero-tag">GICv2 · irq_domain · irq_desc</span>
+          <span class="hero-tag">中断上下文 · preempt_count · 四大底半部</span>
+          <span class="hero-tag">spinlock / mutex / RCU / 内存屏障</span>
           <span class="hero-tag">DMA Cache · IOMMU · DMA-BUF</span>
         </div>
       </section>
-      <div class="source-jump-bar" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:11px 16px;margin:-6px 0 22px;border-radius:10px;border:1px solid #bfdbfe;background:#eff6ff;font-size:13px;"><div><strong>源码与调优直达：</strong><span style="color:#334155;">SDK 对照 <code>kernel-6.1/drivers/dma-buf/dma-buf.c · kernel/irq/manage.c</code></span></div><div style="display:flex;gap:8px;flex-wrap:wrap;"><a href="../code-viewer.html?file=examples/framescope/framescope.c" style="display:inline-flex;align-items:center;gap:4px;padding:5px 12px;border-radius:6px;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;">查看 中断/CMA/DMABUF 观测源码：framescope.c →</a><a href="../code-viewer.html" style="display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border-radius:6px;border:1px solid #93c5fd;background:#ffffff;color:#1d4ed8;text-decoration:none;">全部源码实验室</a></div></div>
+      <div class="source-jump-bar" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:11px 16px;margin:-6px 0 22px;border-radius:10px;border:1px solid #bfdbfe;background:#eff6ff;font-size:13px;"><div><strong>源码与调优直达：</strong><span style="color:#334155;">SDK 对照 <code>kernel-6.1/drivers/irqchip/irq-gic.c · kernel/irq/manage.c · drivers/dma-buf/dma-buf.c</code></span></div><div style="display:flex;gap:8px;flex-wrap:wrap;"><a href="../code-viewer.html?file=examples/framescope/framescope.c" style="display:inline-flex;align-items:center;gap:4px;padding:5px 12px;border-radius:6px;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;">查看 中断/CMA/DMABUF 观测源码：framescope.c →</a><a href="../code-viewer.html" style="display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border-radius:6px;border:1px solid #93c5fd;background:#ffffff;color:#1d4ed8;text-decoration:none;">全部源码实验室</a></div></div>
 
-      <h2 id="sec-1">1. ARM64 中断分发、顶/底半部与等待队列</h2>
+      <h2 id="sec-1">1. ARM64 GICv2、<code>irq_domain</code> 与硬件中断全链路分发</h2>
       <p>
-        外设事件（如 I2C 传输结束、ISP 写完一帧图像）通过硬件中断线通知 ARM64 的通用中断控制器（<strong>GICv2</strong>）：
+        外设硬件事件（I2C 传输完成、ISP 写完一帧图像、GPIO 边沿触发）并不会直接执行驱动函数，而是先汇聚到 ARM64 的通用中断控制器（<strong>GICv2</strong>，RV1126B 位于 <code>0x21201000</code>）。GIC 将硬件中断分为三类：<strong>SGI（0~15，核间软件中断 IPI）</strong>、<strong>PPI（16~31，单核私有外设中断，如 ARM Generic Timer）</strong>、<strong>SPI（32~1019，所有核共享外设中断，如 I2C/SPI/UART/RKISP/RKCIF）</strong>。
+      </p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 880 175" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 11.5px;">
+          <defs>
+            <marker id="arr-25" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
+            </marker>
+          </defs>
+          <rect x="12" y="28" width="132" height="72" rx="8" fill="#fef2f2" stroke="#ef4444"/>
+          <text x="78" y="52" text-anchor="middle" font-weight="bold" fill="#991b1b">① 外设拉高 IRQ</text>
+          <text x="78" y="70" text-anchor="middle" fill="#475569">GIC Distributor</text>
+          <text x="78" y="86" text-anchor="middle" fill="#475569">路由到目标 CPU</text>
+
+          <rect x="166" y="28" width="150" height="72" rx="8" fill="#eff6ff" stroke="#3b82f6"/>
+          <text x="241" y="52" text-anchor="middle" font-weight="bold" fill="#1e3a8a">② ARM64 异常向量</text>
+          <text x="241" y="70" text-anchor="middle" fill="#475569">保存 pt_regs 现场</text>
+          <text x="241" y="86" text-anchor="middle" fill="#475569">切 IRQ 栈 · 关本地 IRQ</text>
+
+          <rect x="338" y="28" width="168" height="72" rx="8" fill="#ecfdf5" stroke="#10b981"/>
+          <text x="422" y="52" text-anchor="middle" font-weight="bold" fill="#065f46">③ gic_handle_irq()</text>
+          <text x="422" y="70" text-anchor="middle" fill="#475569">读 GICC_IAR 拿 hwirq</text>
+          <text x="422" y="86" text-anchor="middle" fill="#475569">irq_domain: hwirq→virq</text>
+
+          <rect x="528" y="28" width="166" height="72" rx="8" fill="#f5f3ff" stroke="#7c3aed"/>
+          <text x="611" y="52" text-anchor="middle" font-weight="bold" fill="#5b21b6">④ irq_desc 派发</text>
+          <text x="611" y="70" text-anchor="middle" fill="#475569">handle_fasteoi_irq()</text>
+          <text x="611" y="86" text-anchor="middle" fill="#475569">遍历 irqaction 链表</text>
+
+          <rect x="716" y="28" width="152" height="72" rx="8" fill="#fef3c7" stroke="#d97706"/>
+          <text x="792" y="52" text-anchor="middle" font-weight="bold" fill="#92400e">⑤ 驱动 ISR &amp; EOI</text>
+          <text x="792" y="70" text-anchor="middle" fill="#475569">执行 handler() 清标志</text>
+          <text x="792" y="86" text-anchor="middle" fill="#475569">写 GICC_EOI · 查软中断</text>
+
+          <line x1="144" y1="64" x2="163" y2="64" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr-25)"/>
+          <line x1="316" y1="64" x2="335" y2="64" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr-25)"/>
+          <line x1="506" y1="64" x2="525" y2="64" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr-25)"/>
+          <line x1="694" y1="64" x2="713" y2="64" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr-25)"/>
+
+          <text x="440" y="132" text-anchor="middle" fill="#334155">Linux 中断三大核心结构体：struct irq_chip（控制器硬件操作） · struct irq_desc（每个 virq 的描述符） · struct irqaction（驱动注册的 ISR 节点）</text>
+          <text x="440" y="152" text-anchor="middle" fill="#64748b">注：DTS 中的 GIC SPI 83（hwirq）经 irq_domain 映射为 Linux virq 98，驱动经 platform_get_irq() 拿到的永远是 virq</text>
+        </svg>
+      </div>
+
+      <div class="code-header">
+        <span>SDK 源码实证：kernel-6.1/drivers/irqchip/irq-gic.c（L370–415：GICv2 硬中断入口）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>static void __exception_irq_entry gic_handle_irq(struct pt_regs *regs)
+{
+	u32 irqstat, irqnr;
+	struct gic_chip_data *gic = &amp;gic_data[0];
+	void __iomem *cpu_base = gic_data_cpu_base(gic);
+
+	do {
+		irqstat = readl_relaxed(cpu_base + GIC_CPU_INTACK);    /* ① 读 GICC_IAR 应答并取出硬件中断号 */
+		irqnr = irqstat &amp; GICC_IAR_INT_ID_MASK;
+
+		if (unlikely(irqnr &gt;= 1020))                           /* 1023 为伪中断（Spurious IRQ），退出循环 */
+			break;
+
+		if (static_branch_likely(&amp;supports_deactivate_key))
+			writel_relaxed(irqstat, cpu_base + GIC_CPU_EOI);
+		isb();
+
+		if (irqnr &lt;= 15)                                       /* SGI 核间中断：配对内存屏障确保共享数据可见 */
+			smp_rmb();
+
+		generic_handle_domain_irq(gic-&gt;domain, irqnr);         /* ② hwirq -&gt; virq -&gt; irq_desc -&gt; 驱动 ISR */
+	} while (1);
+}</code></pre>
+      <div class="callout info">
+        <strong>源码关键链条拆解</strong>
+        <ul>
+          <li><strong><code>irq_domain</code> 的存在意义</strong>：一颗复杂 SoC 上既有根控制器 GIC，又有级联在下面的 5 个 GPIO Bank 中断控制器（2.3 节 <code>rockchip_irq_demux</code>）以及 PMIC I2C 中断控制器，它们的硬件编号各自从 0 开始必然冲突。<code>irq_domain</code> 为每个中断控制器维护一张 <code>hwirq → 全局唯一 virq</code> 的映射表，驱动统一对 <code>virq</code> 编程；</li>
+          <li><strong>共享中断（<code>IRQF_SHARED</code>）</strong>：多个外设共享一根物理 IRQ 线时，同一个 <code>irq_desc-&gt;action</code> 指针挂接一条 <code>struct irqaction</code> 单链表。中断到来时内核依次调用链表上的每个 handler，因此共享中断的 ISR 必须先读本设备状态寄存器，如果不是自己的中断必须立刻返回 <code>IRQ_NONE</code>，确认是自己的并清完标志才返回 <code>IRQ_HANDLED</code>。</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-2">2. 中断上下文铁律与四大底半部机制深度对比</h2>
+      <h3>2.1 中断上下文 vs 进程上下文：为什么中断里绝对不能睡眠？</h3>
+      <p>
+        Linux 内核把执行流严格划分为<strong>进程上下文（Process Context）</strong>与<strong>中断上下文（Interrupt / Atomic Context）</strong>。内核在每个线程的 <code>thread_info</code>（ARM64 位于 <code>current_thread_info()-&gt;preempt_count</code>）中用一个 32-bit 整数精确标记当前所处的执行层级：
       </p>
       <ul>
-        <li><strong><code>hwirq</code> 与 Linux <code>virq</code> 映射</strong>：设备树里写的通常是 GIC 硬件中断号（如 SPI 83），内核启动时由 <code>irqdomain</code> 将其动态映射为一个全局唯一的 Linux 虚拟中断号（如本板实测中 <code>21120000.i2c</code> 的 GIC SPI 83 映射为 Linux IRQ <code>98</code>）。驱动通过 <code>platform_get_irq()</code> 拿到的就是这个虚拟 IRQ 号，再调用 <code>request_irq()</code> 或 <code>request_threaded_irq()</code> 注册中断服务程序（ISR）。</li>
-        <li><strong>硬中断上下文（原子上下文）铁律</strong>：ISR 不属于任何进程，<strong>绝对不允许睡眠</strong>（不能调 <code>mutex_lock</code>、<code>msleep</code>、<code>kmalloc(..., GFP_KERNEL)</code>、<code>copy_to_user</code> 或 <code>i2c_transfer</code>），且执行必须尽可能短，避免长时间屏蔽同级中断导致丢帧。</li>
+        <li><strong>bit 0~7（<code>PREEMPT_MASK</code>）</strong>：抢占禁用计数（调用 <code>spin_lock()</code> 时 +1）；</li>
+        <li><strong>bit 8~15（<code>SOFTIRQ_MASK</code>）</strong>：软中断/Tasklet 嵌套深度（<code>in_serving_softirq()</code>）；</li>
+        <li><strong>bit 16~19（<code>HARDIRQ_MASK</code>）</strong>：硬中断嵌套深度（进入 <code>irq_enter()</code> 时 +1，<code>in_hardirq()</code>）；</li>
+        <li><strong>bit 20~23（<code>NMI_MASK</code>）</strong>：不可屏蔽中断深度。</li>
       </ul>
+      <p>当 <code>preempt_count</code> 任意非零（即处于硬中断、软中断或持有自旋锁的原子上下文）时，内核遵守四条不可逾越的铁律：</p>
+      <ol>
+        <li><strong>绝对禁止睡眠/调度</strong>：硬中断是异步借用了“被随机打断的倒霉进程”的 <code>current</code> 指针和独立 IRQ 栈，它本身<strong>没有属于自己的 <code>task_struct</code></strong>。一旦在 ISR 里调用 <code>mutex_lock()</code>、<code>msleep()</code>、<code>wait_event()</code> 或 <code>i2c_transfer()</code> 触发 <code>schedule()</code>，调度器要么把无辜的被中断进程永久挂起、要么无法安全切回中断现场直接触发 <code>BUG: scheduling while atomic</code> 内核崩溃（内核所有可能睡眠的 API 入口都埋有 <code>might_sleep()</code> 哨兵检查）；</li>
+        <li><strong>内存分配必须用 <code>GFP_ATOMIC</code></strong>：<code>kmalloc(sz, GFP_KERNEL)</code> 在内存紧张时会触发直接内存回收（可能等待磁盘/脏页写回而睡眠），中断上下文必须传 <code>GFP_ATOMIC</code>（只从原子预留池分配，不够立刻返回 <code>NULL</code>）；</li>
+        <li><strong>禁止访问用户空间（<code>copy_from_user</code> / <code>copy_to_user</code>）</strong>：第一，此时 <code>current-&gt;mm</code> 是被随机打断的任意进程的地址空间，根本不是目标用户进程；第二，用户空间页可能尚未分配或被换出，访问会触发缺页异常（Page Fault）导致睡眠；</li>
+        <li><strong>执行时间必须极短</strong>：ARM64 默认进入硬中断时硬件自动关闭当前核的本地中断（PSTATE.I=1），ISR 霸占 CPU 越久，其他外设（如音频 DMA、摄像头帧同步）的中断响应延迟抖动越大，极易引发 FIFO 溢出与丢帧。</li>
+      </ol>
 
-      <p>为了兼顾“即时响应”与“耗时处理”，Linux 将中断拆成<strong>顶半部（Top Half）</strong>和<strong>底半部（Bottom Half）</strong>：</p>
+      <h3>2.2 四大底半部（Bottom Half）机制全面对比</h3>
+      <p>为了把“紧急响应硬件（顶半部 Top Half）”与“耗时/需睡眠的后续逻辑（底半部 Bottom Half）”彻底解耦，Linux 提供四种底半部机制：</p>
       <table>
         <thead>
-          <tr><th>机制</th><th>运行上下文</th><th>能否睡眠</th><th>典型应用场景</th></tr>
+          <tr><th>机制</th><th>运行上下文</th><th>能否睡眠</th><th>多核并发特性</th><th>工程选型与现状</th></tr>
         </thead>
         <tbody>
           <tr>
-            <td><strong>顶半部（HardIRQ）</strong></td>
-            <td>硬中断上下文</td>
-            <td>严禁睡眠</td>
-            <td>清硬件中断标志、记录时间戳、标记 VB2 帧完成并 <code>wake_up()</code>。</td>
+            <td><strong>SoftIRQ（软中断）</strong></td>
+            <td>软中断上下文（硬中断退出 <code>irq_exit()</code> 时就地执行；过多则转交给 <code>ksoftirqd/N</code> 线程）</td>
+            <td><strong>严禁睡眠</strong></td>
+            <td>同类型 SoftIRQ 可在多个 CPU 核上<strong>同时并发</strong>（必须自带每核变量或自旋锁）</td>
+            <td>编译期静态固定 10 种向量（<code>NET_RX</code>/<code>NET_TX</code>/<code>TIMER</code>/<code>HRTIMER</code>/<code>RCU</code>/<code>BLOCK</code> 等），普通外设驱动不新增。</td>
           </tr>
           <tr>
-            <td><strong>SoftIRQ / Tasklet</strong></td>
-            <td>软中断上下文</td>
-            <td>严禁睡眠</td>
-            <td>网络收发包（NAPI）、块设备完成回调等高频低延迟延后处理。</td>
+            <td><strong>Tasklet</strong></td>
+            <td>基于 <code>TASKLET_SOFTIRQ</code> / <code>HI_SOFTIRQ</code></td>
+            <td><strong>严禁睡眠</strong></td>
+            <td>同一个 <code>tasklet_struct</code> 保证同一时刻只在一个 CPU 核运行（无需加锁防重入）</td>
+            <td>历史上常用于简单驱动延后处理；Linux 5.9+ 社区已逐步弃用，新驱动优先改用线程化中断或 <code>WQ_BH</code> 工作队列。</td>
           </tr>
           <tr>
             <td><strong>Workqueue（工作队列）</strong></td>
-            <td>内核线程（进程上下文）</td>
+            <td><code>kworker</code> 内核线程（<strong>进程上下文</strong>）</td>
             <td><strong>可以睡眠</strong></td>
-            <td>需要调用 I2C、互斥锁或耗时计算的延后任务。</td>
+            <td>CMWQ 动态线程池调度，支持绑核/非绑核与高优先级队列（<code>WQ_HIGHPRI</code>）</td>
+            <td>需要调 I2C/SPI、申请大内存、持 <code>mutex</code> 或延时重试的通用延后任务首选。</td>
           </tr>
           <tr>
             <td><strong>线程化中断（<code>request_threaded_irq</code>）</strong></td>
-            <td>专属内核线程</td>
+            <td>专属高实时优先级 <code>irq/N-name</code> 内核线程</td>
             <td><strong>可以睡眠</strong></td>
-            <td>现代驱动首选：顶半部极简清标志并返回 <code>IRQ_WAKE_THREAD</code>，底半部线程可安全睡眠。</td>
+            <td>内核自动串行化：线程未执行完前配合 <code>IRQF_ONESHOT</code> 保持该中断线屏蔽</td>
+            <td><strong>现代嵌入式驱动首选</strong>（触摸屏、PMIC、I2C 传感器中断）：顶半部极简清标志返回 <code>IRQ_WAKE_THREAD</code>，底半部线程可直接走 I2C 读寄存器。</td>
           </tr>
         </tbody>
       </table>
 
+      <div class="code-header">
+        <span>现代标准驱动骨架：线程化中断 request_threaded_irq() + IRQF_ONESHOT</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* 顶半部（硬中断上下文）：快进快出，绝对不可睡眠 */
+static irqreturn_t sensor_irq_top(int irq, void *dev_id)
+{
+	struct my_dev *priv = dev_id;
+	priv-&gt;irq_ts = ktime_get_ns();      /* 记录高精度纳秒时间戳 */
+	return IRQ_WAKE_THREAD;             /* 唤醒底半部专属内核线程 */
+}
+
+/* 底半部（进程上下文内核线程）：可安全持有 mutex、调用 i2c_transfer() */
+static irqreturn_t sensor_irq_thread(int irq, void *dev_id)
+{
+	struct my_dev *priv = dev_id;
+	u8 status = 0;
+
+	mutex_lock(&amp;priv-&gt;lock);
+	i2c_read_reg(priv-&gt;client, REG_INT_STATUS, &amp;status); /* 清外设电平中断源 */
+	mutex_unlock(&amp;priv-&gt;lock);
+
+	/* 通知等待队列或上报 input/v4l2 事件 */
+	atomic_set(&amp;priv-&gt;data_ready, 1);
+	wake_up_interruptible(&amp;priv-&gt;wq);
+	return IRQ_HANDLED;
+}
+
+/* probe() 中注册：电平触发中断必须加 IRQF_ONESHOT！ */
+ret = devm_request_threaded_irq(dev, priv-&gt;irq,
+				sensor_irq_top, sensor_irq_thread,
+				IRQF_TRIGGER_LOW | IRQF_ONESHOT,
+				"demo-sensor", priv);</code></pre>
+      <div class="callout warn">
+        <strong>为什么电平触发线程化中断必须带 <code>IRQF_ONESHOT</code>？（否则立刻引发中断风暴）</strong>
+        <p style="margin:6px 0 0;">
+          对于外设通过 I2C 清中断的低电平触发引脚，顶半部无法发起 I2C 传输，退出顶半部时物理引脚依然是低电平。如果没加 <code>IRQF_ONESHOT</code>，内核一退出顶半部就会立刻重新使能该 GIC 中断线，导致 CPU 被无限反复打断、底半部线程根本抢不到 CPU 执行清中断，整机瞬间卡死！加上 <code>IRQF_ONESHOT</code> 后，内核会一直保持该中断线处于 Mask 状态，直到 <code>sensor_irq_thread()</code> 跑完 I2C 清标志返回后才重新 Unmask。
+        </p>
+      </div>
+
       <div class="callout">
-        <div class="callout-title">等待队列（Wait Queue）避坑要点</div>
+        <div class="callout-title">等待队列（Wait Queue）避坑要点：消灭“唤醒丢失”</div>
         <div>
-          驱动线程等待硬件事件时，使用 <code>wait_event_interruptible(wq, condition)</code>，中断侧必须<strong>先修改条件变量（如 <code>buf_ready = true</code>）再调用 <code>wake_up(&amp;wq)</code></strong>。若顺序写反，可能出现唤醒信号丢失导致进程永久睡死；同时 <code>wait_event</code> 内部自带循环，醒来后会重新检验 <code>condition</code>，防止虚假唤醒或被其他线程抢先消费。
+          驱动线程等待硬件事件时，使用 <code>wait_event_interruptible(wq, condition)</code>，中断侧必须<strong>先修改条件变量（如 <code>buf_ready = true</code>）再调用 <code>wake_up(&amp;wq)</code></strong>。若顺序写反，可能出现唤醒信号丢失导致进程永久睡死；同时 <code>wait_event</code> 内部自带 <code>for (;;)</code> 循环，醒来后会重新检验 <code>condition</code>，防止虚假唤醒或被其他线程抢先消费。
         </div>
       </div>
 
-      <h2 id="sec-2">2. 并发竞态与四大核心同步原语</h2>
-      <p>在多核 SMP + 抢占式 Linux 内核中，共享数据同时面临三种并发打断源：<strong>多核并发执行</strong>、<strong>内核抢占调度</strong>、<strong>硬中断异步打断当前线程</strong>。选错锁轻则数据错乱，重则整机死锁：</p>
+      <h2 id="sec-3">3. 并发同步原语全家族、同核死锁剖析与 ARM64 内存屏障</h2>
+      <p>在多核 SMP + 抢占式 Linux 内核中，共享数据同时面临三种并发打断源：<strong>多核并发执行</strong>、<strong>内核抢占调度</strong>、<strong>硬/软中断异步打断当前线程</strong>。下表覆盖驱动与内核开发全部八类同步机制：</p>
 
       <table>
         <thead>
-          <tr><th>同步原语</th><th>拿不到锁时的行为</th><th>能否用于中断上下文</th><th>典型场景与注意</th></tr>
+          <tr><th>同步原语</th><th>拿不到锁时的行为</th><th>能否用于中断上下文</th><th>底层原理与典型场景</th></tr>
         </thead>
         <tbody>
           <tr>
             <td><code>atomic_t</code> / 位原子操作</td>
             <td>单条硬件原子指令完成，无阻塞</td>
             <td>可以</td>
-            <td>简单计数器（如引用计数 <code>refcount</code>、开流计数、标志位）。</td>
+            <td>ARM64 用 <code>LDXR/STXR</code>（独占加载/存储）或 LSE <code>LDADD</code> 实现；适合引用计数 <code>refcount</code>、状态标志位。</td>
           </tr>
           <tr>
             <td><code>spinlock_t</code> / <code>spin_lock_irqsave</code></td>
-            <td>原地自旋忙等（不让出 CPU）</td>
+            <td>原地自旋忙等（禁抢占、不让出 CPU）</td>
             <td>可以</td>
-            <td>保护极短临界区（如 VB2 帧链表增删）。<strong>只要该锁也会在硬中断里被获取，进程侧必须用 <code>spin_lock_irqsave()</code> 关本核中断</strong>，否则同核来中断会原地死锁。</td>
+            <td>底层为公平排队的 <code>qspinlock</code>。保护微秒级临界区（如 VB2 帧链表）。<strong>只要该锁在硬中断里也会被获取，进程侧必须用 <code>spin_lock_irqsave()</code> 关本地中断</strong>；若仅与软中断共享，用 <code>spin_lock_bh()</code>。</td>
+          </tr>
+          <tr>
+            <td><code>rwlock_t</code>（读写自旋锁）</td>
+            <td>多读共享、单写互斥（自旋）</td>
+            <td>可以</td>
+            <td>读多写少的短临界区（注意写者可能饥饿，现代内核多优先改用 RCU）。</td>
+          </tr>
+          <tr>
+            <td><code>seqlock_t</code>（顺序锁）</td>
+            <td>写者优先且不阻塞读者；读者读前后比对序号，变化则重试</td>
+            <td>可以</td>
+            <td>适合极短数值结构且写者不能被读者阻塞的场景（如内核全局 <code>jiffies</code> / 时间戳维护）。</td>
           </tr>
           <tr>
             <td><code>struct mutex</code></td>
-            <td>挂起当前线程睡眠，让出 CPU</td>
+            <td>先短暂乐观自旋（MCS），仍拿不到则挂起睡眠让出 CPU</td>
             <td><strong>严禁</strong></td>
-            <td>保护可能睡眠或较长的临界区（如 <code>imx415</code> 驱动的 I2C 寄存器配置、<code>s_stream</code> 状态切换）。</td>
+            <td>支持严格所有权检查（谁加锁必须由谁解锁）、锁死检测与优先级继承变体（<code>rt_mutex</code>）。保护可睡眠长临界区（如 I2C 寄存器配置、V4L2 <code>ioctl</code> 串行化）。</td>
+          </tr>
+          <tr>
+            <td><code>struct semaphore</code></td>
+            <td>计数减为 0 时挂起睡眠</td>
+            <td><code>up()</code> 可在中断唤醒</td>
+            <td>允许大于 1 的并发资源配额，且释放者可与获取者不同（纯互斥场景一律优先用更轻量的 <code>mutex</code>）。</td>
           </tr>
           <tr>
             <td><code>struct completion</code></td>
             <td>等待方睡眠，完成方 <code>complete()</code> 唤醒</td>
             <td>唤醒端可以</td>
-            <td>一次性任务同步（如等硬件完成一次 DMA 复位或等一次 I2C 传输结束）。</td>
+            <td>一次性/单次事件同步（如等待一次 SPI/DMA 传输结束或等待硬件复位完成）。</td>
+          </tr>
+          <tr>
+            <td><strong>RCU（Read-Copy-Update）</strong></td>
+            <td>读端几乎零开销（仅禁抢占 <code>rcu_read_lock</code>，无原子写/无 Cache 弹跳）</td>
+            <td>读端完全可以</td>
+            <td><strong>极度读多写少场景神技</strong>（路由表、VFS dentry、驱动只读配置表）：写者先拷贝修改新副本，用 <code>rcu_assign_pointer()</code> 原子切换指针，待所有旧读端退出宽限期（<code>synchronize_rcu()</code> / <code>call_rcu()</code>）后再释放旧内存。</td>
           </tr>
         </tbody>
       </table>
 
-      <h2 id="sec-3">3. 四层地址空间与内核内存分配（Buddy / SLUB / CMA）</h2>
-      <p>写多媒体驱动前，必须彻底分清 Linux 里的四种地址概念：</p>
+      <h3>3.1 经典反例：为什么进程与硬中断共享自旋锁时必须用 <code>spin_lock_irqsave()</code>？</h3>
+      <p>假设在 CPU0 上，用户进程通过 <code>VIDIOC_QBUF</code> 进入驱动并调用普通 <code>spin_lock(&amp;q-&gt;done_lock)</code> 拿到了锁（未关闭本地中断）；就在还没执行 <code>spin_unlock()</code> 的 1 微秒间隙里，ISP 帧完成硬中断恰好打到 <strong>CPU0</strong>，ISR 试图执行 <code>spin_lock(&amp;q-&gt;done_lock)</code> 往 <code>done_list</code> 挂入新帧——ISR 原地死等进程放锁，而进程被 ISR 压在栈底永远得不到执行，<strong>CPU0 瞬间永久死锁（Hard Lockup）</strong>！使用 <code>spin_lock_irqsave()</code> 在加锁前保存 PSTATE 中断标志并关闭本核本地 IRQ，从根源消灭同核重入死锁。</p>
+
+      <h3>3.2 编译器重排、ARM64 弱内存序与内存屏障（Memory Barrier）</h3>
+      <p>ARM64 属于<strong>弱内存序（Weakly-Ordered）</strong>架构：不仅 GCC 编译器会重排指令，CPU 乱序执行引擎与写缓冲（Store Buffer）也可能把“写数据”和“置就绪标志”按相反顺序刷到总线上，导致 DMA 控制器或另一个 CPU 核读到未写完的脏数据。Linux 提供分层屏障原语：</p>
+      <ul>
+        <li><strong>编译器屏障</strong>：<code>barrier()</code> / <code>READ_ONCE(x)</code> / <code>WRITE_ONCE(x, v)</code> —— 阻止编译器把内存读写优化进寄存器或拆分合并；</li>
+        <li><strong>多核 SMP 屏障</strong>：<code>smp_mb()</code> / <code>smp_rmb()</code> / <code>smp_wmb()</code>（ARM64 编译为 <code>DMB ISH</code>）—— 保证多核 CPU 间的共享内存观察顺序；</li>
+        <li><strong>外设/DMA 屏障</strong>：<code>mb()</code> / <code>rmb()</code> / <code>wmb()</code>（<code>DSB SY</code>）与轻量 <code>dma_wmb()</code> / <code>dma_rmb()</code>（<code>DMB OSHST/OSHLD</code>）—— 在把描述符写入内存后、写外设“启动 DMA”寄存器前插一道 <code>dma_wmb()</code>，确保 DMA 引擎一定先看到写完的描述符（注：Linux 的 <code>writel()</code> 已内置 <code>wmb()</code>，而高速路径 <code>writel_relaxed()</code> 不含屏障，需驱动自行把控）。</li>
+      </ul>
+
+      <h2 id="sec-4">4. 四层地址空间、内核分配器与 DMA Cache 一致性</h2>
+      <p>写多媒体与外设驱动前，必须彻底分清 Linux 里的四种地址概念（更深入的页表、Buddy/SLUB 与内存回收机制见 2.7 节）：</p>
       <ol>
-        <li><strong>用户虚拟地址（UVA）</strong>：应用程序看到的进程私有地址（如 <code>mmap</code> 返回的指针），由进程页表翻译；</li>
-        <li><strong>内核虚拟地址（KVA）</strong>：内核代码访问的地址（如 <code>kmalloc</code> / <code>ioremap</code> 返回的 <code>0xffffff...</code>）；</li>
+        <li><strong>用户虚拟地址（UVA）</strong>：应用程序看到的进程私有地址（如 <code>mmap</code> 返回的指针），由进程页表（TTBR0）翻译；</li>
+        <li><strong>内核虚拟地址（KVA）</strong>：内核代码访问的地址（如 <code>kmalloc</code> / <code>ioremap</code> 返回的 <code>0xffffff...</code>，由 TTBR1 翻译）；</li>
         <li><strong>物理地址（PA）</strong>：DDR 内存条或外设寄存器在芯片地址总线上的真实物理地址；</li>
-        <li><strong>设备 DMA 地址（IOVA / Bus Address）</strong>：外设 DMA 引擎（CIF/ISP/AVS/VENC）发出的地址；若开启了 IOMMU，DMA 发出的是连续的 IOVA，由 IOMMU 页表翻译成离散物理页。</li>
+        <li><strong>设备 DMA 地址（IOVA / Bus Address）</strong>：外设 DMA 引擎（CIF/ISP/AVS/VENC/SPI/UART）发出的地址；若开启了 IOMMU，DMA 发出的是连续的 IOVA，由 IOMMU 页表翻译成离散物理页。</li>
       </ol>
 
-      <p><strong>常用内核内存分配器对比</strong>：</p>
+      <p><strong>常用内核内存分配器速览</strong>：</p>
       <table>
         <thead>
           <tr><th>分配方式</th><th>底层机制</th><th>物理是否连续</th><th>典型用途</th></tr>
@@ -181,7 +354,7 @@
             <td><code>vmalloc</code></td>
             <td>映射离散物理页到连续虚拟区</td>
             <td>物理不连续，虚拟连续</td>
-            <td>大块纯软件缓冲（不适合无 IOMMU 的 DMA）。</td>
+            <td>大块纯软件缓冲（会修改页表并可能睡眠，严禁在中断上下文调用，不适合无 IOMMU 的 DMA）。</td>
           </tr>
           <tr>
             <td><strong>CMA（连续内存分配器）</strong></td>
@@ -192,16 +365,15 @@
         </tbody>
       </table>
 
-      <h2 id="sec-4">4. DMA Cache 一致性与 IOMMU</h2>
       <p>
-        CPU 读写 DDR 经过多级 <strong>L1/L2/L3 Cache</strong>，而硬件 DMA（如 RKISP 写图像帧到 DDR）往往直接绕过 CPU Cache 访问主存。如果不处理 Cache 一致性，就会出现“DMA 已经把新帧写入 DDR，CPU 读到的却是 Cache 里的上一帧旧数据（花屏/旧图）”。Linux 提供两种 DMA 映射模式：
+        <strong>DMA Cache 一致性问题与解法</strong>：CPU 读写 DDR 经过多级 <strong>L1/L2/L3 Cache</strong>，而硬件 DMA（如 RKISP 写图像帧到 DDR）通常绕过 CPU Cache 直接访问主存。如果不处理一致性，就会出现“DMA 已写入新帧，CPU 却读到 Cache 里的上一帧旧数据（花屏/旧图）”或“CPU 改了发送缓冲仍停留在 Dirty Cache 行，DMA 从 DDR 发出旧数据”。Linux 提供两种标准 DMA 映射模型：
       </p>
       <ul>
-        <li><strong>一致性 DMA 映射（<code>dma_alloc_coherent</code>）</strong>：分配一块无 Cache（Uncached / Write-Combine）内存，CPU 与设备读写立即可见，适合频繁双向小数据（如 DMA 描述符环）；</li>
-        <li><strong>流式 DMA 映射（<code>dma_map_single / dma_map_sg</code>）</strong>：保留 CPU Cache 提升性能，在移交所有权时显式刷 Cache——交给设备前 <code>dma_sync_single_for_device()</code>（Clean），设备写完交还 CPU 前 <code>dma_sync_single_for_cpu()</code>（Invalidate）。</li>
+        <li><strong>一致性 DMA 映射（<code>dma_alloc_coherent</code>）</strong>：分配一块无 Cache（Non-Cacheable / Write-Combine）内存，CPU 与设备读写立即可见，适合高频小数据（如 DMA 描述符环、音频循环缓冲）；</li>
+        <li><strong>流式 DMA 映射（<code>dma_map_single / dma_map_sg</code>）</strong>：保留 CPU Cache 提升读吞吐，在移交所有权时显式维护 Cache——交给设备前调 <code>dma_sync_single_for_device()</code>（<strong>Clean</strong>：把脏 Cache 刷回 DDR），设备写完交还 CPU 前调 <code>dma_sync_single_for_cpu()</code>（<strong>Invalidate</strong>：作废旧 Cache 行强迫 CPU 从 DDR 重读）。</li>
       </ul>
       <p>
-        而在 RV1126B 上，<code>rkcif</code>、<code>rkisp</code>、<code>rkavsp</code>、<code>rkvpss</code>、<code>rga</code>、<code>rknpu</code> 均配有独立的 <strong>IOMMU（<code>*_mmu</code>）</strong>，允许驱动将分散在各处的 4 KB 物理页组装成 <code>scatter-gather list</code> 映射为一段连续的 IOVA，彻底摆脱“系统跑久了内存碎片化导致 4K 帧申请失败”的顽疾。
+        在 RV1126B 上，<code>rkcif</code>、<code>rkisp</code>、<code>rkavsp</code>、<code>rkvpss</code>、<code>rga</code>、<code>rknpu</code> 均配有独立的 <strong>IOMMU（<code>*_mmu</code>）</strong>，允许驱动将分散在各处的 4 KB 物理页组装成 <code>scatter-gather list</code> 映射为一段连续的 IOVA，彻底摆脱“系统跑久了内存碎片化导致 4K 帧申请失败”的顽疾。
       </p>
 
       <h2 id="sec-5">5. DMA-BUF 跨模块零拷贝模型</h2>
@@ -232,7 +404,7 @@
 
           <rect x="667" y="34" width="178" height="72" rx="8" fill="#fffbeb" stroke="#d97706"/>
           <text x="756" y="60" text-anchor="middle" font-weight="bold" fill="#92400e">4. 同步与引用释放</text>
-          <text x="756" y="80" text-anchor="middle" fill="#475569">dma_fence 同步读写顺序</text>
+          <text x="756" y="80" text-anchor="middle" fill="#475569">dma_fence / SYNC ioctl</text>
           <text x="756" y="96" text-anchor="middle" fill="#475569">最后引用归零才真正释放页</text>
 
           <line x1="199" y1="70" x2="232" y2="70" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
@@ -264,46 +436,46 @@ size        flags     mode      count  exp_name     ino       name
 03686400    00000000  00080005  00005  rockchipdrm  00000023  659-weston
 Total 2 objects, 7372800 bytes</code></pre>
       <p>
-        此外，在 <code>/proc/interrupts</code> 中也清晰看到了本板多媒体硬中断：<code>IRQ 102 (GICv2 185, rkcifhw)</code> 与 <code>IRQ 111–115 (rkisp_hw)</code>。同时空载 <code>dma_buf/bufinfo</code> 暴露出原厂桌面 <code>weston</code> 常驻占用 7.37 MB 显存，正好为第八篇无屏裁剪提供了量化优化靶点。
+        <strong>实测解读</strong>：在 <code>/proc/interrupts</code> 中可以清晰看到本板多媒体硬中断 <code>IRQ 102 (GICv2 185, rkcifhw)</code> 与 <code>IRQ 111–115 (rkisp_hw)</code>；同时空载 <code>dma_buf/bufinfo</code> 暴露出原厂桌面 <code>weston</code> 常驻占用 7.37 MB 显存，正好为第八篇无屏裁剪提供了量化优化靶点。
       </p>
 
       <h2 id="sec-7">7. 本节复盘</h2>
       <details class="qa">
-        <summary>Q1：为什么进程上下文和硬中断共享一个链表时，必须用 <code>spin_lock_irqsave()</code> 而不能用普通的 <code>spin_lock()</code> 或 <code>mutex</code>？</summary>
+        <summary>Q1：中断上下文中为什么绝对不能睡眠？内核靠什么机制抓到“在中断里误睡”的 Bug？</summary>
         <div class="qa-body">
-          不能用 <code>mutex</code> 是因为硬中断不能睡眠；不能用普通 <code>spin_lock()</code> 是因为如果进程持锁时恰好在同一个 CPU 核上触发了该外设的硬中断，ISR 试图再次获取同一把锁，而进程被中断压在下面永远无法执行到 <code>spin_unlock()</code>，导致该 CPU 核永久死锁。<code>spin_lock_irqsave()</code> 在加锁的同时关闭本核本地中断，从根源消灭了这种死锁。
+          中断上下文异步借用被随机打断进程的内核栈/独立 IRQ 栈，没有属于自己的 <code>task_struct</code> 可供调度器挂起与切回。内核在 <code>thread_info-&gt;preempt_count</code> 中维护了硬中断/软中断/自旋锁计数位域，所有可能阻塞的函数入口都通过 <code>might_sleep()</code> 检查 <code>in_atomic()</code>，一旦在中断上下文触发调度会立刻打印 <code>BUG: scheduling while atomic</code> 甚至 Panic。
         </div>
       </details>
 
       <details class="qa">
-        <summary>Q2：在硬中断处理函数里临时需要分配一小块内存，传 <code>GFP_KERNEL</code> 和 <code>GFP_ATOMIC</code> 有什么区别？</summary>
+        <summary>Q2：为什么进程上下文和硬中断共享一个链表时，必须用 <code>spin_lock_irqsave()</code> 而不能用普通的 <code>spin_lock()</code> 或 <code>mutex</code>？</summary>
         <div class="qa-body">
-          <code>GFP_KERNEL</code> 在内存不足时会触发直接内存回收（可能睡眠等待写回脏页），因此严禁在中断或持自旋锁上下文使用；<code>GFP_ATOMIC</code> 禁止睡眠，内存紧张时允许动用内核紧急保留池，实在不够就立刻返回 <code>NULL</code>，专为原子上下文设计。
+          不能用 <code>mutex</code> 是因为硬中断不能睡眠；不能用普通 <code>spin_lock()</code> 是因为如果进程持锁时恰好在同一个 CPU 核上触发了该外设的硬中断，ISR 试图再次获取同一把锁，而进程被中断压在下面永远无法执行到 <code>spin_unlock()</code>，导致该 CPU 核永久死锁。<code>spin_lock_irqsave()</code> 在加锁的同时关闭本核本地中断，从根源消灭这种死锁。
         </div>
       </details>
 
       <details class="qa">
-        <summary>Q3：既然可以通过 <code>mmap</code> 把帧映射到用户态，为什么多进程统计内存时不能把各进程的 RSS 直接相加？</summary>
+        <summary>Q3：SoftIRQ、Tasklet、Workqueue 与线程化中断（<code>request_threaded_irq</code>）的核心区别是什么？</summary>
         <div class="qa-body">
-          多个进程通过 <code>DMA-BUF</code> 共享同一组物理视频帧时，简单的 RSS 相加可能把共享页重复计数，也可能漏算未映射到用户态、只存在于内核/硬件 IOMMU 域中的 DMA-BUF 内存。必须结合 <code>/sys/kernel/debug/dma_buf/bufinfo</code> 的独立对象统计口径（第七篇 FrameScope 核心模块之一）。
+          SoftIRQ 与 Tasklet 运行在软中断上下文，<strong>不可睡眠</strong>（前者同类型可多核并发且向量静态固定，后者同实例串行化）；Workqueue（<code>kworker</code>）与线程化中断（专属内核线程）运行在<strong>进程上下文</strong>，<strong>可以睡眠</strong>。现代驱动处理需 I2C/SPI 读写的设备中断时，首选 <code>request_threaded_irq()</code> 搭配 <code>IRQF_ONESHOT</code>。
         </div>
       </details>
 
       <details class="qa">
-        <summary>Q4：同样是“等待数据就绪”，中断唤醒线程时如果先 <code>wake_up()</code> 再置 <code>ready = 1</code>，会出什么问题？</summary>
+        <summary>Q4：在硬中断里分配内存为何必须传 <code>GFP_ATOMIC</code>？流式 DMA 在交给设备前和交还 CPU 前分别做什么 Cache 操作？</summary>
         <div class="qa-body">
-          会发生经典的“唤醒丢失（Lost Wakeup）”：如果在 <code>wake_up()</code> 之后、<code>ready = 1</code> 之前，等待线程恰好检查到 <code>ready == 0</code> 并准备进入睡眠，它就会错过刚才的 <code>wake_up()</code> 而陷入无限期挂起（卡死超时）。必须严格先更新状态（加锁或内存屏障）再唤醒。
+          <code>GFP_KERNEL</code> 在内存不足时会触发直接内存回收并可能睡眠，中断上下文必须传禁止睡眠、动用紧急保留池的 <code>GFP_ATOMIC</code>。流式 DMA 交给设备发送前执行 <code>dma_sync_single_for_device()</code>（<strong>Clean</strong>：把 CPU 脏 Cache 写回 DDR）；设备写完交还 CPU 读取前执行 <code>dma_sync_single_for_cpu()</code>（<strong>Invalidate</strong>：作废旧 Cache 行强迫 CPU 从 DDR 读最新数据）。
         </div>
       </details>
 
       <div class="chapter-nav">
         <a href="02-04-I2C核心与控制器全链路.html">← 上一节：2.4 I2C 核心框架与控制器驱动全链路</a>
-        <a href="03-01-IMX415驱动与双摄隔离.html">下一篇：3.1 IMX415 驱动逐行剖析 →</a>
+        <a href="02-06-SPI与UART子系统全链路.html">下一节：2.6 SPI 与 UART/TTY 子系统及板级总线全对比 →</a>
       </div>
 
       <div class="footer">
         <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
-        <span>章节：2.5 · 深度重写版 · 更新日期：2026-12-11</span>
+        <span>章节：2.5 · 内核子系统深度扩写版 · 更新日期：2026-12-18</span>
       </div>
     </main>
   </div>

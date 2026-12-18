@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>2.7 Linux 进程调度、内存管理（MMU/Buddy/SLUB/回收）与系统电源管理 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第二篇 · 字符驱动与内核基础</div>
+        <a class="nav-link" href="02-01-VFS与字符设备驱动.html"><span>2.1 VFS 与字符设备驱动</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-02-设备模型与设备树解析.html"><span>2.2 设备模型与设备树解析</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-03-pinctrl与GPIO时钟电源.html"><span>2.3 pinctrl / GPIO / 时钟 / 电源</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-04-I2C核心与控制器全链路.html"><span>2.4 I2C 核心与控制器全链路</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-05-中断锁与CMA及DMABUF.html"><span>2.5 中断上下文、锁与 DMA-BUF</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-06-SPI与UART子系统全链路.html"><span>2.6 SPI 与 UART/TTY 子系统</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="02-07-Linux进程调度内存管理与电源管理.html"><span>2.7 进程调度、内存与电源管理</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. 进程/线程、写时复制与状态机</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. Linux 调度器：CFS / RT / 上下文切换</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. ARM64 虚拟内存、四级页表与缺页异常</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. 物理内存管理：Buddy / SLUB / CMA 与回收</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. 系统电源管理：STR / Runtime PM / 温控</span></a>
+        <a class="nav-link" href="#sec-6"><span>6. 板端观测与工程故障定位</span></a>
+        <a class="nav-link" href="#sec-7"><span>7. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第二篇：Linux 字符设备、内核核心机制与设备模型 / <strong>2.7 Linux 进程调度、内存管理与系统电源管理</strong>
+      </div>
+
+      <section class="hero">
+        <h1>2.7 Linux 进程调度、内存管理（MMU / Buddy / SLUB / 回收）与系统电源管理</h1>
+        <p>
+          写驱动和做性能调优（如双摄实时帧率抖动、4K 内存碎片分配失败、长时间运行 OOM、低功耗休眠唤醒卡死）绝不能只盯着单个驱动文件，必须吃透 Linux 内核最核心的三大子系统底座：<strong>进程调度（<code>task_struct</code> / COW / CFS / RT / 上下文切换）</strong>、<strong>内存管理（ARM64 四级页表 / VMA / 缺页异常 / Buddy / SLUB / kswapd 与 OOM）</strong>以及<strong>系统电源管理（Suspend-to-RAM / Runtime PM / Wakeup Source / Thermal）</strong>。本节将这三大底座完整贯通，并与本板 RV1126B 驱动实战和观测工具精准对接。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">task_struct · COW · CFS / RT</span>
+          <span class="hero-tag">ARM64 四级页表 · VMA · Page Fault</span>
+          <span class="hero-tag">Buddy · SLUB · kswapd · OOM</span>
+          <span class="hero-tag">STR · Runtime PM · Thermal</span>
+        </div>
+      </section>
+
+      <div class="source-jump-bar" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:11px 16px;margin:-6px 0 22px;border-radius:10px;border:1px solid #bfdbfe;background:#eff6ff;font-size:13px;"><div><strong>源码与调优直达：</strong><span style="color:#334155;">SDK 对照 <code>kernel-6.1/kernel/sched/fair.c · mm/page_alloc.c · mm/slub.c · drivers/base/power/runtime.c</code></span></div><div style="display:flex;gap:8px;flex-wrap:wrap;"><a href="../code-viewer.html?file=examples/framescope/framescope.c" style="display:inline-flex;align-items:center;gap:4px;padding:5px 12px;border-radius:6px;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;">查看 内存/调度/温控实测工具：framescope.c →</a><a href="../code-viewer.html" style="display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border-radius:6px;border:1px solid #93c5fd;background:#ffffff;color:#1d4ed8;text-decoration:none;">全部源码实验室</a></div></div>
+
+      <h2 id="sec-1">1. 进程、线程、写时复制（COW）与状态机</h2>
+      <p>
+        Linux 内核并没有在数据结构层面严格区分“进程”和“线程”——两者在内核中统一由一个 <strong><code>struct task_struct</code></strong> 描述（线程被称为轻量级进程 LWP）。真正决定它们是独立进程还是同一进程内线程的，是创建时传给底层系统调用 <code>clone()</code> 的共享标志位：
+      </p>
+      <ul>
+        <li><strong><code>fork()</code>（创建新进程）</strong>：不共享地址空间、文件表与信号处理器；采用<strong>写时复制（Copy-On-Write, COW）</strong>——刚 <code>fork()</code> 完并不立刻拷贝父进程几十 MB 的物理页，而是让父子页表指向同一组物理页并全部标为<strong>只读</strong>。直到某一方尝试写入某页时触发缺页异常，内核才只为该 4 KB 页分配新物理页并拷贝内容，大幅加速 <code>fork() + execve()</code>（<code>execve()</code> 会直接抛弃原 <code>mm_struct</code> 映射新 ELF 程序，避免无用拷贝）；</li>
+        <li><strong><code>pthread_create()</code>（创建线程）</strong>：传 <code>CLONE_VM | CLONE_FILES | CLONE_FS | CLONE_SIGHAND | CLONE_THREAD</code>，共享同一个 <code>mm_struct</code>（代码段、堆、全局变量、打开的文件描述符表），但每个线程<strong>必须拥有自己独立的栈（用户栈 + 16 KB 内核栈）和寄存器上下文（PC/SP/通用寄存器）</strong>——否则两个线程并发执行函数调用时栈帧与返回地址会立刻互相踩毁；</li>
+        <li><strong><code>vfork()</code></strong>：子进程直接借用父进程地址空间并阻塞父进程直到子进程调用 <code>execve()</code> 或 <code>_exit()</code>，专为无 MMU 或极低内存嵌入式环境避免复制页表而设。</li>
+      </ul>
+
+      <h3>Linux 进程五大关键状态与工程排错</h3>
+      <table>
+        <thead>
+          <tr><th>状态标识</th><th>内核宏</th><th>含义与典型工程故障</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>R</strong></td>
+            <td><code>TASK_RUNNING</code></td>
+            <td>正在 CPU 上运行，或在运行队列（Runqueue）中等待调度器分配 CPU。</td>
+          </tr>
+          <tr>
+            <td><strong>S</strong></td>
+            <td><code>TASK_INTERRUPTIBLE</code></td>
+            <td>可中断睡眠（如等待 <code>poll/DQBUF</code>、<code>mutex_lock_interruptible</code>），收到信号（如 <code>SIGINT/SIGKILL</code>）可立即唤醒。</td>
+          </tr>
+          <tr>
+            <td><strong>D</strong></td>
+            <td><code>TASK_UNINTERRUPTIBLE</code></td>
+            <td><strong>不可中断睡眠</strong>（等待磁盘 I/O、硬件 DMA 完成或不可中断锁）。<strong>连 <code>kill -9</code> 都杀不死！</strong>若长时间卡在 D 状态（Hung Task），需立即查 <code>cat /proc/&lt;pid&gt;/stack</code> 定位死等的硬件或锁。</td>
+          </tr>
+          <tr>
+            <td><strong>T</strong></td>
+            <td><code>TASK_STOPPED / TRACED</code></td>
+            <td>收到 <code>SIGSTOP</code> 暂停，或正被 <code>gdb/strace</code> 调试跟踪。</td>
+          </tr>
+          <tr>
+            <td><strong>Z</strong></td>
+            <td><code>EXIT_ZOMBIE</code></td>
+            <td><strong>僵尸进程</strong>：已退出并释放大部分内存，但父进程尚未调用 <code>wait()/waitpid()</code> 回收其退出码，导致 PID 与 <code>task_struct</code> 持续残留耗尽系统 PID 配额。</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2 id="sec-2">2. Linux 调度器：CFS、实时调度（RT）与上下文切换代价</h2>
+      <p>Linux 采用模块化调度类（<code>struct sched_class</code>）按严格优先级链从高到低挑选下一个运行任务：<code>Stop → Deadline → RT → Fair (CFS) → Idle</code>：</p>
+      <ul>
+        <li><strong>CFS（完全公平调度器，<code>kernel/sched/fair.c</code>，<code>SCHED_NORMAL</code>）</strong>：为每个普通任务维护一个虚拟运行时间 <strong><code>vruntime</code></strong>，按 <code>nice</code> 值（-20 ~ +19，对应权重 weight，nice 每降 1 级约多获得 10% CPU 时间）折算：<code>Δvruntime = Δ实际运行时间 × (NICE_0_LOAD / 进程权重)</code>。所有可运行任务按 <code>vruntime</code> 组织在一棵<strong>红黑树（RB-Tree）</strong>中，调度器永远 O(1) 挑出最左叶子节点（<code>vruntime</code> 最小、最“吃亏”的任务）投入运行；</li>
+        <li><strong>RT（实时调度器，<code>SCHED_FIFO</code> / <code>SCHED_RR</code>，优先级 1~99）</strong>：严格优先于所有 CFS 普通任务！<code>SCHED_FIFO</code> 一旦占领 CPU 会一直跑到主动睡眠/让出或被更高优先级 RT 抢占；<code>SCHED_RR</code> 为同优先级 RT 任务分配固定时间片轮转。在本项目的音画同步与音频采集中（第六篇），将 ALSA 采集线程设为适度的 RT 优先级可避免被后台日志压缩拖慢导致 XRUN（同时内核内置 <code>sched_rt_runtime_us = 950000</code> 节流阀，防止失控 RT 死循环饿死普通 Shell）；</li>
+        <li><strong><code>SCHED_DEADLINE</code></strong>：基于 EDF（最早截止时间优先）算法，按三元组 <code>(runtime, deadline, period)</code> 保障硬周期任务的确定性完成时间。</li>
+      </ul>
+
+      <p>
+        <strong>上下文切换（<code>__schedule() → context_switch()</code>）到底干了什么？</strong> ① 若跨进程切换（<code>prev-&gt;mm != next-&gt;mm</code>），调用 <code>switch_mm()</code> 切换 ARM64 用户页表基址寄存器 <code>TTBR0_EL1</code> 与 ASID（进程地址空间 ID）；② 调用 <code>switch_to()</code> 保存前一个任务的 callee-saved 寄存器、栈指针 <code>SP</code> 和程序计数器 <code>PC</code>，恢复新任务现场。<strong>隐藏性能代价</strong>不仅是直接保存寄存器的几微秒，更在于切换后新任务访问的数据与指令不在 <strong>L1/L2 Cache 和 TLB</strong> 中，造成大量的 Cache Miss 与 TLB Miss 抖动（这也是高帧率双摄管线要减少无谓线程切换、用绑核 <code>sched_setaffinity</code> 稳定延时的根因）。
+      </p>
+
+      <h2 id="sec-3">3. ARM64 虚拟内存布局、四级页表与缺页异常全链路</h2>
+      <p>
+        ARM64（AArch64）采用 64 位虚拟地址（Linux 6.1 常用 39-bit 或 48-bit 有效虚拟地址宽度，4 KB 页大小），将虚拟地址空间天然拆为两半：低地址空间（<code>0x0000_0000_...</code>）由 <strong><code>TTBR0_EL1</code></strong> 指向当前进程私有页表（用户空间）；高地址空间（<code>0xffff_...</code>）由 <strong><code>TTBR1_EL1</code></strong> 指向全局共享内核页表。因此<strong>系统调用陷入内核（EL0 → EL1）时根本不需要切换页表、不会冲刷内核 TLB！</strong>
+      </p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 880 185" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 11.5px;">
+          <defs>
+            <marker id="arr-mm" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
+            </marker>
+          </defs>
+          <rect x="14" y="20" width="128" height="68" rx="8" fill="#eff6ff" stroke="#3b82f6"/>
+          <text x="78" y="44" text-anchor="middle" font-weight="bold" fill="#1e3a8a">虚拟地址 VA</text>
+          <text x="78" y="64" text-anchor="middle" fill="#475569">先查硬件 TLB</text>
+          <text x="78" y="80" text-anchor="middle" fill="#16a34a">命中: 1 周期出 PA</text>
+
+          <rect x="172" y="20" width="120" height="68" rx="8" fill="#fef3c7" stroke="#d97706"/>
+          <text x="232" y="44" text-anchor="middle" font-weight="bold" fill="#92400e">L0 · PGD</text>
+          <text x="232" y="64" text-anchor="middle" fill="#475569">TTBR0/1 基址</text>
+          <text x="232" y="80" text-anchor="middle" fill="#475569">索引 9 bit</text>
+
+          <rect x="316" y="20" width="120" height="68" rx="8" fill="#fef3c7" stroke="#d97706"/>
+          <text x="376" y="44" text-anchor="middle" font-weight="bold" fill="#92400e">L1 · PUD</text>
+          <text x="376" y="64" text-anchor="middle" fill="#475569">页上级目录</text>
+          <text x="376" y="80" text-anchor="middle" fill="#475569">索引 9 bit</text>
+
+          <rect x="460" y="20" width="120" height="68" rx="8" fill="#fef3c7" stroke="#d97706"/>
+          <text x="520" y="44" text-anchor="middle" font-weight="bold" fill="#92400e">L2 · PMD</text>
+          <text x="520" y="64" text-anchor="middle" fill="#475569">页中间目录</text>
+          <text x="520" y="80" text-anchor="middle" fill="#475569">支持 2MB 大页</text>
+
+          <rect x="604" y="20" width="120" height="68" rx="8" fill="#ecfdf5" stroke="#10b981"/>
+          <text x="664" y="44" text-anchor="middle" font-weight="bold" fill="#065f46">L3 · PTE</text>
+          <text x="664" y="64" text-anchor="middle" fill="#475569">物理页框 PFN</text>
+          <text x="664" y="80" text-anchor="middle" fill="#475569">+ R/W/X/Cache 属性</text>
+
+          <rect x="748" y="20" width="118" height="68" rx="8" fill="#f5f3ff" stroke="#7c3aed"/>
+          <text x="807" y="44" text-anchor="middle" font-weight="bold" fill="#5b21b6">物理地址 PA</text>
+          <text x="807" y="64" text-anchor="middle" fill="#475569">PFN + 12 bit</text>
+          <text x="807" y="80" text-anchor="middle" fill="#475569">页内偏移 (4KB)</text>
+
+          <line x1="142" y1="54" x2="169" y2="54" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr-mm)"/>
+          <line x1="292" y1="54" x2="313" y2="54" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr-mm)"/>
+          <line x1="436" y1="54" x2="457" y2="54" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr-mm)"/>
+          <line x1="580" y1="54" x2="601" y2="54" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr-mm)"/>
+          <line x1="724" y1="54" x2="745" y2="54" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr-mm)"/>
+
+          <text x="440" y="122" text-anchor="middle" fill="#334155">注：RV1126B (39-bit VA) 实际使用三级页表（PGD/PUD 折叠为 L1 → PMD L2 → PTE L3），减少一次内存访存延迟</text>
+          <text x="440" y="144" text-anchor="middle" fill="#b91c1c">若 PTE 有效位 = 0 或权限违例 → 硬件触发 Data/Instruction Abort → 进入内核 do_page_fault() 缺页处理流程</text>
+          <text x="440" y="166" text-anchor="middle" fill="#475569">每个进程的虚拟内存区间（代码/数据/堆/mmap/栈）由 mm_struct 下的 VMA（vm_area_struct）红黑树/Maple Tree 管理</text>
+        </svg>
+      </div>
+
+      <h3><code>malloc()</code> 背后：按需分页与四类缺页异常（Page Fault）</h3>
+      <p>应用程序调用 <code>malloc(100 * 1024 * 1024)</code> 时，内核只是通过 <code>brk/mmap</code> 在进程 <code>mm_struct</code> 里划出一段虚拟地址区间（VMA），<strong>几乎不立即消耗物理 DDR 内存</strong>！只有当 CPU 真正读写某 4 KB 页时，MMU 发现 PTE 无效触发缺页异常 <code>handle_mm_fault()</code>，按场景分为四种结果：</p>
+      <ol>
+        <li><strong>次缺页（Minor Page Fault，无磁盘 I/O）</strong>：首次访问匿名堆/栈页时从 Buddy 分配一个清零物理页填入 PTE，或映射已在 Page Cache 中的文件页；</li>
+        <li><strong>主缺页（Major Page Fault，触发块设备 I/O）</strong>：访问的文件页尚未读入内存（或匿名页已被换出到 Swap），线程必须睡眠等待 eMMC/Flash 读回物理页；</li>
+        <li><strong>写时复制缺页（COW Fault）</strong>：写入 <code>fork()</code> 后的只读共享页，内核分配新页拷贝内容并改写 PTE 为可写；</li>
+        <li><strong>非法越界（<code>SIGSEGV</code> 段错误）</strong>：访问的虚拟地址根本不在任何合法 VMA 内（如解引用空指针 <code>NULL</code>），或向只读代码段写入，内核直接向进程发送 <code>SIGSEGV</code> 终止并生成 Core Dump。</li>
+      </ol>
+
+      <h2 id="sec-4">4. 物理内存管理：Buddy 伙伴系统、SLUB 分配器、内存回收与 OOM</h2>
+      <p>物理 DDR 内存以 <strong>4 KB 页框（<code>struct page</code>）</strong> 为基本单位，按硬件寻址限制划分为不同内存域（<code>Zone</code>，ARM64 常见 <code>ZONE_DMA32</code> 与 <code>ZONE_NORMAL</code>），由两级经典分配器协作管理：</p>
+
+      <table>
+        <thead>
+          <tr><th>分配器层级</th><th>管理粒度与数据结构</th><th>解决的核心痛点</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Buddy 伙伴系统（<code>mm/page_alloc.c</code>）</strong></td>
+            <td>按 2<sup>order</sup> 个连续物理页（<code>order = 0..10</code>，即 4 KB ~ 4 MB）组织成 11 条空闲链表</td>
+            <td>解决<strong>外部碎片</strong>：申请小块时从更大阶分裂；释放时若地址相邻、大小相等的“伙伴页”也空闲，则立即递归合并为更高阶大页。</td>
+          </tr>
+          <tr>
+            <td><strong>SLUB 分配器（<code>mm/slub.c</code>）</strong></td>
+            <td>向 Buddy 批发整数个页，切分为固定大小的小对象槽位（<code>struct kmem_cache</code>，如 32B/64B/128B/256B 或专用 <code>inode_cache</code> / <code>task_struct</code>）</td>
+            <td>解决<strong>内部碎片</strong>与多核锁竞争：每个 CPU 核拥有独立的 <code>kmem_cache_cpu</code> 本地缓存，<code>kmalloc/kfree</code> 热路径无全局锁，极致高速。</td>
+          </tr>
+          <tr>
+            <td><strong>CMA（连续内存分配器）</strong></td>
+            <td>启动时从 <code>ZONE_DMA32</code> 预留一大块标记为 <code>MIGRATE_CMA</code> 的连续物理区（本板 48 MiB）</td>
+            <td>突破 Buddy 最大 4 MB 限制：空闲时借给可迁移页（Page Cache / 用户匿名页）不浪费，多媒体驱动申请大块连续 DMA 时通过页迁移腾出物理连续空间。</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h3>内存水位、<code>kswapd</code> 回收与 OOM Killer</h3>
+      <p>当系统可用内存持续下降时，每个 <code>Zone</code> 内置三条水位线（<code>/proc/zoneinfo</code> 可实时观测）：</p>
+      <ul>
+        <li><strong><code>high</code> 水位以上</strong>：内存充裕，正常分配；</li>
+        <li><strong>低于 <code>low</code> 水位</strong>：异步唤醒内核回收线程 <strong><code>kswapd</code></strong> 在后台温和回收（优先丢弃干净的 Page Cache 文件缓存、回写脏页或压缩/换出冷匿名页），直到恢复至 <code>high</code> 水位，对应用几乎无卡顿；</li>
+        <li><strong>低于 <code>min</code> 水位</strong>：紧急状态！当前分配线程进入<strong>直接内存回收（Direct Reclaim）</strong>同步停下来自己找页（会造成明显帧率卡顿毛刺！）；若连 Direct Reclaim 也凑不出内存，触发 <strong>OOM Killer</strong> 根据各进程内存占比与 <code>/proc/&lt;pid&gt;/oom_score_adj</code>（范围 -1000 ~ +1000，关键守护进程如 <code>rkaiq_3A_server</code> 可设为负值保命）杀掉得分最高的进程自救。</li>
+      </ul>
+
+      <h2 id="sec-5">5. 系统电源管理：Suspend-to-RAM、Runtime PM 与热管理</h2>
+      <p>消费级相机（运动相机/无人机/安防 IPC）对电池续航和紧凑机壳散热极其敏感，Linux 电源管理由四大支柱构成：</p>
+      <ol>
+        <li><strong>系统级休眠（System Suspend / STR，<code>echo mem &gt; /sys/power/state</code>）</strong>：整机进入挂起到内存的低功耗状态（DDR 进入自刷新，CPU 与外设断电）。内核严格按生命周期执行：① 冻结用户态进程与内核线程 → ② 逆序遍历设备树调用所有驱动的 <code>dev_pm_ops.prepare → suspend → suspend_late → suspend_noirq</code> → ③ 下线非启动 CPU 核，通过 ARM Trusted Firmware（PSCI）切入休眠；当按键 GPIO/RTC/网络等 <strong>Wakeup Source</strong> 触发硬件唤醒后，按完全相反的顺序 <code>resume_noirq → resume_early → resume → complete</code> 恢复现场并解冻进程；</li>
+        <li><strong>运行时动态电源管理（Runtime PM，<code>drivers/base/power/runtime.c</code>）</strong>：系统正常运行时，对单个空闲外设按需上下电！驱动在 <code>probe()</code> 注册 <code>SET_RUNTIME_PM_OPS(runtime_suspend, runtime_resume, NULL)</code> 并调用 <code>pm_runtime_enable(dev)</code>；当摄像头开流时调 <code>pm_runtime_get_sync(dev)</code> 递增引用计数触发 <code>runtime_resume()</code>（上电+起 MCLK+释复位），停流后调 <code>pm_runtime_put_autosuspend(dev)</code> 延时自动下电（3.1 节 <code>imx415.c</code> 完整运用了这套机制）；</li>
+        <li><strong>动态调频调压（CPUFreq / Devfreq / OPP）</strong>：根据负载动态切换 CPU 与 DDR 频率/电压工作点（OPP 表），第六篇 6.1 节实测了 RV1126B <code>rockchip_dmc.c</code> 与 <code>dmc_ondemand</code> 策略对双摄带宽的影响；</li>
+        <li><strong>热管理框架（Thermal Framework）</strong>：由片上温度传感器（TSADC，<code>thermal_zone_device</code>）、温控策略（如 IPA / Step-Wise）与降温设备（<code>thermal_cooling_device</code>：CPU 降频、ISP/NPU 降频、风扇）组成；当芯片结温超过 Trip Point（如 85°C 降频、115°C 硬件热关机）时自动分级限流，防止长时间 4K 录像烧毁芯片。</li>
+      </ol>
+
+      <h2 id="sec-6">6. 板端实测观测命令与常见底软故障定位</h2>
+      <div class="code-header">
+        <span>板端一站式观测：调度、页表/Buddy/SLUB、水位与电源/温度状态</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code># 1. 调度与线程状态排查（查看优先级、策略、D 状态内核调用栈）
+ps -eo pid,tid,cls,rtprio,ni,stat,psr,comm
+cat /proc/&lt;pid&gt;/stack                     # 定位 D 状态死锁或卡死位置
+
+# 2. 物理内存碎片（Buddy 阶分布）、水位线与 SLUB 热点对象排查
+cat /proc/buddyinfo                       # 看 order 3~10 大阶空闲页是否枯竭
+grep -E 'Node|pages free|min |low |high ' /proc/zoneinfo
+head -n 20 /proc/slabinfo                 # 排查 dentry/inode/kmalloc 泄漏
+
+# 3. 电源状态、唤醒源统计与片上温度监控
+cat /sys/power/state                      # 查看支持的休眠模式（如 freeze mem）
+cat /sys/kernel/debug/wakeup_sources      # 排查“系统无法进入休眠”的罪魁祸首（active_count != 0）
+cat /sys/class/thermal/thermal_zone0/temp # 读取芯片实时温度（单位：毫摄氏度）</code></pre>
+      <p>
+        <strong>结合本板工程实证</strong>：在第七篇与第八篇中，自研工具 <code>FrameScope</code> 正是围绕 <code>/proc/meminfo</code>（<code>Slab</code> / <code>MemAvailable</code> / <code>CmaFree</code>）、<code>/sys/kernel/debug/dma_buf/bufinfo</code>、<code>/proc/stat</code> 与 <code>devfreq</code> 构建了自动化观测基线——例如 Stage 2 无屏裁剪将 <code>Slab</code> 占用从 <code>59,108 KiB</code> 压降至 <code>47,476 KiB</code>（降幅 19.7%），<code>MemAvailable</code> 净增 <code>+22.4 MiB</code>，正是对本节 SLUB 与页表内存机制的直接量化落地。
+      </p>
+
+      <h2 id="sec-7">7. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：同一进程内的多个线程共享虚拟地址空间，为什么每个线程仍然必须拥有自己独立的栈和寄存器上下文？</summary>
+        <div class="qa-body">
+          每个线程代表一条独立的执行流，随时可能在不同 CPU 核上并行运行不同的函数调用链。函数的局部变量、实参、保存的寄存器及返回地址全部压在栈上，而当前执行到哪条指令由 PC/SP 等寄存器决定；如果共享同一个栈，多线程压栈出栈会立刻互相覆盖返回地址导致崩溃。因此线程共享代码/堆/全局变量，但严格独享用户栈、内核栈与寄存器现场。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：Linux 进程陷入 D 状态（<code>TASK_UNINTERRUPTIBLE</code>）后为什么连 <code>kill -9</code> 都杀不死？怎么定位根因？</summary>
+        <div class="qa-body">
+          信号只在进程准备返回用户态或从可中断睡眠醒来时才会被检查处理；D 状态明确禁止信号提前打断（避免正在进行关键硬件 DMA 或磁盘元数据写入的内核路径被中途撕毁）。当硬件失联或锁死导致 D 状态永不返回时，进程根本走不到信号检查点，故 <code>kill -9</code> 无效。定位时应执行 <code>cat /proc/&lt;pid&gt;/stack</code> 或触发 <code>echo w &gt; /proc/sysrq-trigger</code> 打印所有 D 状态任务的内核栈回溯，直接揪出阻塞的函数与锁/硬件。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q3：在 Linux 上调用 <code>malloc(512 MB)</code> 返回了非空指针，为何板子只有 970 MB 内存时多申请几个也不会立刻失败，直到写入数据时才触发 OOM？</summary>
+        <div class="qa-body">
+          这是 Linux 虚拟内存的<strong>按需分页（Demand Paging）+ Overcommit</strong> 机制：<code>malloc</code> 仅在进程的 <code>mm_struct</code> 里创建 VMA 区间，尚未映射物理页框；只有当程序首次向这些虚拟页写入数据时，才会逐页触发 Minor Page Fault 向 Buddy 真正申请物理 DDR，直到耗尽可用内存与回收空间后才触发 OOM Killer。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q4：一台设备执行 <code>echo mem &gt; /sys/power/state</code> 休眠失败立刻退回，或休眠后立刻自动醒来，标准排查步骤是什么？</summary>
+        <div class="qa-body">
+          ① 查看 <code>dmesg</code> 中是哪个驱动的 <code>.suspend()</code> 回调返回了非零错误码（如 <code>-EBUSY</code>，常见于某外设仍在推流或持锁）；② 检查 <code>/sys/kernel/debug/wakeup_sources</code>，找出 <code>active_since != 0</code> 的活跃 Wakeup Source（持 Wakelock 阻止休眠）；③ 若进去了立刻被唤醒，查看哪一个 <code>wakeup_count</code> 在本次休眠瞬间 +1（常见于浮空的 GPIO 唤醒脚误触发电平中断或未关掉的 RTC/USB 唤醒）。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="02-06-SPI与UART子系统全链路.html">← 上一节：2.6 SPI 与 UART/TTY 子系统及板级总线全对比</a>
+        <a href="03-01-IMX415驱动与双摄隔离.html">下一篇：3.1 IMX415 驱动逐行剖析与双摄隔离 →</a>
+      </div>
+
+      <div class="footer">
+        <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
+        <span>章节：2.7 · 全新内核核心机制版 · 更新日期：2026-12-18</span>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>

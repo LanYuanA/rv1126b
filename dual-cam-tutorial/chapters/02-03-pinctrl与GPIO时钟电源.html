@@ -37,14 +37,16 @@
         <a class="nav-link" href="02-02-设备模型与设备树解析.html"><span>2.2 设备模型与设备树解析</span><span class="status-dot done"></span></a>
         <a class="nav-link active" href="02-03-pinctrl与GPIO时钟电源.html"><span>2.3 pinctrl / GPIO / 时钟 / 电源</span><span class="status-dot done"></span></a>
         <a class="nav-link" href="02-04-I2C核心与控制器全链路.html"><span>2.4 I2C 核心与控制器全链路</span><span class="status-dot done"></span></a>
-        <a class="nav-link" href="02-05-中断锁与CMA及DMABUF.html"><span>2.5 中断、锁、CMA 与 DMA-BUF</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-05-中断锁与CMA及DMABUF.html"><span>2.5 中断上下文、锁与 DMA-BUF</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-06-SPI与UART子系统全链路.html"><span>2.6 SPI 与 UART/TTY 子系统</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-07-Linux进程调度内存管理与电源管理.html"><span>2.7 进程调度、内存与电源管理</span><span class="status-dot done"></span></a>
       </div>
 
       <div class="nav-group">
         <div class="nav-group-title">本节目录</div>
         <a class="nav-link" href="#sec-1"><span>1. Provider/Core/Consumer 模型</span></a>
-        <a class="nav-link" href="#sec-2"><span>2. pinctrl 子系统全面详解</span></a>
-        <a class="nav-link" href="#sec-3"><span>3. GPIO / gpiolib 描述符机制</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. pinctrl 子系统内核架构与源码</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. GPIO / gpiolib 与级联中断源码</span></a>
         <a class="nav-link" href="#sec-4"><span>4. Common Clock 时钟树框架</span></a>
         <a class="nav-link" href="#sec-5"><span>5. Regulator 电源与上电时序</span></a>
         <a class="nav-link" href="#sec-6"><span>6. 回归项目：双路 IMX415 实证</span></a>
@@ -60,58 +62,160 @@
       <section class="hero">
         <h1>2.3 板级公共子系统：pinctrl、GPIO、Common Clock 与 Regulator</h1>
         <p>
-          任何外设芯片在通信前都离不开引脚复用、电平复位、参考时钟和电源供给。本节先系统梳理 Linux 四大板级公共资源子系统的通用 <strong>Provider ↔ Core ↔ Consumer</strong> 分层模型、设备树绑定与标准 API，再回到本板双路 IMX415 的上电时序源码与 debugfs 实测，把抽象框架落到具体引脚与波形上。
+          任何外设芯片在通信前都离不开引脚复用、电平复位、参考时钟和电源供给。本节先从第一性原理拆解 Linux 四大板级公共资源子系统的 <strong>Provider ↔ Core ↔ Consumer</strong> 内核分层模型、核心结构体（<code>pinctrl_dev</code> / <code>pinmux_ops</code> / <code>pinconf_ops</code> / <code>gpio_chip</code> / <code>gpio_desc</code> / <code>clk_hw</code> / <code>regulator_dev</code>）与 Rockchip Linux 6.1 真实源码（<code>pinctrl-rockchip.c</code>、<code>gpio-rockchip.c</code>），再回到本板双路 IMX415 的上电时序源码与 debugfs 实测，彻底打通从设备树到 SoC 硬件寄存器的最后一公里。
         </p>
         <div class="hero-tags">
           <span class="hero-tag">Provider / Core / Consumer</span>
-          <span class="hero-tag">Pinmux &amp; Pinconf</span>
-          <span class="hero-tag">gpiod 逻辑极性抽象</span>
+          <span class="hero-tag">pinctrl_dev · pinmux_ops · pinconf_ops</span>
+          <span class="hero-tag">gpio_chip · gpio_desc · 级联中断</span>
           <span class="hero-tag">CCF 时钟树 · Regulator</span>
         </div>
       </section>
-      <div class="source-jump-bar" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:11px 16px;margin:-6px 0 22px;border-radius:10px;border:1px solid #bfdbfe;background:#eff6ff;font-size:13px;"><div><strong>源码与调优直达：</strong><span style="color:#334155;">SDK 对照 <code>kernel-6.1/drivers/pinctrl/pinctrl-rockchip.c · drivers/clk/rockchip/</code></span></div><div style="display:flex;gap:8px;flex-wrap:wrap;"><a href="../code-viewer.html?file=examples/i2c_sensor_bringup.c" style="display:inline-flex;align-items:center;gap:4px;padding:5px 12px;border-radius:6px;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;">查看 上电时序与裸总线验证：i2c_sensor_bringup.c →</a><a href="../code-viewer.html" style="display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border-radius:6px;border:1px solid #93c5fd;background:#ffffff;color:#1d4ed8;text-decoration:none;">全部源码实验室</a></div></div>
+      <div class="source-jump-bar" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:11px 16px;margin:-6px 0 22px;border-radius:10px;border:1px solid #bfdbfe;background:#eff6ff;font-size:13px;"><div><strong>源码与调优直达：</strong><span style="color:#334155;">SDK 对照 <code>kernel-6.1/drivers/pinctrl/pinctrl-rockchip.c · drivers/gpio/gpio-rockchip.c · drivers/clk/rockchip/</code></span></div><div style="display:flex;gap:8px;flex-wrap:wrap;"><a href="../code-viewer.html?file=examples/i2c_sensor_bringup.c" style="display:inline-flex;align-items:center;gap:4px;padding:5px 12px;border-radius:6px;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;">查看 上电时序与裸总线验证：i2c_sensor_bringup.c →</a><a href="../code-viewer.html" style="display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border-radius:6px;border:1px solid #93c5fd;background:#ffffff;color:#1d4ed8;text-decoration:none;">全部源码实验室</a></div></div>
 
       <h2 id="sec-1">1. 统一设计范式：Provider ↔ Core ↔ Consumer 三层架构</h2>
       <p>
-        在裸机单片机时代，驱动会直接往全局 GRF（引脚复用寄存器）或 CRU（时钟门控寄存器）里写位掩码；但在多任务 Linux 系统中，几十个驱动共享同一颗 SoC 的引脚、PLL 时钟和 PMIC 电源轨，如果各写各的寄存器必然互相踩踏、抢占甚至烧毁硬件。
+        在裸机单片机时代，驱动会直接往全局 GRF（引脚复用寄存器）或 CRU（时钟门控寄存器）里写位掩码；但在多任务 Linux 系统中，几十个驱动共享同一颗 SoC 的引脚、PLL 时钟和 PMIC 电源轨，如果各写各的寄存器必然产生读-改-写竞态、引脚互相覆盖甚至电源短路烧毁硬件。
       </p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 880 210" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 12px;">
+          <defs>
+            <marker id="arr-23" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
+            </marker>
+          </defs>
+          <rect x="20" y="16" width="840" height="50" rx="8" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.5"/>
+          <text x="440" y="38" text-anchor="middle" font-weight="bold" fill="#1e3a8a">Consumer 层（外设驱动：imx415.c / es8390.c / spi 外设驱动）</text>
+          <text x="440" y="56" text-anchor="middle" fill="#475569">不接触任何 SoC 寄存器地址，统一调用 devm_pinctrl_get / devm_gpiod_get / devm_clk_get / devm_regulator_get</text>
+
+          <rect x="20" y="84" width="840" height="48" rx="8" fill="#ecfdf5" stroke="#10b981" stroke-width="1.5"/>
+          <text x="440" y="105" text-anchor="middle" font-weight="bold" fill="#065f46">Core 核心层（drivers/pinctrl/ · drivers/gpio/gpiolib.c · drivers/clk/clk.c · drivers/regulator/core.c）</text>
+          <text x="440" y="123" text-anchor="middle" fill="#475569">负责 DTS phandle 解析 · 互斥冲突检查 · 父子时钟/电源引用计数 · devm 托管回收 · debugfs 观测出口</text>
+
+          <rect x="20" y="150" width="198" height="48" rx="8" fill="#fef3c7" stroke="#d97706"/>
+          <text x="119" y="170" text-anchor="middle" font-weight="bold" fill="#92400e">pinctrl-rockchip.c</text>
+          <text x="119" y="188" text-anchor="middle" fill="#475569">写 GRF / PMU_IOC 复用</text>
+
+          <rect x="234" y="150" width="198" height="48" rx="8" fill="#fef3c7" stroke="#d97706"/>
+          <text x="333" y="170" text-anchor="middle" font-weight="bold" fill="#92400e">gpio-rockchip.c</text>
+          <text x="333" y="188" text-anchor="middle" fill="#475569">写 GPIO_DR/DDR/INT 寄存器</text>
+
+          <rect x="448" y="150" width="198" height="48" rx="8" fill="#fef3c7" stroke="#d97706"/>
+          <text x="547" y="170" text-anchor="middle" font-weight="bold" fill="#92400e">clk-rv1126b.c</text>
+          <text x="547" y="188" text-anchor="middle" fill="#475569">写 CRU PLL/DIV/GATE 寄存器</text>
+
+          <rect x="662" y="150" width="198" height="48" rx="8" fill="#fef3c7" stroke="#d97706"/>
+          <text x="761" y="170" text-anchor="middle" font-weight="bold" fill="#92400e">PMIC / Fixed Regulator</text>
+          <text x="761" y="188" text-anchor="middle" fill="#475569">I2C 控制 LDO/DCDC 或 GPIO</text>
+
+          <line x1="440" y1="66" x2="440" y2="82" stroke="#64748b" stroke-width="1.6" marker-end="url(#arr-23)"/>
+          <line x1="119" y1="132" x2="119" y2="148" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr-23)"/>
+          <line x1="333" y1="132" x2="333" y2="148" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr-23)"/>
+          <line x1="547" y1="132" x2="547" y2="148" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr-23)"/>
+          <line x1="761" y1="132" x2="761" y2="148" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr-23)"/>
+        </svg>
+      </div>
+
       <p>Linux 将这四大基础硬件资源全部抽象为同一套三层架构：</p>
       <ul>
-        <li><strong>Provider（提供者，由芯片原厂编写）</strong>：直接操作 SoC 寄存器（如 Rockchip 的 <code>pinctrl-rockchip.c</code>、<code>gpio-rockchip.c</code>、<code>clk-rv1126b.c</code>、PMIC 驱动），向内核核心注册自己能提供哪些引脚、GPIO Bank、时钟节点或电源轨；</li>
+        <li><strong>Provider（提供者，由芯片原厂编写）</strong>：直接操作 SoC 寄存器（如 Rockchip 的 <code>pinctrl-rockchip.c</code>、<code>gpio-rockchip.c</code>、<code>clk-rv1126b.c</code>、PMIC 驱动），通过注册核心结构体向上申报自己能提供哪些引脚、GPIO Bank、时钟节点或电源轨；</li>
         <li><strong>Core（内核公共框架）</strong>：统一管理设备树解析、互斥占用检查、父子依赖、引用计数与 debugfs 观测接口；</li>
-        <li><strong>Consumer（消费者，即我们写的外设驱动，如 <code>imx415.c</code>）</strong>：完全不需要知道 SoC 寄存器地址，只需在设备树里用 <code>phandle</code> 引用资源，在 C 代码里调用标准 <code>devm_*_get()</code> API 即可跨平台复用。</li>
+        <li><strong>Consumer（消费者，即外设驱动如 <code>imx415.c</code>）</strong>：完全不需要知道 SoC 寄存器地址，只需在设备树里用 <code>phandle</code> 引用资源，在 C 代码里调用标准 <code>devm_*_get()</code> API 即可跨平台无缝复用。</li>
       </ul>
 
-      <h2 id="sec-2">2. pinctrl 子系统：引脚复用（Pinmux）与电气配置（Pinconf）</h2>
+      <h2 id="sec-2">2. pinctrl 子系统：核心结构体、自动绑定时机与 Rockchip 源码剖析</h2>
       <p>SoC 的每一个物理焊盘（Pin）都同时具备两类属性：</p>
       <ul>
         <li><strong>Pinmux（功能复用）</strong>：决定该引脚当前连到内部哪个控制器（例如 <code>gpio4-9</code> 既可以当普通 GPIO，也可以复用为 <code>cam_clk0</code> 摄像头主时钟输出、或 UART/SPI）；</li>
-        <li><strong>Pinconf（电气特性）</strong>：配置内部上拉/下拉电阻（<code>bias-pull-up/down</code>）、驱动电流强度（<code>drive-strength</code>）、施密特触发器与压摆率。</li>
-      </ul>
-      <p><strong>生效机制与常用 API</strong>：</p>
-      <ul>
-        <li><strong>自动生效（最常见）</strong>：只要在 DTS 节点里写了 <code>pinctrl-names = "default"; pinctrl-0 = &lt;&amp;cam_clk0_pins&gt;;</code>，2.2 节讲过的 <code>really_probe()</code> 会在进入 <code>drv-&gt;probe()</code> 之前自动调用 <code>pinctrl_bind_pins()</code> 激活 <code>default</code> 状态；</li>
-        <li><strong>动态切换（休眠/低功耗场景）</strong>：若 DTS 定义了 <code>pinctrl-names = "default", "sleep";</code>，驱动可通过 <code>devm_pinctrl_get()</code> → <code>pinctrl_lookup_state(p, "sleep")</code> → <code>pinctrl_select_state(p, state)</code> 在推流与休眠间动态切状态；</li>
-        <li><strong>独占互斥</strong>：同一物理引脚在同一时刻只能被一个设备声明为非共享复用功能，后申请者会被 pinctrl 核心直接返回 <code>-EINVAL (-22)</code> 拒绝。</li>
+        <li><strong>Pinconf（电气特性）</strong>：配置内部上拉/下拉电阻（<code>bias-pull-up/down</code>）、驱动电流强度（<code>drive-strength</code>，单位 mA）、施密特触发器（<code>input-schmitt-enable</code>）与压摆率（<code>slew-rate</code>）。</li>
       </ul>
 
-      <h2 id="sec-3">3. GPIO / gpiolib 子系统：描述符接口与极性抽象</h2>
-      <p>
-        老内核使用全局整数编号（<code>gpio_request(128, "reset")</code>），不仅可读性差、换板必改代码，还容易把高低电平有效（Active-High / Active-Low）写反。现代 Linux 6.1 全面采用 <strong>GPIO 描述符（<code>struct gpio_desc *</code>）</strong>：
-      </p>
-
+      <h3>2.1 pinctrl 内核核心对象与三组操作集</h3>
+      <p>芯片原厂在初始化引脚控制器时，构造一个 <code>struct pinctrl_desc</code> 并调用 <code>devm_pinctrl_register()</code> 注册为 <code>struct pinctrl_dev</code>。其内部把“引脚分组解析”“功能复用切换”“电气参数配置”拆成三张正交的函数指针表：</p>
       <table>
         <thead>
-          <tr><th>Consumer API</th><th>作用与注意事项</th></tr>
+          <tr><th>核心结构体</th><th>职责定位</th><th>核心回调函数</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>struct pinctrl_ops</code></td>
+            <td>引脚组（Group）拓扑与设备树解析</td>
+            <td><code>get_groups_count</code>、<code>get_group_pins</code>、<code>dt_node_to_map</code>（把 DTS 的 <code>rockchip,pins</code> 翻译成内核 <code>pinctrl_map</code>）</td>
+          </tr>
+          <tr>
+            <td><code>struct pinmux_ops</code></td>
+            <td>功能复用（Pinmux）与 GPIO 抢占协作</td>
+            <td><code>set_mux(pctldev, func, group)</code>（写 GRF IOMUX 寄存器）、<code>gpio_set_direction</code>（GPIO 子系统申请某引脚时回调，将其强行切回 GPIO 模式）</td>
+          </tr>
+          <tr>
+            <td><code>struct pinconf_ops</code></td>
+            <td>电气属性（Pinconf）读写</td>
+            <td><code>pin_config_get</code> / <code>pin_config_set</code>（写上下拉、驱动强度、压摆率寄存器）</td>
+          </tr>
+          <tr>
+            <td><code>struct pinctrl</code> &amp; <code>pinctrl_state</code></td>
+            <td>Consumer 侧句柄与状态机</td>
+            <td>对应 DTS 中 <code>pinctrl-names = "default", "sleep", "idle";</code>，每次调用 <code>pinctrl_select_state()</code> 批量应用该状态下的全部 mux + conf</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="code-header">
+        <span>SDK 源码实证：kernel-6.1/drivers/pinctrl/pinctrl-rockchip.c（L478、L4491、L4761）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* 1. 引脚组与 DTS 映射表解析（L478-484） */
+static const struct pinctrl_ops rockchip_pctrl_ops = {
+	.get_groups_count	= rockchip_get_groups_count,
+	.get_group_name		= rockchip_get_group_name,
+	.get_group_pins		= rockchip_get_group_pins,
+	.dt_node_to_map		= rockchip_dt_node_to_map,   /* 解析 rockchip,pins = &lt;bank pin mux &amp;pcfg&gt; */
+	.dt_free_map		= rockchip_dt_free_map,
+};
+
+/* 2. 引脚功能复用操作集（L4491-4498） */
+static const struct pinmux_ops rockchip_pmx_ops = {
+	.get_functions_count	= rockchip_pmx_get_funcs_count,
+	.get_function_name	= rockchip_pmx_get_func_name,
+	.get_function_groups	= rockchip_pmx_get_groups,
+	.set_mux		= rockchip_pmx_set,          /* 最终调用 rockchip_set_mux() 写 GRF_IOC */
+	.gpio_set_direction	= rockchip_pmx_gpio_set_direction, /* 切为 RK_FUNC_GPIO (mux=0) */
+};
+
+/* 3. 引脚电气属性操作集（L4761-4765） */
+static const struct pinconf_ops rockchip_pinconf_ops = {
+	.pin_config_get		= rockchip_pinconf_get,
+	.pin_config_set		= rockchip_pinconf_set,      /* 配置上下拉/驱动强度/压摆率 */
+	.is_generic		= true,
+};</code></pre>
+      <div class="callout info">
+        <strong>源码组件、自动绑定路线与硬件细节拆解</strong>
+        <ul>
+          <li><strong>精确自动绑定时机（无需外设驱动手写代码）</strong>：在 2.2 节的 <code>driver_probe_device() → really_probe()</code> 中，内核在调用 <code>drv-&gt;probe(dev)</code> <strong>之前</strong>，自动调用 <code>pinctrl_bind_pins(dev)</code> → <code>devm_pinctrl_get(dev)</code> → <code>pinctrl_lookup_state(p, "default")</code> → <code>pinctrl_select_state()</code>，顺次触发 <code>rockchip_pmx_set()</code> 与 <code>rockchip_pinconf_set()</code>。如果某个引脚已被其他驱动独占，<code>pinctrl_bind_pins()</code> 会直接中止 <code>probe()</code> 并返回 <code>-EINVAL</code>（若 pinctrl 控制器自身尚未就绪，则返回 <code>-EPROBE_DEFER</code> 推迟探测）；</li>
+          <li><strong>Rockchip 高 16 位写使能（Write-Mask）设计</strong>：在 <code>rockchip_set_mux()</code>（L1488）写 GRF IOMUX 寄存器时，Rockchip 硬件采用“高 16 位为对应低 16 位的写掩码（<code>data = (mask &lt;&lt; (bit + 16)) | (mux &lt;&lt; bit)</code>）”机制，单次 32-bit 写操作原子更新目标引脚的 4-bit 复用值，天然避免多核并发改写同一寄存器时破坏相邻引脚配置；</li>
+          <li><strong>动态切态（休眠/总线恢复场景）</strong>：若 DTS 定义了 <code>pinctrl-names = "default", "sleep";</code>（或 I2C 总线恢复用的 <code>"gpio"</code> 状态，见 2.4 节），驱动可手动调用 <code>pinctrl_select_state(p, state)</code> 在不同工作态之间安全切换。</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-3">3. GPIO / gpiolib 子系统：描述符抽象、<code>gpio_chip</code> 与级联中断源码</h2>
+      <p>
+        老内核使用全局整数编号（<code>gpio_request(128, "reset")</code>），不仅可读性差、换板必改代码，还容易把高低电平有效（Active-High / Active-Low）写反。现代 Linux 6.1 全面采用基于 <strong><code>struct gpio_desc</code></strong> 的描述符接口（<code>gpiolib</code>），并在 Provider 侧通过 <strong><code>struct gpio_chip</code></strong> 统一抽象片上 GPIO 控制器与 I2C/SPI 扩展 GPIO 芯片。
+      </p>
+
+      <h3>3.1 Consumer 侧描述符 API 与极性抽象</h3>
+      <table>
+        <thead>
+          <tr><th>Consumer API</th><th>作用、睡眠语义与注意事项</th></tr>
         </thead>
         <tbody>
           <tr>
             <td><code>devm_gpiod_get(dev, "reset", GPIOD_OUT_LOW)</code></td>
-            <td>自动查找 DTS 属性 <code>reset-gpios</code> 并按初始逻辑状态配置方向；若该引脚不是必需的，用 <code>devm_gpiod_get_optional()</code>（找不到返回 <code>NULL</code> 而非报错）。</td>
+            <td>自动查找 DTS 属性 <code>reset-gpios</code> 并按初始<strong>逻辑</strong>状态配置方向；若该引脚不是必需的，用 <code>devm_gpiod_get_optional()</code>（找不到返回 <code>NULL</code> 而非 <code>-ENOENT</code>）。</td>
           </tr>
           <tr>
             <td><code>gpiod_set_value(desc, val)</code> vs <code>gpiod_set_value_cansleep(desc, val)</code></td>
-            <td><strong>重要区别</strong>：片上 MMIO GPIO 读写不睡眠，可用前者；若 GPIO 来自 I2C/SPI 扩展芯片（如 PCA9555），访问会睡眠，<strong>进程上下文一律优先使用 <code>_cansleep</code> 版本</strong>。</td>
+            <td><strong>核心区分</strong>：片上 MMIO GPIO 读写不睡眠（<code>chip-&gt;can_sleep == false</code>），可在中断上下文调前者；若 GPIO 来自 I2C/SPI 扩展芯片（如 PCA9555，<code>can_sleep == true</code>），访问会睡眠，内核对非 <code>_cansleep</code> 调用会触发 <code>WARN_ON</code>。<strong>进程上下文一律使用 <code>_cansleep</code> 版本</strong>。</td>
           </tr>
           <tr>
             <td><code>gpiod_get_value_cansleep(desc)</code></td>
@@ -119,7 +223,7 @@
           </tr>
           <tr>
             <td><code>gpiod_to_irq(desc)</code></td>
-            <td>将输入引脚转换为 Linux 中断号，供 <code>request_threaded_irq()</code> 注册按键/告警中断。</td>
+            <td>将输入引脚转换为 Linux 虚拟中断号 <code>virq</code>，供 <code>devm_request_threaded_irq()</code> 注册按键、传感器 VSYNC 或告警中断。</td>
           </tr>
         </tbody>
       </table>
@@ -128,38 +232,91 @@
         <div class="callout-title">彻底搞懂 <code>GPIO_ACTIVE_LOW</code> 的逻辑值与物理电平</div>
         <div>
           假设 DTS 写了 <code>reset-gpios = &lt;&amp;gpio4 RK_PA0 GPIO_ACTIVE_LOW&gt;;</code>（低电平复位）：<br/>
-          • 驱动调用 <code>gpiod_set_value_cansleep(reset_gpio, 1)</code> → 逻辑“1 = 有效/进入复位” → gpiolib 自动输出<strong>物理低电平（0V）</strong>；<br/>
-          • 驱动调用 <code>gpiod_set_value_cansleep(reset_gpio, 0)</code> → 逻辑“0 = 无效/释放复位” → gpiolib 自动输出<strong>物理高电平（1.8V/3.3V）</strong>。<br/>
-          这样驱动代码只表达业务语义（1=复位，0=工作），硬件电路反相时只改 DTS 即可。
+          • 驱动调用 <code>gpiod_set_value_cansleep(reset_gpio, 1)</code> → 逻辑“1 = 有效/进入复位” → gpiolib 自动取反输出<strong>物理低电平（0V）</strong>；<br/>
+          • 驱动调用 <code>gpiod_set_value_cansleep(reset_gpio, 0)</code> → 逻辑“0 = 无效/释放复位” → gpiolib 自动取反输出<strong>物理高电平（1.8V/3.3V）</strong>。<br/>
+          这样驱动代码只表达业务语义（1=复位，0=工作），硬件电路加了反相三极管时只改 DTS 标志即可，C 代码一行不动。
         </div>
+      </div>
+
+      <h3>3.2 Provider 侧 <code>gpio_chip</code> 与 GPIO 级联中断（Chained IRQ）源码剖析</h3>
+      <p>一颗 SoC 通常有上百个 GPIO，不可能给每个引脚都单独拉一根中断线到 GIC。Rockchip 将每 32 个引脚编为一个 Bank（如 <code>gpio0</code>~<code>gpio4</code>），每个 Bank 共享 <strong>1 根 GIC SPI 父中断线</strong>，在 <code>drivers/gpio/gpio-rockchip.c</code> 中通过 <code>irq_set_chained_handler_and_data()</code> 实现二级中断分发（Demux）：</p>
+
+      <div class="code-header">
+        <span>SDK 源码实证：kernel-6.1/drivers/gpio/gpio-rockchip.c（L431–480）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* 1. 向 gpiolib 注册的硬件操作表（L431-442） */
+static const struct gpio_chip rockchip_gpiolib_chip = {
+	.request          = gpiochip_generic_request,  /* 回调 pinctrl_gpio_request() 自动切为 GPIO 复用 */
+	.free             = gpiochip_generic_free,
+	.set              = rockchip_gpio_set,         /* 写 SWPORT_DR 数据输出寄存器 */
+	.get              = rockchip_gpio_get,         /* 读 EXT_PORT 外部引脚实时电平 */
+	.get_direction    = rockchip_gpio_get_direction,
+	.direction_input  = rockchip_gpio_direction_input,
+	.direction_output = rockchip_gpio_direction_output, /* 先置电平再切输出方向，防止毛刺！ */
+	.set_config       = rockchip_gpio_set_config,  /* 支持硬件去抖 debounce */
+	.to_irq           = rockchip_gpio_to_irq,      /* 查本 Bank 的 irq_domain 返回子 virq */
+	.owner            = THIS_MODULE,
+};
+
+/* 2. GPIO Bank 级联中断分发函数（L444-478）：把 1 根 GIC 中断拆发给 32 个具体引脚 */
+static void rockchip_irq_demux(struct irq_desc *desc)
+{
+	struct irq_chip *chip = irq_desc_get_chip(desc);
+	struct rockchip_pin_bank *bank = irq_desc_get_handler_data(desc);
+	unsigned long pending;
+	unsigned int irq;
+
+	chained_irq_enter(chip, desc);                                        /* 通知父级 GIC 进入处理 */
+	pending = readl_relaxed(bank-&gt;reg_base + bank-&gt;gpio_regs-&gt;int_status);/* 读 32-bit 中断状态寄存器 */
+	for_each_set_bit(irq, &amp;pending, 32) {
+		/* 老版本 GPIO 硬件不支持双边沿触发时，软件动态翻转极性寄存器模拟 BOTH_EDGES */
+		if (bank-&gt;toggle_edge_mode &amp; BIT(irq)) {
+			... /* 读 ext_port 并翻转 int_polarity */
+		}
+		generic_handle_domain_irq(bank-&gt;domain, irq);              /* 翻译为子 virq 并调用外设 ISR */
+	}
+	chained_irq_exit(chip, desc);                                         /* 写 GIC EOI 结束父中断 */
+}</code></pre>
+      <div class="callout info">
+        <strong>源码关键细节与排错价值</strong>
+        <ul>
+          <li><strong>防输出毛刺技巧（<code>rockchip_gpio_direction_output</code> L365）</strong>：先调用 <code>rockchip_gpio_set(gc, offset, value)</code> 把目标电平写进输出数据寄存器，<strong>再</strong>把方向寄存器切为输出，确保引脚从高阻态切输出瞬间不会产生错误的电平尖峰（对 Sensor <code>RESET</code> / <code>POWER</code> 引脚极其关键）；</li>
+          <li><strong>GPIO 与 pinctrl 的隐式联动</strong>：<code>.request = gpiochip_generic_request</code> 内部调用 <code>pinctrl_gpio_request()</code>，触发前文 <code>rockchip_pmx_gpio_set_direction()</code> 自动把引脚切到 <code>RK_FUNC_GPIO</code>。因此，如果 DTS 中某个引脚同时被另一外设（如 UART/SPI）占用，<code>devm_gpiod_get()</code> 会立刻因 pinctrl 冲突报错返回 <code>-EBUSY</code>；</li>
+          <li><strong>二级中断级联链</strong>：外设引脚电平跳变 → GPIO Bank 置位 <code>int_status</code> 第 N 位 → 拉高该 Bank 对应的 GIC SPI 线 → <code>gic_handle_irq()</code> → <code>rockchip_irq_demux()</code> → <code>generic_handle_domain_irq(bank-&gt;domain, N)</code> → 最终执行外设通过 <code>request_threaded_irq(gpiod_to_irq(desc), ...)</code> 注册的中断回调。</li>
+        </ul>
       </div>
 
       <h2 id="sec-4">4. Common Clock Framework（CCF）：时钟树与引用计数</h2>
       <p>
-        SoC 内部的时钟是一棵树：<code>24MHz 外部晶振 → PLL 锁相环倍频 → MUX 多路选择 → DIV 分频器 → GATE 门控开关 → 具体外设</code>。CCF 将“调频与开关”标准化为一套 Consumer API：
+        SoC 内部的时钟是一棵有向无环树：<code>24MHz 外部晶振（xin24m） → PLL 锁相环倍频 → MUX 多路选择 → DIV 分频器 → GATE 门控开关 → 具体外设</code>。Provider 侧（如 <code>clk-rv1126b.c</code>）通过 <code>struct clk_hw</code> 与 <code>struct clk_ops</code>（<code>prepare/unprepare/enable/disable/recalc_rate/round_rate/set_rate</code>）注册每个时钟节点，Core 层维护全局时钟树拓扑与双引用计数，Consumer 侧只需调用标准化接口：
       </p>
       <div class="code-header">
         <span>CCF 消费者标准调用顺序</span>
         <button class="copy-btn">复制</button>
       </div>
       <pre><code>struct clk *xvclk = devm_clk_get(dev, "xvclk");   /* 匹配 DTS 的 clock-names = "xvclk" */
-clk_set_rate(xvclk, 37125000);                    /* 请求 37.125 MHz */
-clk_prepare_enable(xvclk);                        /* 使能时钟（父路径自动递归使能） */
+clk_set_rate(xvclk, 37125000);                    /* 请求 37.125 MHz（沿父链计算分频比） */
+clk_prepare_enable(xvclk);                        /* 使能时钟（父路径 PLL/MUX/GATE 自动递归使能） */
 ...
-clk_disable_unprepare(xvclk);                     /* 关闭时钟（引用计数减 1） */</code></pre>
-      <ul>
-        <li><strong>为什么要拆成 <code>prepare</code> 和 <code>enable</code> 两步？</strong> 开启父级 PLL 锁相环需要微秒~毫秒级稳定时间，可能睡眠，因此放到只能在进程上下文调用的 <code>clk_prepare()</code>；而纯粹写门控寄存器（GATE）是纳秒级原子操作，放到 <code>clk_enable()</code>，允许在硬中断或持自旋锁时快速开关。进程上下文通常直接调合体函数 <code>clk_prepare_enable()</code>。</li>
-        <li><strong>引用计数保护</strong>：如果两个摄像头共用同一个父 PLL，第一路调 <code>clk_disable_unprepare()</code> 时，父 PLL 的引用计数从 2 降为 1，<strong>并不会停振</strong>，从而保证第二路摄像头画面不受影响。</li>
-      </ul>
+clk_disable_unprepare(xvclk);                     /* 关闭时钟（引用计数减 1，归零才真正关门控） */</code></pre>
+      <div class="callout info">
+        <strong>CCF 核心设计精髓拆解</strong>
+        <ul>
+          <li><strong>为什么要拆成 <code>prepare</code> 和 <code>enable</code> 两步？</strong> 开启父级 PLL 锁相环需要微秒~毫秒级起振锁定时间，内部持有全局互斥锁 <code>prepare_lock</code> 且可能睡眠，因此放到只能在进程上下文调用的 <code>clk_prepare()</code>；而纯粹写门控寄存器（GATE）是纳秒级原子操作（持自旋锁 <code>enable_lock</code>），放到 <code>clk_enable()</code>，允许在硬中断或原子上下文快速开关。进程上下文通常直接调用合体函数 <code>clk_prepare_enable()</code>；</li>
+          <li><strong>双引用计数防误关</strong>：CCF 为树上每个节点维护 <code>prepare_count</code> 与 <code>enable_count</code>。双路 IMX415 若共用同一个父 PLL，当 CAM0 停流调用 <code>clk_disable_unprepare()</code> 时，父 PLL 计数从 2 降为 1，<strong>绝不会停振</strong>，保障 CAM1 画面连续无闪断；</li>
+          <li><strong>开机 <code>clk_disable_unused</code> 陷阱</strong>：内核在 <code>late_initcall_sync</code> 阶段会自动关闭所有 <code>enable_count == 0</code> 的时钟以省电。如果某个驱动在 U-Boot 阶段已打开时钟，但内核驱动里忘了调 <code>clk_prepare_enable()</code>，系统跑完启动脚本后时钟会被内核自动关掉导致外设“开机几秒后突然失联”。</li>
+        </ul>
+      </div>
 
       <h2 id="sec-5">5. Regulator 电源管理子系统与标准上电时序</h2>
       <p>
-        一颗 CMOS 图像传感器通常需要三路供电：<strong>AVDD</strong>（模拟供电 2.8V/2.9V，决定画质信噪比）、<strong>DOVDD</strong>（IO 接口供电 1.8V，决定 I2C 电平）、<strong>DVDD</strong>（数字核心供电 1.1V/1.2V）。Linux Regulator 框架支持三种后端实现：
+        一颗 CMOS 图像传感器通常需要三路供电：<strong>AVDD</strong>（模拟供电 2.8V/2.9V，决定像素阵列信噪比）、<strong>DOVDD</strong>（IO 接口供电 1.8V，决定 I2C 与控制引脚电平）、<strong>DVDD</strong>（数字核心供电 1.1V/1.2V）。Linux Regulator 框架在 Provider 侧抽象为 <code>struct regulator_dev</code> + <code>struct regulator_ops</code>，支持三种后端实现：
       </p>
       <ul>
-        <li><strong>可控 PMIC Regulator</strong>：通过 I2C 控制 PMIC 芯片动态调压与开关（<code>regulator_set_voltage</code> + <code>regulator_enable</code>）；</li>
-        <li><strong>固定电压 Regulator（<code>regulator-fixed</code>）</strong>：板载 LDO 或由单个 GPIO 控制的不可调压电源；</li>
-        <li><strong>虚拟 Dummy Regulator</strong>：板卡上电即常供电、DTS 未描述供电节点时，内核自动提供虚拟对象让通用驱动的 <code>regulator_bulk_enable()</code> 平滑通过。</li>
+        <li><strong>可控 PMIC Regulator</strong>：通过 I2C 控制 PMIC 芯片（如 RK806/RK809）动态调压与开关（<code>regulator_set_voltage</code> + <code>regulator_enable</code>），支持电压区间约束（<code>regulator-min-microvolt</code> / <code>regulator-max-microvolt</code>）与引用计数；</li>
+        <li><strong>固定电压 Regulator（<code>regulator-fixed</code>）</strong>：板载 LDO 或由单个 GPIO 控制的不可调压电源，在 DTS 中声明 <code>compatible = "regulator-fixed"</code> 即可免写驱动接入框架；</li>
+        <li><strong>虚拟 Dummy Regulator</strong>：板卡上电即常供电、DTS 未描述供电节点时，内核自动提供虚拟对象让通用驱动的 <code>regulator_bulk_enable()</code> 平滑通过（同时在 dmesg 打印一条非致命提示）。</li>
       </ul>
 
       <div class="diagram-box">
@@ -218,7 +375,7 @@ imx415-&gt;pins_default = pinctrl_lookup_state(imx415-&gt;pinctrl, "default");  
         <ul>
           <li><code>devm_gpiod_get(dev, "reset", ...)</code> 自动在 DTS 里拼接后缀 <code>-gpios</code> 寻找 <code>reset-gpios</code>；如果 DTS 写成了 <code>rst-gpios</code>，该函数直接返回 <code>-ENOENT</code> 导致 probe 失败；</li>
           <li><code>devm_clk_get(dev, "xvclk")</code> 严格按 <code>clock-names</code> 索引查找对应位置的 <code>clocks</code> phandle；若移植新传感器时驱动里写的是 <code>devm_clk_get(dev, "mclk")</code>，则 DTS 的 <code>clock-names</code> 必须同步改为 <code>"mclk"</code>；</li>
-          <li><code>reset-gpios = &lt;&amp;gpio4 RK_PA0 GPIO_ACTIVE_LOW&gt;</code> 声明了“低电平有效”，因此驱动里调用 <code>gpiod_set_value_cansleep(reset_gpio, 0)</code>（逻辑无效 = 释放复位）时，物理焊盘实际输出 <strong>高电平（<code>out hi</code>）</strong>，与下面 debugfs 实测完全吻合！</li>
+          <li><code>reset-gpios = &lt;&amp;gpio4 RK_PA0 GPIO_ACTIVE_LOW&gt;</code> 声明了“低电平有效”，因此驱动里调用 <code>gpiod_set_value_cansleep(reset_gpio, 0)</code>（逻辑无效 = 释放复位）时，物理焊盘实际输出 <strong>高电平（<code>out hi</code>）</strong>，与下面 debugfs 实测完全吻合。</li>
         </ul>
       </div>
 
@@ -245,30 +402,30 @@ clk_mipi1_out2io   enable=1  prepare=1  rate=37125000  consumer=4-001a (xvclk)</
 
       <h2 id="sec-7">7. 本节复盘</h2>
       <details class="qa">
-        <summary>Q1：为什么 <code>gpiod_set_value()</code> 和 <code>gpiod_set_value_cansleep()</code> 要分成两个 API？</summary>
+        <summary>Q1：为什么驱动里不能直接 <code>ioremap()</code> 读写 SoC 的 GRF/GPIO 寄存器，而必须走 pinctrl 与 gpiolib 子系统？</summary>
         <div class="qa-body">
-          片上 GPIO 控制器直接走 MMIO 寄存器读写，不睡眠，可在中断上下文调用 <code>gpiod_set_value()</code>；但挂在 I2C/SPI 总线上的 GPIO 扩展芯片需要发起总线传输并睡眠等待完成，在进程上下文调用 <code>_cansleep</code> 既安全又能兼容所有后端 GPIO 控制器。
+          ① <strong>防止并发踩踏与冲突</strong>：同一组寄存器往往控制 4~32 个引脚，pinctrl 与 gpiolib 核心层提供独占检查、内部自旋锁与写掩码保护；② <strong>解耦硬件差异与极性</strong>：通过 DTS + <code>gpiod</code> 描述符隐藏引脚编号和 <code>ACTIVE_LOW</code> 逻辑反相，外设驱动无需修改 C 代码即可跨 SoC 移植；③ <strong>自动化生命周期管理</strong>：配合 <code>devm_*</code> 在 probe 失败或模块卸载时自动回收引脚资源，同时向 <code>/sys/kernel/debug/</code> 暴露统一观测视图。
         </div>
       </details>
 
       <details class="qa">
-        <summary>Q2：两个外设共用同一个父 PLL 时钟，外设 A 调了 <code>clk_disable_unprepare()</code>，为什么外设 B 不会掉时钟？</summary>
+        <summary>Q2：为什么 <code>gpiod_set_value()</code> 和 <code>gpiod_set_value_cansleep()</code> 要分成两个 API？</summary>
+        <div class="qa-body">
+          片上 GPIO 控制器直接走 MMIO 寄存器读写，不睡眠，可在中断上下文调用 <code>gpiod_set_value()</code>；但挂在 I2C/SPI 总线上的 GPIO 扩展芯片需要发起总线传输并睡眠等待完成（<code>chip-&gt;can_sleep = true</code>），在进程上下文调用 <code>_cansleep</code> 既安全又能兼容所有后端 GPIO 控制器。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q3：两个外设共用同一个父 PLL 时钟，外设 A 调了 <code>clk_disable_unprepare()</code>，为什么外设 B 不会掉时钟？</summary>
         <div class="qa-body">
           CCF 为时钟树上的每个节点维护独立的 <code>prepare_count</code> 与 <code>enable_count</code> 引用计数。外设 A 关闭时只将父节点计数减 1，只有计数归零时才会真正关闭父级 PLL 或门控。
         </div>
       </details>
 
       <details class="qa">
-        <summary>Q3：移植一颗新摄像头时，硬件上电后 I2C 一直返回 <code>-ENXIO</code>（无应答），按本节四大子系统应怎么排查？</summary>
+        <summary>Q4：移植一颗新摄像头时，硬件上电后 I2C 一直返回 <code>-ENXIO</code>（无应答），按本节四大子系统应怎么排查？</summary>
         <div class="qa-body">
           按上电时序逐项查实测证据：① 万用表量 AVDD/DOVDD/DVDD 电压与 <code>power-gpios</code> 电平；② 查 <code>clk_summary</code> 与示波器确认 <code>xvclk</code> 引脚确实有 37.125 MHz 波形（同时查 <code>pinmux-pins</code> 确认引脚没被误配成普通 GPIO）；③ 查 <code>/sys/kernel/debug/gpio</code> 确认复位引脚极性（<code>ACTIVE_LOW/HIGH</code>）没写反且已释放复位并满足 T_wait 延时。
-        </div>
-      </details>
-
-      <details class="qa">
-        <summary>Q4：日志里看到 <code>supply dvdd not found, using dummy regulator</code> 需要当作报错去修吗？</summary>
-        <div class="qa-body">
-          不需要盲目当作错误。如果板卡硬件是由常供电源或 <code>power-gpios</code> 统一供电、并没有接入独立可调 PMIC 通道，内核自动回退为 <code>dummy regulator</code> 是完全正常的行为；反之如果原理图上确实接了可控 PMIC LDO，则说明 DTS 漏配了 <code>dvdd-supply = &lt;&amp;vcc_xxx&gt;;</code>。
         </div>
       </details>
 
@@ -279,7 +436,7 @@ clk_mipi1_out2io   enable=1  prepare=1  rate=37125000  consumer=4-001a (xvclk)</
 
       <div class="footer">
         <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
-        <span>章节：2.3 · 深度重写版 · 更新日期：2026-12-11</span>
+        <span>章节：2.3 · 内核子系统深度扩写版 · 更新日期：2026-12-18</span>
       </div>
     </main>
   </div>

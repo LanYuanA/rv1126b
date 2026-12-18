@@ -239,14 +239,32 @@ rockchip-csi2-dphy csi2-dphy3: csi2_dphy_s_stream_stop stream stop, dphy3
 imx415 4-001a: s_stream: 0. 3864x2192, hdr: 0, bpp: 10
 rkcif-mipi-lvds2: stream[0] stopping finished, dma_en 0x0</code></pre>
 
-      <h2 id="sec-6">6. 工程实战卡点、排查思路与解决记录</h2>
+      <h2 id="sec-6">6. 工程实战卡点、时钟模式对比与异常自动恢复机制</h2>
+      <div class="callout info">
+        <strong>补充要点：D-PHY vs C-PHY、Continuous vs Non-Continuous Clock 与极性翻转</strong>
+        <ul>
+          <li><strong>D-PHY vs C-PHY</strong>：D-PHY 采用 2 线差分（P/N）+ 独立 Clock Lane，单 Lane 最高约 2.5 Gbps（本板 RV1126B 使用 4-lane D-PHY）；C-PHY 采用 3 线 Trio 编码且将时钟嵌入数据中（无独立 Clock Lane），相同引脚数下传输带宽更高，常见于 5000 万像素以上旗舰手机模组；</li>
+          <li><strong>LP ↔ HS 状态切换时序</strong>：每一行有效像素开始前，D-PHY 数据线必须经历 <code>LP-11 (1.2V 空闲) → LP-01 → LP-00 → HS-0 (200mV 差分) → Sync 序列 (00011101 / 0xB8)</code> 才能锁定字节边界，接收端 <code>hs_settle</code> 时间窗口必须精准落在 <code>HS-0</code> 内；</li>
+          <li><strong>Continuous Clock vs Non-Continuous Clock</strong>：前者在行消隐/帧消隐期间 Clock Lane 始终保持高速时钟输出（锁相更稳、多数安防/IPC Sensor 推荐）；后者在消隐期将 Clock Lane 切回 LP-11 省电（主机与 Sensor 的 DTS/寄存器配置必须严格一致，否则会出现首行丢同步或周期性撕裂）；</li>
+          <li><strong>Lane Swap / Polarity 错配</strong>：PCB 走线为了避绕常交换 Data Lane 顺序或翻转 P/N 极性，移植新板时需核对原理图并在 DTS <code>data-lanes = &lt;1 2 3 4&gt;</code> 与极性控制位上如实声明。</li>
+        </ul>
+      </div>
+
       <div class="callout warn">
-        <div class="callout-title">卡点：I2C 读 ID 成功、STREAMON 成功，但 <code>poll()</code> 死等 3 秒超时（0 帧）</div>
+        <div class="callout-title">卡点 1：I2C 读 ID 成功、STREAMON 成功，但 <code>poll()</code> 死等 3 秒超时（0 帧）</div>
         <div>
           <strong>排查思路（按硬件物理流向逐段抓证据，切忌盲目改代码）</strong>：<br/>
           1. <strong>先查 Sensor 是否真吐数据</strong>：示波器测 MIPI Clock Lane，看是否从 <code>LP-11</code> 切入高速正弦波；若一直是死电平，查 <code>imx415_s_stream(1)</code> 是否真的写了启动寄存器 <code>0x3000=0x00</code>；<br/>
           2. <strong>再查 D-PHY <code>data-lanes</code> 与 <code>link_freq</code> 匹配</strong>：DTS 写了 4-lane，而模组实际只焊了 2-lane，或 <code>link_freq</code> 报给 D-PHY 的值与 Sensor 实际输出速率不符，导致 D-PHY <code>hs_settle</code> 窗口错位，一个包都锁不住；<br/>
           3. <strong>最后查 CSI-2 / CIF 中断与错误计数</strong>：观察 <code>/proc/interrupts</code> 里 <code>rkcifhw</code>（本板 IRQ 102）是否递增，检查 <code>dmesg</code> 是否有 <code>CSI2 ECC/CRC error</code> 或 <code>MIPI FIFO overflow</code>；若 <code>rkcifhw</code> 递增但 <code>rkisp_hw</code> 不递增，说明问题在 CIF→ISP 的格式/裁剪不匹配，而不是 MIPI 物理层。
+        </div>
+      </div>
+
+      <div class="callout warn">
+        <div class="callout-title">卡点 2：室外/工业环境 ESD 静电冲击引发 MIPI FIFO Overflow 与死流恢复机制</div>
+        <div>
+          <strong>工程现象</strong>：相机运行数小时后遭遇强静电或电源跌落，MIPI 接收器触发 <code>FIFO overflow / CSI2 protocol error</code> 后停止产生帧完成中断，视频流永久冻结。<br/>
+          <strong>工业级自动恢复闭环</strong>：在 RKCIF / RKISP 驱动中启用帧看门狗定时器（或监控连续 N 帧超时/严重 FIFO 溢出中断），由内核工作队列（Workqueue，进程上下文）异步触发恢复链：① 暂停硬件 DMA 写回并复位 CSI-2 / CIF 控制器寄存器；② 回调 Sensor 驱动拉低/拉高 <code>reset-gpios</code>（或走 2.4 节 I2C 9-SCL 恢复防控制总线锁死）；③ 重新下发 Sensor 寄存器表与 3A 曝光增益并重启流，在 100~300 ms 内实现无感自愈。
         </div>
       </div>
 

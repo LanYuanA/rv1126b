@@ -76,6 +76,7 @@
           <span class="hero-tag">强联动：第 1~3、6 篇实机验证</span>
         </div>
       </section>
+      <div class="source-jump-bar" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:11px 16px;margin:-6px 0 22px;border-radius:10px;border:1px solid #bfdbfe;background:#eff6ff;font-size:13px;"><div><strong>回到教材正文精读：</strong><span style="color:#334155;">全套 Linux 6.1 子系统源码与结构体拆解均已配齐</span></div><div style="display:flex;gap:8px;flex-wrap:wrap;"><a href="02-02-设备模型与设备树解析.html" style="display:inline-flex;align-items:center;padding:5px 10px;border-radius:6px;background:#ffffff;border:1px solid #93c5fd;color:#1d4ed8;text-decoration:none;font-weight:600;">2.2 Platform/DTS →</a><a href="02-03-pinctrl与GPIO时钟电源.html" style="display:inline-flex;align-items:center;padding:5px 10px;border-radius:6px;background:#ffffff;border:1px solid #93c5fd;color:#1d4ed8;text-decoration:none;font-weight:600;">2.3 Pinctrl/GPIO →</a><a href="02-04-I2C核心与控制器全链路.html" style="display:inline-flex;align-items:center;padding:5px 10px;border-radius:6px;background:#ffffff;border:1px solid #93c5fd;color:#1d4ed8;text-decoration:none;font-weight:600;">2.4 I2C 与 9-SCL 恢复 →</a><a href="02-06-SPI与UART子系统全链路.html" style="display:inline-flex;align-items:center;padding:5px 12px;border-radius:6px;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;">2.6 SPI &amp; UART 全精讲 →</a></div></div>
 
       <h2 id="sec-1">1. 系统启动链路（BootROM → U-Boot → Kernel → PID 1）</h2>
 
@@ -249,6 +250,17 @@ module_platform_driver() -&gt; platform_driver_register()
               <tr><td><strong>MIPI CSI-2 (D-PHY)</strong></td><td>1 对差分时钟 + 1/2/4 对差分数据（LP/HS 双态切换）</td><td>单向高速 · 1.5~2.5 Gbps/lane</td><td>摄像头高带宽 RAW 像素流（本板双路 4-lane IMX415）</td></tr>
             </tbody>
           </table>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q7-D：SPI 四种模式（CPOL/CPHA）与 DMA 栈缓冲陷阱？UART 波特率误差怎么算、高速串口怎么避免丢数（RTS/CTS + DMA）？驱动为何严禁直接读写 GPIO 寄存器？ <span class="tag-co blue">影石/大疆/海康实操必考</span></summary>
+        <div class="qa-body">
+          <ul>
+            <li><strong>SPI 两大深水考点（详解见 <a href="02-06-SPI与UART子系统全链路.html#sec-1">2.6 节第 1~3 节</a>）</strong>：① <code>CPOL</code> 决定 SCLK 空闲电平（0=低，1=高），<code>CPHA</code> 决定采样沿（0=第 1 沿，1=第 2 沿），配错会导致数据错位 1 bit 或乱码；② ARM64 开启 <code>CONFIG_VMAP_STACK</code> 后内核栈位于物理不连续的 <code>vmalloc</code> 区，<strong>严禁</strong>将局部栈数组直接传给支持 DMA 的 <code>spi_transfer</code>，必须用 <code>kmalloc</code> 或 <code>____cacheline_aligned</code> 堆成员（并避免同一 Cache 行被 DMA 刷脏相邻变量）。</li>
+            <li><strong>UART 防乱码与防丢数三板斧（详解见 <a href="02-06-SPI与UART子系统全链路.html#sec-4">2.6 节第 4~5 节</a>）</strong>：① 8N1 一帧共 10 bit，第 10 bit 累计偏移必须 &lt; ±0.5 bit（理论 ±5%），考虑双端漂移工程要求单端波特率误差 <strong>≤ ±2%</strong>；② 高速透传（1.5~3 Mbps）防 RX FIFO 溢出必须启用 <strong>DMA + RX Character Timeout 中断</strong>（如本板 <code>8250_dw.c</code>）并配合 <strong>RTS/CTS 硬件流控</strong>；③ 透传二进制协议务必调用 <code>cfmakeraw()</code> 关闭 TTY 线路规程 <code>n_tty</code> 的 <code>0x0A→\r\n</code> 转换与 <code>0x03(Ctrl+C)</code> 拦截。</li>
+            <li><strong>为何严禁驱动直接 <code>ioremap</code> 写 GPIO/GRF 寄存器（详解见 <a href="02-03-pinctrl与GPIO时钟电源.html#sec-2">2.3 节第 2~3 节</a>）</strong>：多外设共用同一组 32-bit 复用/方向寄存器，直接操作缺乏 pinctrl 独占互斥检查、<code>gpiod</code> 极性抽象（<code>GPIO_ACTIVE_LOW</code>）与 <code>devm_</code> 异常自动回收，且无法兼容挂在 I2C/SPI 扩展芯片上的可睡眠 GPIO（<code>gpiod_set_value_cansleep</code>）。</li>
+          </ul>
         </div>
       </details>
 

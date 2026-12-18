@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>2.6 SPI 与 UART/TTY 子系统全链路及板级总线工程对比 · RV1126B 双摄开发指南</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <style>
+    .breadcrumb { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+    .breadcrumb a { color: var(--accent); text-decoration: none; }
+    .breadcrumb a:hover { text-decoration: underline; }
+    .chapter-nav { display: flex; justify-content: space-between; gap: 12px; margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .chapter-nav a { display: inline-block; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .chapter-nav a:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="read-progress"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          RV1126B 双摄开发指南
+          <span class="brand-badge">Linux 6.1</span>
+        </div>
+        <p class="brand-sub">双路 IMX415 · 驱动源码 · ISP · 全景拼接 · 观测裁剪</p>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">总览</div>
+        <a class="nav-link" href="../index.html"><span>文档首页与总览</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">第二篇 · 字符驱动与内核基础</div>
+        <a class="nav-link" href="02-01-VFS与字符设备驱动.html"><span>2.1 VFS 与字符设备驱动</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-02-设备模型与设备树解析.html"><span>2.2 设备模型与设备树解析</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-03-pinctrl与GPIO时钟电源.html"><span>2.3 pinctrl / GPIO / 时钟 / 电源</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-04-I2C核心与控制器全链路.html"><span>2.4 I2C 核心与控制器全链路</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-05-中断锁与CMA及DMABUF.html"><span>2.5 中断上下文、锁与 DMA-BUF</span><span class="status-dot done"></span></a>
+        <a class="nav-link active" href="02-06-SPI与UART子系统全链路.html"><span>2.6 SPI 与 UART/TTY 子系统</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-07-Linux进程调度内存管理与电源管理.html"><span>2.7 进程调度、内存与电源管理</span><span class="status-dot done"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">本节目录</div>
+        <a class="nav-link" href="#sec-1"><span>1. SPI 物理层与 CPOL/CPHA 四种模式</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. Linux SPI 三层架构与标准驱动骨架</span></a>
+        <a class="nav-link" href="#sec-3"><span>3. RV1126B spi-rockchip.c 源码与 spidev</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. UART 帧格式、波特率误差与硬件流控</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. Linux TTY/Serial 三层架构与 8250_dw</span></a>
+        <a class="nav-link" href="#sec-6"><span>6. 五大板级总线横向工程对比与排错</span></a>
+        <a class="nav-link" href="#sec-7"><span>7. 本节复盘</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="breadcrumb">
+        <a href="../index.html">首页</a> / 第二篇：Linux 字符设备、内核核心机制与设备模型 / <strong>2.6 SPI 与 UART/TTY 子系统全链路及板级总线工程对比</strong>
+      </div>
+
+      <section class="hero">
+        <h1>2.6 SPI 与 UART/TTY 子系统全链路及板级总线工程对比</h1>
+        <p>
+          在嵌入式视觉与智能硬件产品（运动相机 IMU 陀螺仪、NOR/NAND Flash、SPI LCD/OLED、镜头电机驱动、调试串口、蓝牙/GPS 透传）中，除 I2C 外最核心的两大板级串行子系统就是 <strong>SPI</strong> 与 <strong>UART/TTY</strong>。本节完整拆解 SPI 物理层 CPOL/CPHA 四种模式、Linux SPI 核心三层架构与 <code>spi-rockchip.c</code>（DMA/PIO/IRQ 切换源码），以及 UART 异步帧格式、波特率容限、RTS/CTS 硬件流控、Linux TTY/Line Discipline/Serial Core 分层与 RV1126B <code>8250_dw.c</code> 源码，最后构建五大板级总线横向工程对比矩阵。
+        </p>
+        <div class="hero-tags">
+          <span class="hero-tag">SPI CPOL / CPHA 四模式</span>
+          <span class="hero-tag">spi_controller · spi_message · spi_transfer</span>
+          <span class="hero-tag">TTY · n_tty · uart_port · 8250_dw</span>
+          <span class="hero-tag">I2C / SPI / UART / CSI / I2S 全对比</span>
+        </div>
+      </section>
+
+      <div class="source-jump-bar" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:11px 16px;margin:-6px 0 22px;border-radius:10px;border:1px solid #bfdbfe;background:#eff6ff;font-size:13px;"><div><strong>源码与调优直达：</strong><span style="color:#334155;">SDK 对照 <code>kernel-6.1/drivers/spi/spi-rockchip.c · drivers/tty/serial/8250/8250_dw.c · rv1126b.dtsi</code></span></div><div style="display:flex;gap:8px;flex-wrap:wrap;"><a href="../code-viewer.html" style="display:inline-flex;align-items:center;gap:4px;padding:5px 12px;border-radius:6px;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;">进入全部源码实验室 →</a></div></div>
+
+      <h2 id="sec-1">1. SPI 物理层与 CPOL / CPHA 四种工作模式</h2>
+      <p>
+        <strong>SPI（Serial Peripheral Interface）</strong>是一种<strong>高速、全双工、同步、主从架构</strong>的 4 线串行总线，采用推挽输出（Push-Pull），不需要外部上拉电阻，也无地址仲裁与每字节 ACK 开销，因此在 RV1126B 上轻松跑出 <strong>25 MHz ~ 50 MHz</strong>（高速 SPI Flash / FSPI 甚至可达 100+ MHz），广泛用于六轴防抖陀螺仪（IMU，如 ICM-42688）、Nor Flash、加密芯片与小屏刷新：
+      </p>
+      <ul>
+        <li><strong>SCLK</strong>：主机输出的同步时钟线；</li>
+        <li><strong>MOSI（TX）</strong>：主机输出、从机输入数据线；</li>
+        <li><strong>MISO（RX）</strong>：主机输入、从机输出数据线；</li>
+        <li><strong>CS / SS（片选）</strong>：每个从机独占一根片选线（通常低电平有效），主机拉低某从机 CS 即选中通信对象。</li>
+      </ul>
+      <p>
+        <strong>全双工移位寄存器本质</strong>：SPI 主机和从机内部各有一个移位寄存器首尾相连构成环形——主机每发出 1 个 SCLK 周期，就从 MOSI 移出 1 bit 给从机，<strong>同时</strong>从 MISO 移入 1 bit 来自从机的数据。因此 SPI 硬件上“读必然伴随着写”：即便只想读从机数据，主机也必须往 MOSI 发送 Dummy 哑字节（如 <code>0x00</code> 或 <code>0xFF</code>）以产生 SCLK 时钟！
+      </p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 880 220" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 11.5px;">
+          <rect x="8" y="8" width="864" height="204" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+          <text x="20" y="28" font-weight="bold" fill="#0f172a">SPI 四种时钟模式（CPOL 决定空闲电平 · CPHA 决定采样边沿）</text>
+
+          <!-- Mode 0 -->
+          <rect x="20" y="42" width="198" height="154" rx="6" fill="#eff6ff" stroke="#3b82f6"/>
+          <text x="119" y="62" text-anchor="middle" font-weight="bold" fill="#1e3a8a">Mode 0 (CPOL=0, CPHA=0)</text>
+          <text x="119" y="80" text-anchor="middle" fill="#475569">空闲低电平 · 第 1 沿(上升沿)采样</text>
+          <path d="M 34 128 L 58 128 L 58 98 L 88 98 L 88 128 L 118 128 L 118 98 L 148 98 L 148 128 L 178 128 L 178 98 L 202 98" fill="none" stroke="#1d4ed8" stroke-width="2"/>
+          <circle cx="58" cy="113" r="4" fill="#ef4444"/><circle cx="118" cy="113" r="4" fill="#ef4444"/><circle cx="178" cy="113" r="4" fill="#ef4444"/>
+          <text x="119" y="154" text-anchor="middle" fill="#b91c1c">红点 = 上升沿采样</text>
+          <text x="119" y="176" text-anchor="middle" fill="#334155">最常用：Flash / 多数 IMU</text>
+
+          <!-- Mode 1 -->
+          <rect x="234" y="42" width="198" height="154" rx="6" fill="#ecfdf5" stroke="#10b981"/>
+          <text x="333" y="62" text-anchor="middle" font-weight="bold" fill="#065f46">Mode 1 (CPOL=0, CPHA=1)</text>
+          <text x="333" y="80" text-anchor="middle" fill="#475569">空闲低电平 · 第 2 沿(下降沿)采样</text>
+          <path d="M 248 128 L 272 128 L 272 98 L 302 98 L 302 128 L 332 128 L 332 98 L 362 98 L 362 128 L 392 128 L 392 98 L 416 98" fill="none" stroke="#047857" stroke-width="2"/>
+          <circle cx="302" cy="113" r="4" fill="#ef4444"/><circle cx="362" cy="113" r="4" fill="#ef4444"/>
+          <text x="333" y="154" text-anchor="middle" fill="#b91c1c">红点 = 下降沿采样</text>
+          <text x="333" y="176" text-anchor="middle" fill="#334155">部分 ADC / 编解码外设</text>
+
+          <!-- Mode 2 -->
+          <rect x="448" y="42" width="198" height="154" rx="6" fill="#fef3c7" stroke="#d97706"/>
+          <text x="547" y="62" text-anchor="middle" font-weight="bold" fill="#92400e">Mode 2 (CPOL=1, CPHA=0)</text>
+          <text x="547" y="80" text-anchor="middle" fill="#475569">空闲高电平 · 第 1 沿(下降沿)采样</text>
+          <path d="M 462 98 L 486 98 L 486 128 L 516 128 L 516 98 L 546 98 L 546 128 L 576 128 L 576 98 L 606 98 L 606 128 L 630 128" fill="none" stroke="#b45309" stroke-width="2"/>
+          <circle cx="486" cy="113" r="4" fill="#ef4444"/><circle cx="546" cy="113" r="4" fill="#ef4444"/><circle cx="606" cy="113" r="4" fill="#ef4444"/>
+          <text x="547" y="154" text-anchor="middle" fill="#b91c1c">红点 = 下降沿采样</text>
+          <text x="547" y="176" text-anchor="middle" fill="#334155">较少见，查芯片 Datasheet</text>
+
+          <!-- Mode 3 -->
+          <rect x="662" y="42" width="198" height="154" rx="6" fill="#f5f3ff" stroke="#7c3aed"/>
+          <text x="761" y="62" text-anchor="middle" font-weight="bold" fill="#5b21b6">Mode 3 (CPOL=1, CPHA=1)</text>
+          <text x="761" y="80" text-anchor="middle" fill="#475569">空闲高电平 · 第 2 沿(上升沿)采样</text>
+          <path d="M 676 98 L 700 98 L 700 128 L 730 128 L 730 98 L 760 98 L 760 128 L 790 128 L 790 98 L 820 98 L 820 128 L 844 128" fill="none" stroke="#6d28d9" stroke-width="2"/>
+          <circle cx="730" cy="113" r="4" fill="#ef4444"/><circle cx="790" cy="113" r="4" fill="#ef4444"/>
+          <text x="761" y="154" text-anchor="middle" fill="#b91c1c">红点 = 上升沿采样</text>
+          <text x="761" y="176" text-anchor="middle" fill="#334155">常见：IMU / SPI LCD / Flash</text>
+        </svg>
+      </div>
+
+      <h2 id="sec-2">2. Linux SPI 子系统三层架构、消息链表与标准驱动骨架</h2>
+      <p>与 I2C 子系统一脉相承，Linux SPI 子系统（<code>drivers/spi/spi.c</code>）同样通过<strong>控制器层 ↔ 核心层 ↔ 协议驱动层</strong>解耦 SoC 控制器与具体 SPI 外设：</p>
+      <table>
+        <thead>
+          <tr><th>核心结构体</th><th>所属层</th><th>职责与关键成员</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>struct spi_controller</code>（旧称 <code>spi_master</code>）</td>
+            <td>控制器驱动层（SoC 侧）</td>
+            <td>代表一个片上 SPI 控制器（如 RV1126B <code>spi0@211e0000</code>），由 <code>spi-rockchip.c</code> 通过 <code>devm_spi_register_controller()</code> 注册；核心回调 <code>transfer_one()</code>、<code>can_dma()</code>、<code>set_cs()</code>，内部自带 <code>kthread_worker</code> 消息泵线程。</td>
+          </tr>
+          <tr>
+            <td><code>struct spi_device</code></td>
+            <td>设备对象（板级 DTS）</td>
+            <td>对应挂在某片选 CS 上的物理芯片（如 <code>spi0.0</code>），保存 <code>chip_select</code>、<code>max_speed_hz</code>、<code>mode</code>（<code>SPI_CPOL | SPI_CPHA</code>）、<code>bits_per_word</code> 以及父 <code>controller</code> 指针。</td>
+          </tr>
+          <tr>
+            <td><code>struct spi_driver</code></td>
+            <td>外设协议驱动层</td>
+            <td>具体外设芯片驱动（如 <code>icm42600</code>、<code>spidev</code>、<code>spi-nor</code>），注册到 <code>spi_bus_type</code>，经 <code>of_match_table</code> 匹配 DTS 子节点触发 <code>probe(struct spi_device *spi)</code>。</td>
+          </tr>
+          <tr>
+            <td><code>struct spi_transfer</code> 与 <code>struct spi_message</code></td>
+            <td>传输描述层</td>
+            <td>一次“拉低 CS → 连续收发多段数据 → 拉高 CS”的原子事务打包为一个 <code>spi_message</code>，其内部通过双向链表串接 1~N 个 <code>spi_transfer</code>（每个 transfer 定义独立的 <code>tx_buf</code> / <code>rx_buf</code> / <code>len</code> / <code>speed_hz</code> / <code>cs_change</code>）。</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="code-header">
+        <span>标准 Linux SPI 外设驱动骨架（spi_imu_demo.c：读传感器 WHO_AM_I 寄存器）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>#include &lt;linux/module.h&gt;
+#include &lt;linux/spi/spi.h&gt;
+#include &lt;linux/of.h&gt;
+
+struct imu_priv {
+	struct spi_device *spi;
+	/* 注意：DMA 安全缓冲区不得直接放在内核栈上，需 kmalloc 或声明 DMA_ALIGNED 成员！ */
+	u8 tx_buf[4] ____cacheline_aligned;
+	u8 rx_buf[4] ____cacheline_aligned;
+};
+
+static int imu_read_reg(struct imu_priv *priv, u8 reg, u8 *val)
+{
+	struct spi_transfer xfers[2] = {
+		{ .tx_buf = priv-&gt;tx_buf, .len = 1 },   /* 段 1：发送读命令 (reg | 0x80) */
+		{ .rx_buf = priv-&gt;rx_buf, .len = 1 },   /* 段 2：保持 CS 低电平继续出时钟读 1 字节 */
+	};
+	int ret;
+
+	priv-&gt;tx_buf[0] = reg | 0x80;               /* 多数 IMU 最高位 1 表示读 */
+	/* spi_sync_transfer() 内部初始化 spi_message、添加数组成员并阻塞等待完成 */
+	ret = spi_sync_transfer(priv-&gt;spi, xfers, ARRAY_SIZE(xfers));
+	if (ret == 0)
+		*val = priv-&gt;rx_buf[0];
+	return ret;
+}
+
+static int imu_spi_probe(struct spi_device *spi)
+{
+	struct imu_priv *priv;
+	u8 who_am_i = 0;
+	int ret;
+
+	spi-&gt;mode = SPI_MODE_3;                     /* CPOL=1, CPHA=1 */
+	spi-&gt;bits_per_word = 8;
+	ret = spi_setup(spi);                       /* 通知控制器校验并生效模式与速率 */
+	if (ret)
+		return ret;
+
+	priv = devm_kzalloc(&amp;spi-&gt;dev, sizeof(*priv), GFP_KERNEL);
+	if (!priv)
+		return -ENOMEM;
+	priv-&gt;spi = spi;
+	spi_set_drvdata(spi, priv);
+
+	ret = imu_read_reg(priv, 0x75, &amp;who_am_i);
+	if (ret)
+		return ret;
+	dev_info(&amp;spi-&gt;dev, "IMU probed, WHO_AM_I=0x%02x\n", who_am_i);
+	return 0;
+}
+
+static const struct of_device_id imu_of_match[] = {
+	{ .compatible = "vendor,demo-imu" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, imu_of_match);
+
+static struct spi_driver imu_spi_driver = {
+	.driver = {
+		.name           = "demo-imu",
+		.of_match_table = imu_of_match,
+	},
+	.probe = imu_spi_probe,
+};
+module_spi_driver(imu_spi_driver);
+MODULE_LICENSE("GPL");</code></pre>
+      <div class="callout info">
+        <strong>驱动骨架关键细节与高频踩坑拆解</strong>
+        <ul>
+          <li><strong>DMA 缓冲区禁止放在栈上（<code>____cacheline_aligned</code>）</strong>：Linux ARM64 启用 <code>CONFIG_VMAP_STACK</code> 后，内核函数局部变量所在的栈内存位于 <code>vmalloc</code> 虚拟区（物理不连续），将其直接传给触发 DMA 的 <code>spi_sync_transfer()</code> 会导致 <code>dma_map_single()</code> 失败甚至数据踩踏！同时 <code>tx_buf</code> 与 <code>rx_buf</code> 需按 Cache 行（64 字节）对齐，防止 DMA 刷写 <code>rx_buf</code> 时把同一 Cache 行内的相邻字段踩脏；</li>
+          <li><strong><code>spi_sync()</code> vs <code>spi_async()</code></strong>：<code>spi_sync()</code>/<code>spi_sync_transfer()</code> 内部调用 <code>wait_for_completion()</code> 会睡眠，<strong>仅限进程上下文</strong>；若在中断上下文触发异步 SPI 传输（如高频定时器采 IMU），必须使用 <code>spi_async()</code> 并在 <code>msg-&gt;complete</code> 回调里处理结果。</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-3">3. RV1126B 真实源码：<code>rv1126b.dtsi</code> + <code>spi-rockchip.c</code> 与 <code>spidev</code> 用户态实战</h2>
+      <p>在本地 Linux 6.1 SDK 中，RV1126B 集成了两路通用 SPI 控制器（<code>spi0@211e0000</code>、<code>spi1@211f0000</code>，匹配 <code>drivers/spi/spi-rockchip.c</code>）以及两路专供高速 NOR/NAND Flash 的 <code>fspi0/fspi1</code>。看 <code>rv1126b.dtsi</code>（L2678–2692）与 <code>spi-rockchip.c</code>（L625, L811）真实代码：</p>
+
+      <div class="code-header">
+        <span>SDK 源码实证：rv1126b.dtsi（L2678）与 drivers/spi/spi-rockchip.c（L811–870）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* ① rv1126b.dtsi L2678-2692：片上 spi0 控制器声明 */
+spi0: spi@211e0000 {
+	compatible = "rockchip,rv1126b-spi", "rockchip,rk3066-spi";
+	reg = &lt;0x211e0000 0x1000&gt;;
+	interrupts = &lt;GIC_SPI 192 IRQ_TYPE_LEVEL_HIGH&gt;;
+	clocks = &lt;&amp;cru CLK_SPI0&gt;, &lt;&amp;cru PCLK_SPI0&gt;;
+	clock-names = "spiclk", "apb_pclk";
+	dmas = &lt;&amp;dmac 40&gt;, &lt;&amp;dmac 41&gt;;             /* 绑定片上 DMAC 通道：40=RX, 41=TX */
+	dma-names = "rx", "tx";
+	num-cs = &lt;2&gt;;
+	pinctrl-names = "default";
+	pinctrl-0 = &lt;&amp;spi0m0_clk_pins &amp;spi0m0_csn0_pins &amp;spi0m0_csn1_pins&gt;;
+	status = "disabled";
+};
+
+/* ② drivers/spi/spi-rockchip.c L811-870：单段 transfer 调度引擎（DMA / IRQ / POLL 自适应） */
+static int rockchip_spi_transfer_one(struct spi_controller *ctlr,
+		struct spi_device *spi, struct spi_transfer *xfer)
+{
+	struct rockchip_spi *rs = spi_controller_get_devdata(ctlr);
+	bool use_dma = ctlr-&gt;can_dma ? ctlr-&gt;can_dma(ctlr, spi, xfer) : false;
+
+	/* 当传输字节数超过硬件 FIFO 深度（如 64 字节）时自动走 DMA，小包走中断 PIO 省 DMA 建链开销 */
+	xfer_mode = use_dma ? ROCKCHIP_SPI_DMA : ROCKCHIP_SPI_IRQ;
+
+	/* rockchip_spi_config()（L625）：把 spi-&gt;mode 的 CPOL/CPHA 写入 CR0 寄存器、计算分频器 */
+	ret = rockchip_spi_config(rs, spi, xfer, xfer_mode, ctlr-&gt;slave);
+	if (ret)
+		return ret;
+
+	reinit_completion(&amp;rs-&gt;xfer_done);
+	if (xfer_mode == ROCKCHIP_SPI_DMA)
+		ret = rockchip_spi_prepare_dma(rs, ctlr, xfer);
+	else
+		ret = rockchip_spi_prepare_irq(rs, ctlr, xfer);
+	...
+}</code></pre>
+      <div class="callout info">
+        <strong>Rockchip SPI 传输引擎拆解与 <code>spidev</code> 用户态调试</strong>
+        <ul>
+          <li><strong>为什么 <code>spi-rockchip.c</code> 要按长度动态切换 IRQ-PIO 与 DMA？</strong> 每次启动 DMAC 都需要映射 SG 表、配置链表描述符并维护 Cache，固定开销约十几微秒；当只读写 IMU 的 2 字节寄存器时直接用 FIFO 中断（PIO）反而延迟更低；而连续刷 SPI 屏或读 4 KB Flash 页时，长度超过硬件 FIFO 深度（<code>can_dma()</code> 返回 true），自动切到 DMA 搬运解放 CPU；</li>
+          <li><strong>用户态快速验证通道 <code>/dev/spidevX.Y</code></strong>：若在 DTS 节点下挂接 <code>compatible = "rohm,dh2228fv"</code>（或内核 <code>CONFIG_SPI_SPIDEV=y</code> 匹配的绑定名），应用层可直接打开 <code>/dev/spidev0.0</code>，用 <code>ioctl(fd, SPI_IOC_WR_MODE, &amp;mode)</code> 与 <code>ioctl(fd, SPI_IOC_MESSAGE(1), &amp;tr)</code> 发起全双工回环测试（短接 MOSI 与 MISO 即可零外设自检 SPI 控制器与引脚复用是否正常）。</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-4">4. UART 物理层帧格式、波特率误差容限与硬件流控</h2>
+      <p>
+        <strong>UART（Universal Asynchronous Receiver/Transmitter）</strong>是一种<strong>异步、全双工、点对点</strong>串行通信接口。由于双方<strong>没有共享时钟线</strong>，收发两端必须提前约定完全一致的帧格式与波特率（典型 <code>115200 8N1</code> 或 Rockchip 调试控制台 <code>1500000 8N1</code>）：
+      </p>
+      <ul>
+        <li><strong>一帧标准 8N1（共 10 bit）结构</strong>：<code>空闲高电平(1) → 起始位(1 bit 低电平 0) → 8 bit 数据位(LSB 先发) → 无校验位 → 停止位(1 bit 高电平 1)</code>。因此 115200 bps 的有效字节吞吐上限为 <code>115200 / 10 = 11,520 B/s ≈ 11.25 KB/s</code>，而 RV1126B 默认 1.5 Mbps 控制台吞吐高达 <code>150 KB/s</code>；</li>
+        <li><strong>为什么波特率误差必须控制在 ±2% ~ ±3% 以内？（乱码根因）</strong> 接收端以 16 倍过采样检测起始位下降沿后，依次在每个 bit 的理论中点（第 0.5、1.5、…、9.5 个 bit 时刻）采样。到第 10 个 bit（停止位）时，累计时间偏移不能超过 ±0.5 bit，即单端极限误差为 <code>0.5 / 10 = ±5%</code>；考虑收发双方时钟反向漂移与边沿抖动，工程上要求每端波特率分频误差必须 <strong>≤ ±2%</strong>。若 SoC 的 <code>baudclk</code> 频率无法整除出目标波特率（如 24 MHz 直接分频跑 115200 时整数分频误差偏大），必须由 CRU 的小数分频器（Fractional Divider）提供精准 <code>SCLK_UART</code>；</li>
+        <li><strong>硬件流控（RTS / CTS）与防丢数</strong>：当高速透传（如 3 Mbps 蓝牙 HCI 或 GNSS 模组）下接收端 CPU 繁忙来不及从 64 字节硬件 RX FIFO 取数时，就会发生 <strong>FIFO Overrun（丢字节）</strong>。启用 4 线硬件流控后，当本端 RX FIFO 达到高水位时硬件自动拉高 <code>RTS</code>（低有效 → 通知对方暂停），对方硬件检测到 <code>CTS</code> 变高立刻在当前字节发完后暂停发送，无需软件干预即可实现零丢包。</li>
+      </ul>
+
+      <h2 id="sec-5">5. Linux TTY / Line Discipline / Serial Core 三层架构与 RV1126B <code>8250_dw.c</code></h2>
+      <p>Linux 串口驱动不是简单的字符设备，而是一套高度分层的 <strong>TTY 子系统</strong>——同一套上层逻辑既支撑物理 UART，也支撑 SSH 伪终端（PTS）和 USB 虚拟串口（CDC-ACM）：</p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 880 185" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 11.5px;">
+          <defs>
+            <marker id="arr-uart" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
+            </marker>
+          </defs>
+          <rect x="16" y="24" width="154" height="84" rx="8" fill="#eff6ff" stroke="#3b82f6"/>
+          <text x="93" y="48" text-anchor="middle" font-weight="bold" fill="#1e3a8a">① 用户态 / VFS</text>
+          <text x="93" y="68" text-anchor="middle" fill="#475569">/dev/ttyS* · /dev/ttyFIQ0</text>
+          <text x="93" y="86" text-anchor="middle" fill="#475569">read/write/tcsetattr</text>
+
+          <rect x="196" y="24" width="174" height="84" rx="8" fill="#ecfdf5" stroke="#10b981"/>
+          <text x="283" y="48" text-anchor="middle" font-weight="bold" fill="#065f46">② TTY Core + 线路规程</text>
+          <text x="283" y="68" text-anchor="middle" fill="#475569">tty_struct · n_tty (默认)</text>
+          <text x="283" y="86" text-anchor="middle" fill="#475569">回显/行缓冲/Ctrl+C/PPP</text>
+
+          <rect x="396" y="24" width="214" height="84" rx="8" fill="#f5f3ff" stroke="#7c3aed"/>
+          <text x="503" y="48" text-anchor="middle" font-weight="bold" fill="#5b21b6">③ Serial Core (serial_core.c)</text>
+          <text x="503" y="68" text-anchor="middle" fill="#475569">uart_driver · uart_port</text>
+          <text x="503" y="86" text-anchor="middle" fill="#475569">circ_buf 环形发送缓冲 · flip buffer</text>
+
+          <rect x="636" y="24" width="228" height="84" rx="8" fill="#fef3c7" stroke="#d97706"/>
+          <text x="750" y="48" text-anchor="middle" font-weight="bold" fill="#92400e">④ 控制器驱动 (8250_dw.c)</text>
+          <text x="750" y="68" text-anchor="middle" fill="#475569">uart_ops · 写 THR/RBR/DLL/FCR</text>
+          <text x="750" y="86" text-anchor="middle" fill="#475569">RX Timeout IRQ + DMAC 搬运</text>
+
+          <line x1="170" y1="66" x2="193" y2="66" stroke="#64748b" stroke-width="1.6" marker-end="url(#arr-uart)"/>
+          <line x1="370" y1="66" x2="393" y2="66" stroke="#64748b" stroke-width="1.6" marker-end="url(#arr-uart)"/>
+          <line x1="610" y1="66" x2="633" y2="66" stroke="#64748b" stroke-width="1.6" marker-end="url(#arr-uart)"/>
+
+          <text x="440" y="138" text-anchor="middle" fill="#334155">接收路径：硬件 RX 中断/DMA → tty_insert_flip_string() → tty_flip_buffer_push() (工作队列) → n_tty 缓冲 → 唤醒用户态 read()/poll()</text>
+          <text x="440" y="158" text-anchor="middle" fill="#64748b">提示：二进制协议透传必须用 cfmakeraw() 设为 Raw 模式，关闭 n_tty 的 \n→\r\n 转换与 0x03(Ctrl+C) 拦截！</text>
+        </svg>
+      </div>
+
+      <p>
+        <strong>三个核心工程要点（以 RV1126B Synopsys DesignWare 8250 UART 为例）</strong>：
+      </p>
+      <ul>
+        <li><strong>三大核心结构体</strong>：<code>struct uart_driver</code>（代表一类串口驱动，注册主次设备号与设备名前缀如 <code>ttyS</code>）、<code>struct uart_port</code>（描述单个物理串口的寄存器基址、IRQ、<code>uartclk</code>、TX 环形缓冲 <code>xmit</code>）、<code>struct uart_ops</code>（硬件回调集合：<code>start_tx</code> / <code>stop_tx</code> / <code>set_termios</code> / <code>startup</code> / <code>shutdown</code>）；</li>
+        <li><strong>RV1126B 设备树实证（<code>rv1126b.dtsi</code> L2594–2606 &amp; L656）</strong>：通用串口 <code>uart2: serial@21170000</code> 使用 <code>compatible = "rockchip,rv1126b-uart", "snps,dw-apb-uart"</code>，绑定 <code>drivers/tty/serial/8250/8250_dw.c</code>，同时配置了双 DMA 通道 <code>dmas = &lt;&amp;dmac 5&gt;, &lt;&amp;dmac 4&gt;</code> 与硬件流控引脚 <code>uart2m0_ctsn_pins &amp; uart2m0_rtsn_pins</code>；而调试控制台则由 <code>fiq-debugger</code>（<code>rockchip,baudrate = &lt;1500000&gt;</code>）接管，在内核死锁/关普通 IRQ 时仍能响应串口调试命令打印栈回溯；</li>
+        <li><strong>高速串口防丢包（DMA + RX Timeout 组合拳）</strong>：仅靠每收 1 字节触发一次硬中断，在 1.5 Mbps 下每秒高达 15 万次中断，CPU 直接被打满。<code>8250_dw.c</code> 通过开启硬件 FIFO 水位触发 + DMA 接收，并在一帧不定长数据包结束（未攒满 DMA 长度）时触发硬件 <strong>Character Timeout（RX Timeout）中断</strong>，在 <code>dw8250_handle_irq()</code> 中排空残余 FIFO 字节推入 <code>tty_flip_buffer</code>，兼顾低 CPU 占用与低延迟响应。</li>
+      </ul>
+
+      <h2 id="sec-6">6. 五大板级总线横向工程对比与排错矩阵</h2>
+      <p>把第二篇（2.4 / 2.6）与第三篇、第六篇涉及的所有核心板级总线放在一张工程决策表里横向打通：</p>
+      <table>
+        <thead>
+          <tr><th>维度</th><th>I2C</th><th>SPI</th><th>UART</th><th>MIPI CSI-2</th><th>I2S / SAI</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>信号线与电气</strong></td>
+            <td>2 线（SCL/SDA），开漏 + 上拉</td>
+            <td>4 线（SCLK/MOSI/MISO/CS），推挽</td>
+            <td>2 线（TX/RX）+ 可选 RTS/CTS</td>
+            <td>高速差分（1~4 Data Lane + 1 Clk Lane）</td>
+            <td>4 线（MCLK/SCLK/LRCK/SDATA）</td>
+          </tr>
+          <tr>
+            <td><strong>同步与双工</strong></td>
+            <td>同步 · 半双工 · 多主多从</td>
+            <td>同步 · 全双工 · 单主多从</td>
+            <td>异步 · 全双工 · 点对点</td>
+            <td>同步差分 · 单向高速图像流</td>
+            <td>同步 · 全双工 PCM 音频流</td>
+          </tr>
+          <tr>
+            <td><strong>典型速率</strong></td>
+            <td>100 kHz / 400 kHz / 1 MHz</td>
+            <td>10 ~ 50+ MHz</td>
+            <td>9600 bps ~ 3 Mbps（本板 1.5M）</td>
+            <td>单 Lane 1.5 ~ 2.5 Gbps（4 Lane 6~10 Gbps）</td>
+            <td>几百 kbps ~ 几十 Mbps（48kHz/192kHz）</td>
+          </tr>
+          <tr>
+            <td><strong>流控 / 应答</strong></td>
+            <td>每字节硬件 ACK/NACK + 时钟延展</td>
+            <td>无硬件 ACK（依赖上层协议校验）</td>
+            <td>硬件 RTS/CTS 或软件 XON/XOFF</td>
+            <td>包头 8-bit ECC + 载荷 16-bit CRC</td>
+            <td>时钟主从锁定（PLL / 音频晶振）</td>
+          </tr>
+          <tr>
+            <td><strong>Linux 核心对象</strong></td>
+            <td><code>i2c_adapter / client / driver</code></td>
+            <td><code>spi_controller / device / driver</code></td>
+            <td><code>tty_struct / uart_driver / uart_port</code></td>
+            <td><code>v4l2_subdev / media_entity / vb2</code></td>
+            <td><code>ASoC: Machine / Platform / Codec DAI</code></td>
+          </tr>
+          <tr>
+            <td><strong>双摄项目角色</strong></td>
+            <td>控制 IMX415 / ES8390 / PMIC 寄存器</td>
+            <td>防抖陀螺仪 IMU / Nor Flash / 小屏</td>
+            <td>1.5M 控制台 / GNSS / 蓝牙 / 模组指令</td>
+            <td>双路 IMX415 4K RAW10 像素高速主干</td>
+            <td>ES8390 麦克风录音与音画同步基底</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h3>板端排查命令与常见故障定位</h3>
+      <div class="code-header">
+        <span>Linux 板端 SPI 与 UART 快速核验命令</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code># 1. 查看已注册的 SPI 控制器与挂载从设备
+ls -la /sys/class/spi_master /sys/bus/spi/devices
+
+# 2. 查看串口硬件端口、波特率及收发计数 / 溢出错误（oe=Overrun Error, fe=Framing Error）
+cat /proc/tty/driver/serial
+stty -F /dev/ttyS2 -a
+
+# 3. 核验串口/SPI 引脚复用与中断计数是否增长
+grep -iE 'spi|uart|serial|fiq' /proc/interrupts</code></pre>
+      <p>
+        <strong>故障判据</strong>：若 <code>/proc/tty/driver/serial</code> 中出现 <code>fe:</code>（帧错误）激增，首要核查双方波特率/停止位设置与时钟分频误差；若出现 <code>oe:</code>（FIFO 溢出错误），说明中断响应慢或未开 DMA/硬件流控；若 SPI 读回全 <code>0x00</code> 或 <code>0xFF</code>，依次核查 <code>CPOL/CPHA</code> 模式匹配、片选 CS 极性、MISO 引脚 pinctrl 复用及通信速率是否超出布线信号完整性上限。
+      </p>
+
+      <h2 id="sec-7">7. 本节复盘</h2>
+      <details class="qa">
+        <summary>Q1：SPI 四种模式（CPOL/CPHA）配错了会出现什么典型现象？为什么全双工读数据时主机还要发字节？</summary>
+        <div class="qa-body">
+          CPOL/CPHA 配错（例如从机要求 Mode 3 而主控配成 Mode 0）会导致采样边沿恰好落在数据跳变沿或错位半个周期，表现为读回的寄存器值整体左/右移 1 bit 或随机乱码。全双工下主从机内部移位寄存器构成闭环，SCLK 只由主机在发送字节时产生，因此读操作必须发送 Dummy 哑字节驱动时钟将从机数据移回 MISO。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2：在 Linux SPI 驱动中，为什么不能直接把函数局部变量数组作为 <code>spi_transfer.tx_buf/rx_buf</code> 传给支持 DMA 的控制器？</summary>
+        <div class="qa-body">
+          ARM64 内核栈通常位于 <code>vmalloc</code> 映射区域（<code>CONFIG_VMAP_STACK</code>），物理页不连续且不能直接做流式 DMA 物理地址映射；此外局部栈变量不保证 Cache 行对齐，DMA 失效 Cache 时可能连带破坏栈上相邻变量。必须使用 <code>kmalloc()</code> 分配或结构体中 <code>____cacheline_aligned</code> 修饰的堆内存缓冲。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q3：UART 传输二进制协议数据时，为什么经常发现发送的 <code>0x0A</code> 变成了 <code>0x0D 0x0A</code>，或者收到 <code>0x03</code> 时程序异常退出？</summary>
+        <div class="qa-body">
+          这是 Linux TTY 默认线路规程 <code>n_tty</code> 的规范模式（Canonical Mode）在起作用：它把 <code>0x0A ('\n')</code> 自动映射为 <code>\r\n</code>，把 <code>0x03 (Ctrl+C)</code> 解析为 <code>SIGINT</code> 信号发给前台进程。传输二进制帧时必须在用户态调用 <code>cfmakeraw(&amp;tio)</code> 关闭行编辑、回显与特殊字符转换。
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q4：同样是串行总线，为什么高速陀螺仪和 Flash 选 SPI，而摄像头寄存器控制几乎清一色选 I2C？</summary>
+        <div class="qa-body">
+          摄像头寄存器配置数据量极小（几十字节，400 kHz 足矣），但主控引脚资源宝贵且经常挂多颗传感器/PMIC/Codec，I2C 仅需 2 根线就能靠 7-bit 地址挂接几十个器件；而陀螺仪高采样率（1~8 kHz 连续读 FIFO）和 Flash 启动加载需要几十 Mbps 带宽且要求极低延迟，推挽驱动、无 ACK 开销的全双工 SPI 更契合高吞吐场景。
+        </div>
+      </details>
+
+      <div class="chapter-nav">
+        <a href="02-05-中断锁与CMA及DMABUF.html">← 上一节：2.5 中断上下文、底半部、并发锁与 DMA-BUF</a>
+        <a href="02-07-Linux进程调度内存管理与电源管理.html">下一节：2.7 Linux 进程调度、内存管理与系统电源管理 →</a>
+      </div>
+
+      <div class="footer">
+        <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
+        <span>章节：2.6 · 全新子系统精讲版 · 更新日期：2026-12-18</span>
+      </div>
+    </main>
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>

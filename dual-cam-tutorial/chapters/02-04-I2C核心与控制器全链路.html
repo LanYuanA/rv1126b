@@ -37,17 +37,19 @@
         <a class="nav-link" href="02-02-设备模型与设备树解析.html"><span>2.2 设备模型与设备树解析</span><span class="status-dot done"></span></a>
         <a class="nav-link" href="02-03-pinctrl与GPIO时钟电源.html"><span>2.3 pinctrl / GPIO / 时钟 / 电源</span><span class="status-dot done"></span></a>
         <a class="nav-link active" href="02-04-I2C核心与控制器全链路.html"><span>2.4 I2C 核心与控制器全链路</span><span class="status-dot done"></span></a>
-        <a class="nav-link" href="02-05-中断锁与CMA及DMABUF.html"><span>2.5 中断、锁、CMA 与 DMA-BUF</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-05-中断锁与CMA及DMABUF.html"><span>2.5 中断上下文、锁与 DMA-BUF</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-06-SPI与UART子系统全链路.html"><span>2.6 SPI 与 UART/TTY 子系统</span><span class="status-dot done"></span></a>
+        <a class="nav-link" href="02-07-Linux进程调度内存管理与电源管理.html"><span>2.7 进程调度、内存与电源管理</span><span class="status-dot done"></span></a>
       </div>
 
       <div class="nav-group">
         <div class="nav-group-title">本节目录</div>
-        <a class="nav-link" href="#sec-1"><span>1. I2C 物理层与复合读协议</span></a>
-        <a class="nav-link" href="#sec-2"><span>2. Linux I2C 四大核心对象</span></a>
+        <a class="nav-link" href="#sec-1"><span>1. I2C 物理层、仲裁与复合读波形</span></a>
+        <a class="nav-link" href="#sec-2"><span>2. Linux I2C 四大对象与匹配机制</span></a>
         <a class="nav-link" href="#sec-3"><span>3. 标准 I2C 从设备驱动模板</span></a>
-        <a class="nav-link" href="#sec-4"><span>4. i2c_transfer 与控制器中断</span></a>
-        <a class="nav-link" href="#sec-5"><span>5. 回归项目：imx415_read_reg</span></a>
-        <a class="nav-link" href="#sec-6"><span>6. 四层排错法与本板实证</span></a>
+        <a class="nav-link" href="#sec-4"><span>4. i2c_transfer 与控制器中断状态机</span></a>
+        <a class="nav-link" href="#sec-5"><span>5. I2C 总线死锁与 9-SCL 脉冲恢复源码</span></a>
+        <a class="nav-link" href="#sec-6"><span>6. 回归项目：imx415_read_reg 与排错矩阵</span></a>
         <a class="nav-link" href="#sec-7"><span>7. 本节复盘</span></a>
       </div>
     </aside>
@@ -60,28 +62,87 @@
       <section class="hero">
         <h1>2.4 I2C 物理协议、Linux I2C 核心框架与控制器驱动全链路</h1>
         <p>
-          从 I2C 硬件开漏电路与 START/ACK 波形讲起，完整建立 Linux I2C 子系统的四对象分层架构与标准从设备驱动写法，深入 <code>i2c_transfer()</code> 的锁与睡眠唤醒机制，最后回到本板 <code>imx415_read_reg()</code> 与 Rockchip <code>i2c-rk3x.c</code> 控制器中断实测。
+          从 I2C 开漏电路、上拉电阻与 RC 上升时间、多主仲裁、Clock Stretching 与复合读波形讲起，完整建立 Linux I2C 子系统的四对象分层架构与 <code>i2c_bus_type</code> 匹配机制，深入 <code>i2c_transfer()</code> 的锁、状态机中断与睡眠唤醒路径，逐行剖析工业级必考的 <strong>I2C 总线死锁 9-SCL 脉冲恢复（<code>i2c_generic_scl_recovery</code>）</strong> 内核源码，最后回到本板 <code>imx415_read_reg()</code>、<code>i2c-dev</code> 工具链与 Rockchip <code>i2c-rk3x.c</code> 实证。
         </p>
         <div class="hero-tags">
-          <span class="hero-tag">开漏上拉 · Repeated-START</span>
+          <span class="hero-tag">开漏上拉 · 线与仲裁 · Repeated-START</span>
           <span class="hero-tag">adapter / algorithm / client / driver</span>
-          <span class="hero-tag">源码：imx415.c · i2c-rk3x.c</span>
+          <span class="hero-tag">9-SCL 死锁恢复源码</span>
           <span class="hero-tag">实测：IRQ 98 (i2c3) / IRQ 99 (i2c4)</span>
         </div>
       </section>
-      <div class="source-jump-bar" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:11px 16px;margin:-6px 0 22px;border-radius:10px;border:1px solid #bfdbfe;background:#eff6ff;font-size:13px;"><div><strong>源码与调优直达：</strong><span style="color:#334155;">SDK 对照 <code>kernel-6.1/drivers/i2c/busses/i2c-rk3x.c</code></span></div><div style="display:flex;gap:8px;flex-wrap:wrap;"><a href="../code-viewer.html?file=examples/i2c_sensor_bringup.c" style="display:inline-flex;align-items:center;gap:4px;padding:5px 12px;border-radius:6px;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;">查看 I2C 组合读写探针源码：i2c_sensor_bringup.c →</a><a href="../code-viewer.html" style="display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border-radius:6px;border:1px solid #93c5fd;background:#ffffff;color:#1d4ed8;text-decoration:none;">全部源码实验室</a></div></div>
+      <div class="source-jump-bar" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:11px 16px;margin:-6px 0 22px;border-radius:10px;border:1px solid #bfdbfe;background:#eff6ff;font-size:13px;"><div><strong>源码与调优直达：</strong><span style="color:#334155;">SDK 对照 <code>kernel-6.1/drivers/i2c/i2c-core-base.c · drivers/i2c/busses/i2c-rk3x.c</code></span></div><div style="display:flex;gap:8px;flex-wrap:wrap;"><a href="../code-viewer.html?file=examples/i2c_sensor_bringup.c" style="display:inline-flex;align-items:center;gap:4px;padding:5px 12px;border-radius:6px;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;">查看 I2C 组合读写探针源码：i2c_sensor_bringup.c →</a><a href="../code-viewer.html" style="display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border-radius:6px;border:1px solid #93c5fd;background:#ffffff;color:#1d4ed8;text-decoration:none;">全部源码实验室</a></div></div>
 
-      <h2 id="sec-1">1. I2C 物理层与协议层精讲</h2>
-      <p>I2C 是一种半双工、同步、多主多从的串行控制总线（常用速率 100 kHz / 400 kHz），仅需两根信号线：<strong>SCL（时钟线）</strong>与 <strong>SDA（数据线）</strong>。</p>
+      <h2 id="sec-1">1. I2C 物理层、电气特性与复合读时序精讲</h2>
+      <p>I2C（Inter-Integrated Circuit）是一种<strong>半双工、同步、多主多从</strong>的串行控制总线（标准模式 100 kHz、快速模式 400 kHz、高速模式 1 MHz/3.4 MHz），仅需两根双向信号线：<strong>SCL（串行时钟线）</strong>与 <strong>SDA（串行数据线）</strong>。</p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 880 185" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 11px;">
+          <rect x="8" y="8" width="864" height="168" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+          <text x="20" y="28" font-weight="bold" fill="#0f172a">I2C 复合读协议（Combined Read）逻辑分析仪时序示意（读 IMX415 0x311a = 0xe0）</text>
+
+          <!-- Packet blocks -->
+          <rect x="20" y="46" width="44" height="44" rx="4" fill="#fee2e2" stroke="#ef4444"/>
+          <text x="42" y="65" text-anchor="middle" font-weight="bold" fill="#991b1b">S</text>
+          <text x="42" y="81" text-anchor="middle" fill="#7f1d1d">START</text>
+
+          <rect x="68" y="46" width="106" height="44" rx="4" fill="#dbeafe" stroke="#3b82f6"/>
+          <text x="121" y="65" text-anchor="middle" font-weight="bold" fill="#1e3a8a">0x1a&lt;&lt;1 | W(0)</text>
+          <text x="121" y="81" text-anchor="middle" fill="#1d4ed8">首字节 0x34</text>
+
+          <rect x="178" y="46" width="38" height="44" rx="4" fill="#dcfce7" stroke="#22c55e"/>
+          <text x="197" y="72" text-anchor="middle" font-weight="bold" fill="#166534">ACK</text>
+
+          <rect x="220" y="46" width="110" height="44" rx="4" fill="#eff6ff" stroke="#60a5fa"/>
+          <text x="275" y="65" text-anchor="middle" font-weight="bold" fill="#1e3a8a">RegHi 0x31</text>
+          <text x="275" y="81" text-anchor="middle" fill="#475569">+ ACK + RegLo 0x1a</text>
+
+          <rect x="334" y="46" width="38" height="44" rx="4" fill="#dcfce7" stroke="#22c55e"/>
+          <text x="353" y="72" text-anchor="middle" font-weight="bold" fill="#166534">ACK</text>
+
+          <rect x="378" y="46" width="60" height="44" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+          <text x="408" y="65" text-anchor="middle" font-weight="bold" fill="#92400e">Sr</text>
+          <text x="408" y="81" text-anchor="middle" fill="#92400e">重发起始</text>
+
+          <rect x="442" y="46" width="106" height="44" rx="4" fill="#ede9fe" stroke="#7c3aed"/>
+          <text x="495" y="65" text-anchor="middle" font-weight="bold" fill="#5b21b6">0x1a&lt;&lt;1 | R(1)</text>
+          <text x="495" y="81" text-anchor="middle" fill="#6d28d9">首字节 0x35</text>
+
+          <rect x="552" y="46" width="38" height="44" rx="4" fill="#dcfce7" stroke="#22c55e"/>
+          <text x="571" y="72" text-anchor="middle" font-weight="bold" fill="#166534">ACK</text>
+
+          <rect x="594" y="46" width="114" height="44" rx="4" fill="#ecfdf5" stroke="#10b981" stroke-width="1.5"/>
+          <text x="651" y="65" text-anchor="middle" font-weight="bold" fill="#065f46">Slave 输出 0xe0</text>
+          <text x="651" y="81" text-anchor="middle" fill="#047857">芯片 ID 字节</text>
+
+          <rect x="712" y="46" width="56" height="44" rx="4" fill="#ffedd5" stroke="#f97316"/>
+          <text x="740" y="65" text-anchor="middle" font-weight="bold" fill="#9a3412">NACK</text>
+          <text x="740" y="81" text-anchor="middle" fill="#9a3412">主机结束</text>
+
+          <rect x="772" y="46" width="44" height="44" rx="4" fill="#fee2e2" stroke="#ef4444"/>
+          <text x="794" y="65" text-anchor="middle" font-weight="bold" fill="#991b1b">P</text>
+          <text x="794" y="81" text-anchor="middle" fill="#7f1d1d">STOP</text>
+
+          <!-- Annotations -->
+          <line x1="20" y1="108" x2="372" y2="108" stroke="#3b82f6" stroke-width="2"/>
+          <text x="196" y="124" text-anchor="middle" fill="#1d4ed8" font-weight="bold">msgs[0]：flags = 0 (写 16-bit 寄存器指针，不释放总线)</text>
+
+          <line x1="378" y1="108" x2="816" y2="108" stroke="#7c3aed" stroke-width="2"/>
+          <text x="597" y="124" text-anchor="middle" fill="#6d28d9" font-weight="bold">msgs[1]：flags = I2C_M_RD (Repeated-START 无缝切读)</text>
+
+          <text x="20" y="152" fill="#475569">关键电平判据：SCL=1 期间 SDA 下降沿为 START，上升沿为 STOP；数据传输阶段 SDA 仅允许在 SCL=0 期间变化，SCL=1 期间必须稳定供采样。</text>
+        </svg>
+      </div>
+
       <ul>
-        <li><strong>为什么必须用开漏输出（Open-Drain）+ 外部上拉电阻？</strong> 总线上挂着多个器件，如果采用推挽输出，一个拉高一个拉低会直接短路烧芯片。开漏电路中所有器件都只能“主动拉低”或“释放高阻态（由上拉电阻拉高）”，天然实现“线与”防短路与多主机仲裁。</li>
-        <li><strong>起始与停止信号</strong>：SCL 为高电平时，SDA 出现<strong>下降沿</strong>为 <code>START</code>，出现<strong>上升沿</strong>为 <code>STOP</code>；数据传输期间，SDA 只允许在 SCL 为低电平时变化，SCL 为高电平时保持稳定供采样。</li>
-        <li><strong>7-bit 地址与 R/W 位</strong>：Linux 设备树里写的是 7-bit 地址（如 <code>reg = &lt;0x1a&gt;</code>）。实际发送到总线上的第一个字节是 <code>(addr &lt;&lt; 1) | R/W</code>：写操作发送 <code>0x34</code>（<code>0x1a &lt;&lt; 1 | 0</code>），读操作发送 <code>0x35</code>（<code>0x1a &lt;&lt; 1 | 1</code>）。第 9 个时钟周期由接收方拉低 SDA 回复 <code>ACK</code>；若拉高则为 <code>NACK</code>（内核常报 <code>-ENXIO</code>）。</li>
-        <li><strong>复合读协议（Combined Read）</strong>：读芯片内部寄存器时，主机必须先发 <code>START + 0x34(写) + 寄存器地址</code>，不发 STOP 而直接发 <strong>Repeated-START + <code>0x35(读)</code></strong>，从机随即把寄存器值逐字节放到 SDA 上，最后主机发 <code>NACK + STOP</code> 结束。</li>
+        <li><strong>为什么必须用开漏输出（Open-Drain）+ 外部上拉电阻？</strong> 总线上挂着多个器件，若采用推挽输出，一个拉高一个拉低会直接形成 VDD 到 GND 的低阻短路烧毁 IO。开漏结构下，任何器件都只能“拉低（导通 NMOS）”或“释放高阻态（由外部上拉电阻拉高）”，天然形成<strong>线与（Wired-AND）</strong>逻辑：只要有一个器件拉低，总线即为低电平；全部释放时总线空闲为高电平；</li>
+        <li><strong>上拉电阻阻值与速率的工程权衡</strong>：上拉电阻 R<sub>p</sub> 过大会与 PCB 走线寄生电容 C<sub>b</sub> 形成过大的 RC 上升时间常数，导致 400 kHz 快速模式下上升沿变成“圆弧”甚至采样出错；阻值过小则灌电流过大增加功耗，甚至器件 NMOS 无法将低电平拉到 V<sub>IL</sub> 阈值以下（典型值：100 kHz 用 4.7 kΩ，400 kHz 用 1.5 kΩ ~ 2.2 kΩ）；</li>
+        <li><strong>多主机仲裁（Arbitration）与时钟延展（Clock Stretching）</strong>：两个主机同时发数据时，每个主机每发一位都会回读 SDA，若自己释放“1”却读到“0”（被另一主机拉低），说明本机仲裁失败，立刻静默退让，不会破坏获胜主机的数据帧；此外，当慢速从机来不及处理数据时，可主动把 SCL 线拉低，强迫主机暂停时钟等待（Clock Stretching），直到从机释放 SCL 才继续；</li>
+        <li><strong>7-bit 地址与 R/W 位</strong>：Linux 设备树统一填写 7-bit 从机地址（如 <code>reg = &lt;0x1a&gt;</code>）。实际线上首字节为 <code>(addr &lt;&lt; 1) | R/W</code>：写发 <code>0x34</code>，读发 <code>0x35</code>。第 9 个时钟周期由接收方拉低 SDA 回复 <code>ACK</code>；若无人拉低则为 <code>NACK</code>（内核常报 <code>-ENXIO</code>）。</li>
       </ul>
 
-      <h2 id="sec-2">2. Linux I2C 子系统四大核心对象</h2>
-      <p>为了做到“写一份 <code>imx415.c</code> 驱动，在 Rockchip、高通、NXP 任意芯片上都能直接跑”，Linux I2C 子系统划分了四个核心结构体：</p>
+      <h2 id="sec-2">2. Linux I2C 子系统四大核心对象与匹配机制</h2>
+      <p>为了做到“写一份 <code>imx415.c</code> 驱动，在 Rockchip、高通、NXP 任意芯片上都能直接跑”，Linux I2C 子系统划分了四个核心结构体，并注册了一条独立的物理总线 <code>struct bus_type i2c_bus_type</code>：</p>
       <table>
         <thead>
           <tr><th>结构体</th><th>所属层</th><th>职责与本板对应实体</th></tr>
@@ -90,28 +151,35 @@
           <tr>
             <td><code>struct i2c_adapter</code></td>
             <td>总线控制器层（SoC 侧）</td>
-            <td>代表一个物理 I2C 控制器（本板 <code>21120000.i2c → i2c-3</code>，<code>21130000.i2c → i2c-4</code>），自带总线互斥锁防止并发冲突。</td>
+            <td>代表一个物理 I2C 控制器（本板 <code>21120000.i2c → i2c-3</code>，<code>21130000.i2c → i2c-4</code>），内嵌 <code>rt_mutex</code> 总线锁与 <code>i2c_bus_recovery_info</code> 恢复钩子。</td>
           </tr>
           <tr>
             <td><code>struct i2c_algorithm</code></td>
             <td>控制器算法层（SoC 侧）</td>
-            <td>挂在 <code>adapter-&gt;algo</code> 下，提供核心回调 <code>master_xfer()</code>（本板为 <code>rk3x_i2c_xfer</code>），真正操作硬件 FIFO 和中断完成收发。</td>
+            <td>挂在 <code>adapter-&gt;algo</code> 下，提供核心回调 <code>master_xfer()</code>（本板为 <code>rk3x_i2c_xfer</code>）与原子轮询回调 <code>master_xfer_atomic()</code>（本板为 <code>rk3x_i2c_xfer_polling</code>，用于关中断/Panic/关机阶段写 PMIC）。</td>
           </tr>
           <tr>
             <td><code>struct i2c_client</code></td>
             <td>从设备层（板级描述）</td>
-            <td>代表挂在某条总线上的具体从机器件（由设备树子节点自动实例化，如 <code>3-001a</code> 与 <code>4-001a</code>），保存 <code>addr</code> 与指向父 <code>adapter</code> 的指针。</td>
+            <td>代表挂在某条总线上的具体从机器件（控制器驱动 <code>i2c_add_adapter()</code> 时自动调用 <code>of_i2c_register_devices()</code> 扫描 DTS 子节点实例化，如 <code>3-001a</code> 与 <code>4-001a</code>），保存 7-bit <code>addr</code> 与父 <code>adapter</code> 指针。</td>
           </tr>
           <tr>
             <td><code>struct i2c_driver</code></td>
             <td>芯片驱动层（外设侧）</td>
-            <td>芯片控制逻辑（如 <code>imx415.c</code>），提供 <code>probe/remove</code> 与 <code>of_match_table</code>，通过 <code>i2c_transfer()</code> 屏蔽底层控制器差异。</td>
+            <td>芯片控制逻辑（如 <code>imx415.c</code>、<code>es8390.c</code>），提供 <code>probe_new/remove</code> 与 <code>of_match_table</code>，通过 <code>i2c_transfer()</code> 完全屏蔽底层控制器寄存器差异。</td>
           </tr>
         </tbody>
       </table>
 
+      <div class="callout info">
+        <strong><code>i2c_bus_type</code> 完整设备-驱动匹配顺序（<code>drivers/i2c/i2c-core-base.c</code> L139）</strong>
+        <p style="margin:6px 0 0;">
+          当 <code>i2c_client</code> 与 <code>i2c_driver</code> 同时挂到 <code>i2c_bus_type</code> 上时，<code>i2c_device_match()</code> 按以下严格优先级依次匹配：① <code>of_driver_match_device()</code>（设备树 <code>compatible</code>，嵌入式 ARM64 首选）→ ② <code>acpi_driver_match_device()</code>（x86/服务器 ACPI）→ ③ <code>i2c_match_id(driver-&gt;id_table, client)</code>（传统非设备树 ID 表）。匹配成功后，内核回调 <code>i2c_device_probe()</code> → 先解析并绑定 pinctrl 与默认中断 → 再调用驱动的 <code>probe_new(client)</code>。
+        </p>
+      </div>
+
       <h2 id="sec-3">3. 标准 I2C 从设备驱动完整框架</h2>
-      <p>无论写摄像头 Sensor、Audio Codec（如本板 <code>es8390</code>）还是温湿度传感器，标准 I2C 从设备驱动都遵循同一骨架：</p>
+      <p>无论写摄像头 Sensor、Audio Codec（如本板 <code>es8390</code>）、陀螺仪 IMU 还是 PMIC 驱动，标准 I2C 从设备驱动都遵循同一套规范骨架：</p>
       <div class="code-header">
         <span>标准 Linux I2C 从设备驱动骨架（i2c_client_demo.c）</span>
         <button class="copy-btn">复制</button>
@@ -180,23 +248,94 @@ MODULE_LICENSE("GPL");</code></pre>
 
       <h3>骨架组件与调用路线拆解</h3>
       <ul>
-        <li><strong><code>struct i2c_msg msgs[2]</code></strong>：每条 <code>i2c_msg</code> 描述一段连续的 I2C 传输方向与缓冲区——<code>msgs[0]</code>（<code>flags=0</code> 写寄存器地址）和 <code>msgs[1]</code>（<code>flags=I2C_M_RD</code> 读数据）放在同一个数组里一次性交给 <code>i2c_transfer(..., msgs, 2)</code>，控制器就会在两段之间自动发送 <strong>Repeated-START</strong>（中间不断开总线、不释放总线锁），确保原子复合读；</li>
+        <li><strong><code>struct i2c_msg msgs[2]</code></strong>：每条 <code>i2c_msg</code> 描述一段连续的 I2C 传输方向与缓冲区——<code>msgs[0]</code>（<code>flags=0</code> 写寄存器地址）和 <code>msgs[1]</code>（<code>flags=I2C_M_RD</code> 读数据）放在同一个数组里一次性交给 <code>i2c_transfer(..., msgs, 2)</code>，控制器就会在两段之间自动发送 <strong>Repeated-START</strong>（中间不发 STOP、不释放总线锁），确保复合读原子完成；</li>
         <li><strong><code>client-&gt;adapter</code> 与 <code>i2c_set_clientdata()</code></strong>：每个挂在总线上的从设备由内核构造独立 <code>struct i2c_client</code>，其 <code>adapter</code> 指针直接连到所属 SoC 控制器（如 <code>i2c-3</code>），<code>i2c_set_clientdata(client, priv)</code> 将私有状态挂到设备对象上；</li>
         <li><strong>完整绑定路线</strong>：<code>module_i2c_driver()</code> → <code>i2c_register_driver()</code> → <code>i2c_device_match()</code> 比对 <code>demo_of_match</code> → 触发 <code>demo_i2c_probe(client)</code> → 经 <code>demo_read_u8() → i2c_transfer() → adap-&gt;algo-&gt;master_xfer()</code> 完成硬件读 ID。</li>
       </ul>
 
-      <p><strong>延伸对比</strong>：除了原始的 <code>i2c_transfer()</code>，内核还提供两类高层封装：<code>i2c_smbus_read_byte_data()</code>（适合 8-bit 寄存器的 SMBus 兼容芯片）和 <code>regmap_i2c</code>（提供统一的寄存器缓存、锁和 debugfs 导出，广泛用于 Audio Codec 与 PMIC 驱动）。IMX415 使用 16-bit 寄存器地址，因此直接用 <code>i2c_transfer()</code> 构造 2 字节地址消息最灵活。</p>
+      <p><strong>三层传输 API 选型与用户态通道</strong>：</p>
+      <ul>
+        <li><strong>原始接口 <code>i2c_transfer()</code></strong>：最灵活，支持任意 16-bit 寄存器地址与多段 Repeated-START（<code>imx415.c</code> 采用）；</li>
+        <li><strong>SMBus 封装 <code>i2c_smbus_read_byte_data()</code></strong>：适合标准 8-bit 寄存器的 SMBus 兼容芯片；</li>
+        <li><strong><code>regmap_i2c</code> 框架</strong>：在 <code>i2c_transfer()</code> 之上提供统一寄存器缓存（减少重复总线读写）、内建锁保护与 <code>/sys/kernel/debug/regmap/</code> 导出（广泛用于 Audio Codec 与 PMIC 驱动）；</li>
+        <li><strong>用户态 <code>/dev/i2c-X</code>（<code>drivers/i2c/i2c-dev.c</code>）</strong>：内核为每个 <code>i2c_adapter</code> 注册字符设备（主设备号 89），允许用户态程序通过 <code>ioctl(fd, I2C_RDWR, &amp;rdwr_data)</code> 或 <code>i2cdetect / i2cget / i2cset / i2ctransfer</code> 直接透传到内核 <code>i2c_transfer()</code>（注意：若目标地址已被内核驱动占用，需用 <code>I2C_SLAVE_FORCE</code> 或 <code>-f</code> 参数，且仅限只读诊断）。</li>
+      </ul>
 
-      <h2 id="sec-4">4. 深入内核：从 <code>i2c_transfer()</code> 到控制器中断唤醒</h2>
-      <p>一次 <code>i2c_transfer(adap, msgs, 2)</code> 调用内部到底发生了什么？</p>
+      <h2 id="sec-4">4. 深入内核：从 <code>i2c_transfer()</code> 到控制器状态机中断唤醒</h2>
+      <p>一次 <code>i2c_transfer(adap, msgs, 2)</code> 调用内部到底经过哪些锁、睡眠与中断路径？结合本板 <code>drivers/i2c/i2c-core-base.c</code>（L2345）与 <code>drivers/i2c/busses/i2c-rk3x.c</code>（L918, L1532, L1646）逐级追踪：</p>
       <ol>
-        <li><strong>总线加锁</strong>：<code>i2c_transfer()</code> 先调用 <code>i2c_lock_bus(adap, I2C_LOCK_SEGMENT)</code> 获取该 I2C 适配器的互斥锁，确保同一时刻同一条 I2C 总线上只有一个线程在发波形（所以 <code>i2c_transfer()</code> 只能在进程上下文调用）；</li>
-        <li><strong>进入 Rockchip 控制器驱动</strong>：回调 <code>adap-&gt;algo-&gt;master_xfer</code>，即 <code>drivers/i2c/busses/i2c-rk3x.c</code> 中的 <code>rk3x_i2c_xfer()</code>（L1646）→ <code>rk3x_i2c_xfer_common()</code>（L1532）；</li>
-        <li><strong>启动硬件并睡眠让出 CPU</strong>：驱动向控制器寄存器写入目标地址与控制字启动发送，紧接着在 <strong>L1585</strong> 调用 <code>wait_event_timeout(i2c-&gt;wait, !i2c-&gt;busy, msecs_to_jiffies(WAIT_TIMEOUT))</code> 进入睡眠，CPU 转去干别的事；</li>
-        <li><strong>硬件中断唤醒</strong>：当 I2C 控制器收完数据或检测到从机 NACK 时，向 GICv2 拉高中断线，CPU 执行 <code>rk3x_i2c_irq()</code>（L918），从控制器 FIFO 读出字节、记录状态、置 <code>i2c-&gt;busy = false</code>，并调用 <code>wake_up(&amp;i2c-&gt;wait)</code> 唤醒前面睡眠的线程，最终把数据返回给 <code>imx415</code> 驱动。</li>
+        <li><strong>总线互斥加锁（<code>i2c-core-base.c</code> L2345）</strong>：<code>i2c_transfer()</code> 先检查是否处于原子/关中断状态（若是且未走 <code>master_xfer_atomic</code> 会直接 <code>WARN_ON</code>），然后调用 <code>i2c_lock_bus(adap, I2C_LOCK_SEGMENT)</code> 获取基于 <code>rt_mutex</code> 的适配器总线锁，保证同一条 I2C 总线上同时只有一个事务占用物理 SCL/SDA；</li>
+        <li><strong>进入 Rockchip 控制器驱动（<code>i2c-rk3x.c</code> L1646 → L1532）</strong>：<code>__i2c_transfer()</code> 回调 <code>adap-&gt;algo-&gt;master_xfer</code> 即 <code>rk3x_i2c_xfer()</code> → <code>rk3x_i2c_xfer_common()</code>，同时支持超时重试循环（<code>adap-&gt;retries</code>）；</li>
+        <li><strong>配置硬件状态机并睡眠让出 CPU（L1585）</strong>：驱动写控制器寄存器装填首字节（7-bit 地址+方向）与 32 字节 TX FIFO，触发硬件发出 START 波形，随即调用 <code>wait_event_timeout(i2c-&gt;wait, !i2c-&gt;busy, msecs_to_jiffies(WAIT_TIMEOUT))</code> 挂起当前线程，CPU 转去调度其他任务；</li>
+        <li><strong>中断状态机推进与唤醒（<code>rk3x_i2c_irq()</code> L918）</strong>：每完成一段写（<code>rk3x_i2c_handle_write</code> L819）、读（<code>rk3x_i2c_handle_read</code> L860）、停止（<code>rk3x_i2c_handle_stop</code> L880）或检测到从机 NACK 错误时，控制器拉高 GICv2 中断线；ISR 从硬件 FIFO 取走字节或记录 <code>-ENXIO</code> 错误码，全部完成后置 <code>i2c-&gt;busy = false</code> 并调用 <code>wake_up(&amp;i2c-&gt;wait)</code> 唤醒睡眠线程。</li>
       </ol>
 
-      <h2 id="sec-5">5. 回归项目：逐行剖析 <code>imx415_read_reg()</code></h2>
+      <h2 id="sec-5">5. 工业级高频故障：I2C 总线死锁（SDA 被拉死）与 9-SCL 脉冲恢复源码</h2>
+      <p>
+        在安防相机、运动相机或工业现场中，最棘手的 I2C 故障之一就是 <strong>“总线死锁（Bus Lockup）”</strong>：系统遭遇 ESD 静电干扰或主控意外看门狗复位时，恰好打断了一次从机读操作——此时主机已复位并释放总线，但从机（如 Sensor 或 EEPROM）仍然停留在发送字节的第 3 个 bit（恰好是 <code>0</code>），死死把 <strong>SDA 拉低</strong>等待主机给出后续 SCL 时钟！此后无论主控怎么重启 I2C 控制器，只要检测到 SDA 为低就认为总线忙（<code>-ETIMEDOUT</code> / <code>-EAGAIN</code>），整条总线彻底瘫痪。
+      </p>
+      <p>
+        <strong>经典硬件级解法</strong>：通过 pinctrl 将 SCL/SDA 临时切为普通 GPIO 模式，由主控强行输出最多 <strong>9 个 SCL 时钟脉冲</strong>（足够把从机内部移位寄存器里残留的最多 8-bit 数据 + 1-bit ACK 全部“挤”出来），并在从机释放 SDA 变高后紧跟一个 <strong>STOP 信号</strong>，再把引脚切回 I2C 复用模式。Linux 内核已经在 <code>drivers/i2c/i2c-core-base.c</code>（L223–292）将其标准化为 <code>i2c_generic_scl_recovery()</code>：
+      </p>
+
+      <div class="code-header">
+        <span>SDK 源码实证：kernel-6.1/drivers/i2c/i2c-core-base.c（L223–291：标准 9-SCL 总线恢复算法）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* RECOVERY_CLK_CNT = 9，RECOVERY_NDELAY = 5000 ns (对应 ~100 kHz 恢复时钟) */
+int i2c_generic_scl_recovery(struct i2c_adapter *adap)
+{
+	struct i2c_bus_recovery_info *bri = adap-&gt;bus_recovery_info;
+	int i = 0, scl = 1, ret = 0;
+
+	if (bri-&gt;prepare_recovery)
+		bri-&gt;prepare_recovery(adap);
+	if (bri-&gt;pinctrl)
+		pinctrl_select_state(bri-&gt;pinctrl, bri-&gt;pins_gpio);   /* ① 切引脚为 GPIO 模拟态 */
+
+	bri-&gt;set_scl(adap, scl);
+	ndelay(RECOVERY_NDELAY);
+	if (bri-&gt;set_sda)
+		bri-&gt;set_sda(adap, scl);
+	ndelay(RECOVERY_NDELAY / 2);
+
+	/* ② 循环输出最多 9 个完整 SCL 下降-上升沿，迫使从机移完残留位并释放 SDA */
+	while (i++ &lt; RECOVERY_CLK_CNT * 2) {
+		if (scl &amp;&amp; !bri-&gt;get_scl(adap)) {
+			dev_err(&amp;adap-&gt;dev, "SCL is stuck low, exit recovery\n");
+			ret = -EBUSY;                                 /* 若 SCL 本身被拉死，软件无法恢复 */
+			break;
+		}
+		scl = !scl;
+		bri-&gt;set_scl(adap, scl);
+		ndelay(scl ? RECOVERY_NDELAY : RECOVERY_NDELAY / 2);
+		if (bri-&gt;set_sda)
+			bri-&gt;set_sda(adap, scl);                      /* 在 SCL 变高后拉高 SDA，顺带构造 STOP */
+		ndelay(RECOVERY_NDELAY / 2);
+
+		if (scl) {
+			ret = i2c_generic_bus_free(adap);             /* 检测 SDA 是否已恢复为高电平 */
+			if (ret == 0)
+				break;                                /* SDA 一旦释放立刻提前退出 */
+		}
+	}
+
+	if (bri-&gt;unprepare_recovery)
+		bri-&gt;unprepare_recovery(adap);
+	if (bri-&gt;pinctrl)
+		pinctrl_select_state(bri-&gt;pinctrl, bri-&gt;pins_default);/* ③ 切回硬件 I2C 复用态 */
+	return ret;
+}</code></pre>
+      <div class="callout info">
+        <strong>恢复代码深度拆解与边界判据</strong>
+        <ul>
+          <li><strong>三大前提条件</strong>：在 DTS 的 I2C 控制器节点中需定义 <code>pinctrl-names = "default", "gpio";</code> 与 <code>scl-gpios</code> / <code>sda-gpios</code>，这样内核在 <code>i2c_init_recovery()</code> 会自动挂载 <code>i2c_generic_scl_recovery</code>；</li>
+          <li><strong>为何是“9 个”时钟？</strong> 最坏情况下从机刚刚开始发送一个字节的第 1 bit（剩余 8 bit）加 1 个 ACK 位，共需 9 个时钟沿才能把从机状态机完整推回空闲态；</li>
+          <li><strong>无法软件恢复的硬故障（<code>SCL is stuck low</code>）</strong>：代码 L250 明确检查了如果 SCL 本身被拉低（如从机芯片死机卡在 Clock Stretching 或硬件对地短路），输出 9 个脉冲毫无作用，必须直接上报 <code>-EBUSY</code>，由驱动层或看门狗拉低从机 <code>reset-gpios</code> 或断电重上电恢复。</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-6">6. 回归项目：逐行剖析 <code>imx415_read_reg()</code>、板端中断与四层排错矩阵</h2>
       <div class="code-header">
         <span>kernel-6.1/drivers/media/i2c/imx415.c（L1408–1439）</span>
         <button class="copy-btn">复制</button>
@@ -234,16 +373,18 @@ MODULE_LICENSE("GPL");</code></pre>
 1438: 	return 0;
 1439: }</code></pre>
       <p>
-        注意 <strong>L1431</strong> 的精妙写法：<code>data_be</code> 初始化为全 0，当 <code>len=1</code> 读芯片 ID（<code>0xe0</code>）时，字节被写入 <code>data_be_p[3]</code>，4 字节缓冲内容为 <code>00 00 00 e0</code>，最后一句 <code>be32_to_cpu(data_be)</code> 就能统一兼容 1/2/3/4 字节读取。
+        <strong>关键技巧解析（L1431）</strong>：<code>data_be</code> 初始化为全 0，当 <code>len=1</code> 读芯片 ID（<code>0xe0</code>）时，字节被写入 <code>data_be_p[3]</code>，4 字节缓冲内容为 <code>00 00 00 e0</code>，最后一句 <code>be32_to_cpu(data_be)</code> 就能统一兼容 1/2/3/4 字节读取，避免手写多个分支。失败路径上，<code>i2c_transfer()</code> 成功返回实际完成的 <code>i2c_msg</code> 条数（必须等于 2），返回负值或小于 2 均统一折返错误码。
       </p>
 
-      <h2 id="sec-6">6. 本板中断实证与 I2C 四层排错矩阵</h2>
       <div class="code-header">
         <span>板端实测：grep -i -E 'i2c|rkisp|cif' /proc/interrupts</span>
         <button class="copy-btn">复制</button>
       </div>
       <pre><code> 98:   12    0    0  384   GICv2  83 Level  21120000.i2c   /* i2c3 (CAM0: 3-001a) */
  99:  378    0    0    0   GICv2  84 Level  21130000.i2c   /* i2c4 (CAM1: 4-001a) */</code></pre>
+      <p>
+        <strong>实证解读</strong>：双路 IMX415 分别挂在完全独立的物理控制器 <code>i2c3</code>（IRQ 98，硬件中断号 GIC SPI 83）与 <code>i2c4</code>（IRQ 99，GIC SPI 84）上，因此两颗相同 7-bit 地址（均是 <code>0x1a</code>）的传感器不会地址冲突，3A 算法并发下发双路曝光/增益寄存器时也不会相互阻塞同一把总线锁。
+      </p>
 
       <table>
         <thead>
@@ -251,49 +392,49 @@ MODULE_LICENSE("GPL");</code></pre>
         </thead>
         <tbody>
           <tr><td>1. Adapter 未就绪</td><td><code>/sys/bus/i2c/devices/i2c-3</code> 不存在</td><td>检查 DTS <code>&amp;i2c3 { status = "okay"; }</code> 与控制器时钟/pinctrl。</td></tr>
-          <tr><td>2. 传输超时</td><td><code>-ETIMEDOUT (-110)</code></td><td>SCL/SDA 被外设拉死、缺少上拉电阻、或 I2C 引脚复用错误。</td></tr>
-          <tr><td>3. 从机无应答</td><td><code>-ENXIO (-6, NACK)</code></td><td>核对 7-bit 地址、排线接触、供电/37.125 MHz 时钟/复位释放时序。</td></tr>
-          <tr><td>4. 读值异常</td><td>返回 0 但读出 <code>0x00</code> 或错误 ID</td><td>核对寄存器位宽（8-bit vs 16-bit）、端序及实际插接模组型号。</td></tr>
+          <tr><td>2. 传输超时 / 总线锁死</td><td><code>-ETIMEDOUT (-110)</code> 或 <code>timeout, ipd: ...</code></td><td>万用表量 SCL/SDA 静态电平：若 SDA 被拉低触发 9-SCL 恢复或查从机异常；若均低查缺失上拉电阻或引脚复用错误。</td></tr>
+          <tr><td>3. 从机无应答（NACK）</td><td><code>-ENXIO (-6)</code> / <code>-EAGAIN</code></td><td>核对 7-bit 地址、排线接触、三路供电电压、37.125 MHz MCLK 起振及复位释放延时；逻辑分析仪抓首字节第 9 周期 ACK。</td></tr>
+          <tr><td>4. 读值异常</td><td>返回 0 但读出 <code>0x00</code> / <code>0xff</code> 或错误 ID</td><td>核对寄存器位宽（8-bit vs 16-bit）、端序（大端/小端）、总线速率是否过高导致 RC 上升沿畸变。</td></tr>
         </tbody>
       </table>
 
       <h2 id="sec-7">7. 本节复盘</h2>
       <details class="qa">
-        <summary>Q1：为什么 I2C 总线要求 SCL 和 SDA 都是开漏输出并外接上拉电阻？</summary>
+        <summary>Q1：为什么 I2C 总线要求 SCL 和 SDA 都是开漏输出并外接上拉电阻？上拉电阻阻值怎么权衡？</summary>
         <div class="qa-body">
-          避免总线上多个器件同时输出高、低电平时发生电源到地的直接短路，同时利用“谁拉低总线就为低”的线与特性实现多主机总线仲裁以及从机 Clock Stretching（时钟延展）。
+          避免总线上多个器件同时输出高、低电平时发生电源到地的直接短路，同时利用“谁拉低总线就为低”的线与特性实现多主机总线仲裁以及从机 Clock Stretching（时钟延展）。阻值过大则 RC 上升时间变慢、高速波形畸变；阻值过小则灌电流大、低电平拉不下去（常用 1.5 kΩ ~ 4.7 kΩ）。
         </div>
       </details>
 
       <details class="qa">
-        <summary>Q2：设备树里 <code>imx415_0@1a</code> 的地址是 <code>0x1a</code>，如果用逻辑分析仪抓 I2C 写寄存器的波形，看到的第一个字节为什么是 <code>0x34</code> 而不是 <code>0x1a</code>？</summary>
+        <summary>Q2：如果 I2C 总线的 SDA 被从机拉低死锁无法恢复，根因是什么？内核里怎么自动解救？</summary>
         <div class="qa-body">
-          Linux 设备树统一填写 7-bit 从机地址 <code>0x1a</code>；I2C 协议在线路上发送的首字节是将 7-bit 地址左移 1 位并在最低位拼上读写方向位（0=写，1=读），因此写操作为 <code>0x1a &lt;&lt; 1 | 0 = 0x34</code>，读操作为 <code>0x35</code>。
+          常见根因是主控在读从机中途异常复位，从机停留在发送 <code>0</code> 位等待后续时钟。内核 <code>i2c_generic_scl_recovery()</code> 通过 pinctrl 把 SCL/SDA 切为 GPIO 态，连续输出最多 9 个 SCL 时钟脉冲把从机移位寄存器剩余数据与 ACK 挤完，检测到 SDA 释放变高后发出 STOP 信号，再切回硬件 I2C 模式；若 SCL 本身被拉死，则需硬件复位或断电重启从机。
         </div>
       </details>
 
       <details class="qa">
-        <summary>Q3：为什么严禁在硬中断处理函数（ISR）里直接调用 <code>i2c_transfer()</code>？</summary>
+        <summary>Q3：为什么严禁在硬中断处理函数（ISR）里直接调用 <code>i2c_transfer()</code>？系统 Panic 或关机时内核又怎么通过 I2C 写 PMIC 断电？</summary>
         <div class="qa-body">
-          <code>i2c_transfer()</code> 内部既会获取总线互斥锁，又会在控制器驱动 <code>rk3x_i2c_xfer_common()</code> 中调用 <code>wait_event_timeout()</code> 睡眠等待传输完成中断；硬中断上下文不可睡眠，调用会直接触发内核崩溃。
+          常规 <code>i2c_transfer()</code> 内部既要抢占 <code>rt_mutex</code> 总线锁，又会在 <code>rk3x_i2c_xfer_common()</code> 中调用 <code>wait_event_timeout()</code> 睡眠等待传输完成中断，硬中断上下文严禁睡眠。而在关机/Panic 这种全核关中断的特殊路径下，内核使用 <code>i2c_transfer_atomic()</code>，回调控制器驱动的 <code>.master_xfer_atomic</code>（本板为 <code>rk3x_i2c_xfer_polling()</code>），通过纯轮询状态寄存器完成传输。
         </div>
       </details>
 
       <details class="qa">
-        <summary>Q4：<code>i2c_transfer()</code> 成功读到 IMX415 芯片 ID <code>0xe0</code>，能证明摄像头一定能出图吗？</summary>
+        <summary>Q4：设备树里 <code>imx415_0@1a</code> 的地址是 <code>0x1a</code>，逻辑分析仪抓写寄存器波形时首字节为何是 <code>0x34</code>？读到 ID 能证明一定能出图吗？</summary>
         <div class="qa-body">
-          不能。I2C 只是低速控制通路，读到 ID 仅证明供电、参考时钟、复位与 I2C 通信正常；图像像素数据走的是高速差分 MIPI-CSI 通道，还需要验证 D-PHY、CSI-2 接收、CIF/ISP 媒体链路与 3A 参数配置。
+          Linux DTS 统一填 7-bit 地址 <code>0x1a</code>；线上首字节将 7-bit 地址左移 1 位并拼上 R/W 位（0=写，1=读），故写为 <code>0x34</code>、读为 <code>0x35</code>。读到 ID <code>0xe0</code> 仅证明控制通路（供电/时钟/复位/I2C）正常，图像像素数据走独立的高速差分 MIPI CSI-2 通道，仍需继续验证 D-PHY、CSI-2 接收、Media Controller 拓扑与 ISP/3A 链路。
         </div>
       </details>
 
       <div class="chapter-nav">
         <a href="02-03-pinctrl与GPIO时钟电源.html">← 上一节：2.3 pinctrl / GPIO / 时钟 / 电源</a>
-        <a href="02-05-中断锁与CMA及DMABUF.html">下一节：2.5 内核并发、中断与内存基础 →</a>
+        <a href="02-05-中断锁与CMA及DMABUF.html">下一节：2.5 中断上下文、底半部、并发锁与 DMA-BUF →</a>
       </div>
 
       <div class="footer">
         <span>RV1126B 双路 IMX415 嵌入式 Linux 驱动与多媒体开发指南</span>
-        <span>章节：2.4 · 深度重写版 · 更新日期：2026-12-11</span>
+        <span>章节：2.4 · 内核子系统深度扩写版 · 更新日期：2026-12-18</span>
       </div>
     </main>
   </div>

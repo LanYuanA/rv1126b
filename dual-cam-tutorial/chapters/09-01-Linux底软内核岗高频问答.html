@@ -76,6 +76,7 @@
           <span class="hero-tag">四大基石：调度 · 内存 · VFS · 并发</span>
         </div>
       </section>
+      <div class="source-jump-bar" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:11px 16px;margin:-6px 0 22px;border-radius:10px;border:1px solid #bfdbfe;background:#eff6ff;font-size:13px;"><div><strong>回到教材正文精读：</strong><span style="color:#334155;">先看完整系统源码讲解，再刷本节面试问答效果最佳</span></div><div style="display:flex;gap:8px;flex-wrap:wrap;"><a href="02-01-VFS与字符设备驱动.html" style="display:inline-flex;align-items:center;padding:5px 10px;border-radius:6px;background:#ffffff;border:1px solid #93c5fd;color:#1d4ed8;text-decoration:none;font-weight:600;">2.1 VFS 与字符设备 →</a><a href="02-05-中断锁与CMA及DMABUF.html" style="display:inline-flex;align-items:center;padding:5px 10px;border-radius:6px;background:#ffffff;border:1px solid #93c5fd;color:#1d4ed8;text-decoration:none;font-weight:600;">2.5 中断上下文与并发锁 →</a><a href="02-07-Linux进程调度内存管理与电源管理.html" style="display:inline-flex;align-items:center;padding:5px 12px;border-radius:6px;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;">2.7 调度 / 内存 / 电源全精讲 →</a></div></div>
 
       <div class="diagram-box">
         <svg viewBox="0 0 900 175" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: sans-serif; font-size: 11.5px;">
@@ -142,6 +143,23 @@
             <li><strong>进程</strong>：拥有独立的虚拟地址空间（<code>mm_struct</code>）、文件描述符表（<code>files_struct</code>）、信号处理表（<code>sighand_struct</code>）；切换进程需要切换页表基址（ARM64 <code>TTBR0_EL1</code>），导致 TLB 失效开销；</li>
             <li><strong>线程</strong>：同属一个线程组（共享 <code>tgid</code>，各自拥有唯一 <code>pid</code>），通过 <code>clone(CLONE_VM | CLONE_FILES | CLONE_FS | CLONE_SIGHAND | CLONE_THREAD)</code> 创建，共享 <code>mm_struct</code> 与打开的 fd，切换时无需刷页表。</li>
             <li><strong><code>fork()</code> vs <code>vfork()</code></strong>：二者底层均调用 <code>kernel_clone()</code>。现代 <code>fork()</code> 采用 <strong>写时复制（COW）</strong>，仅拷贝页表并将页面标为只读，直到父/子任一方写入才触发缺页分配新页；<code>vfork()</code> 连页表都不拷贝、挂起父进程直到子进程 <code>exec/exit</code>，现在多已被 <code>posix_spawn</code> 替代。</li>
+          </ul>
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q1-B：同一进程内的线程共享虚拟地址空间，为什么每个线程仍需独立栈与寄存器上下文？中断、异常与系统调用的触发源和现场保存有何本质区别？ <span class="tag-co blue">影石二面高频</span></summary>
+        <div class="qa-body">
+          <ul>
+            <li><strong>为什么线程必须有独立栈与寄存器</strong>：每个线程代表一条独立的并发执行流，函数调用链的局部自动变量、实参与返回地址都压在栈上，而当前执行位置由 PC/SP/通用寄存器决定。若共享栈，两线程并发调用函数会瞬间踩毁彼此栈帧；因此线程共享 <code>mm_struct</code>（代码/全局/堆/fd），但严格独享用户栈、内核栈与寄存器现场（详解见 <a href="02-07-Linux进程调度内存管理与电源管理.html#sec-1">2.7 节第 1 节</a>）。</li>
+            <li><strong><code>fork() + execve()</code> 地址空间处置</strong>：<code>fork()</code> 通过 COW 让父子页表只读共享物理页；紧接着子进程调用 <code>execve()</code> 时，内核直接创建全新 <code>mm_struct</code> 映射新 ELF 程序并释放旧页表引用计数，避免了对原地址空间的无用整块拷贝。</li>
+            <li><strong>中断 vs 异常 vs 系统调用三者对比（ARM64 视角）</strong>：
+              <ul>
+                <li><strong>中断（IRQ/FIQ）</strong>：来自 CPU 外部硬件的<strong>异步</strong>事件，与当前指令无关，切入独立 IRQ 栈并保存 <code>pt_regs</code>，返回到被中断指令继续执行；</li>
+                <li><strong>异常（Exception，如缺页 Data Abort / 除零 / 非法指令）</strong>：执行当前指令时触发的<strong>同步</strong>事件，保存 <code>ELR_EL1 / ESR_EL1 / FAR_EL1</code>，修复（如补齐页表）后重新执行触发异常的那条指令；</li>
+                <li><strong>系统调用（SVC 软中断）</strong>：用户态主动发起的<strong>同步</strong>受控陷入（<code>svc #0</code>，系统调用号放 <code>x8</code>），经向量表进 <code>el0_svc</code> 查 <code>sys_call_table</code>，返回到 <code>svc</code> 的下一条指令。</li>
+              </ul>
+            </li>
           </ul>
         </div>
       </details>

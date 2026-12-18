@@ -241,7 +241,62 @@ static void rkisp_buf_queue(struct vb2_buffer *vb)
         <ul>
           <li><strong>为什么 4.6 节实测 <code>640×360</code> 分配了 <code>353,280 B</code>？</strong> 答案直接写在 <code>rkisp_queue_setup()</code> L1295 的原厂注释里——Rockchip 硬件视频编码器按 16×16 宏块编码，驱动层在 <code>queue_setup</code> 时主动对 YUV 高度做 <code>ALIGN(height, 16)</code>，保证任意分配出来的帧缓冲都能直接作为 DMABUF 零拷贝喂给 VENC；</li>
           <li><strong>IOMMU（<code>is_dma_sg_ops</code>）与 CMA 的无缝切换</strong>：<code>rkisp_buf_queue()</code> 根据 <code>&amp;rkisp_mmu</code> 是否启用，自动选择 <code>sg_dma_address(sgt-&gt;sgl)</code>（IOVA 虚拟总线地址）或 <code>vb2_dma_contig_plane_dma_addr()</code>（CMA 物理地址），上层 V4L2 应用完全无感；</li>
-          <li><strong>完整帧中断回传链</strong>：<code>VIDIOC_STREAMON</code> → <code>rkisp_start_streaming()</code> 将链表头两块 <code>ispbuf-&gt;buff_addr[]</code> 写入 ISP DMA 影子寄存器并回调上游 <code>s_stream(1)</code> → 硬件写完一整帧触发 IRQ → ISR 填 <code>timestamp</code> 与 <code>sequence++</code> → 调 <code>vb2_buffer_done(vb, VB2_BUF_STATE_DONE)</code> 唤醒用户态 <code>poll()</code> → 应用 <code>VIDIOC_DQBUF</code> 零拷贝取出。</li>
+          <li><strong>V4L2 控制项框架（<code>v4l2_ctrl_handler</code>）与 3A 交互</strong>：除了视频帧数据流，用户态 <code>rkaiq_3A_server</code> 还通过 <code>VIDIOC_S_CTRL / VIDIOC_S_EXT_CTRLS</code> 下发曝光（<code>V4L2_CID_EXPOSURE</code>）、增益（<code>V4L2_CID_ANALOGUE_GAIN</code>）与 <code>VBLANK</code>；内核由 <code>v4l2_ctrl_handler</code> 统一完成范围校验、缓存与锁保护，最终触发 Sensor Subdev 的 <code>.s_ctrl()</code> 回调写 I2C 寄存器。</li>
+        </ul>
+      </div>
+
+      <h3>4.1 终极闭环源码：<code>VIDIOC_DQBUF</code> 阻塞睡眠与硬件 DMA 中断唤醒全链路</h3>
+      <p>当应用层调用 <code>ioctl(fd, VIDIOC_DQBUF, &amp;buf)</code> 时，内核 <code>drivers/media/common/videobuf2/videobuf2-core.c</code> 如何安全释放外层大锁、挂起睡眠并在硬件帧完成中断中零丢帧唤醒？直接看 Linux 6.1 真实源码（L1811 与 L1062）：</p>
+
+      <div class="code-header">
+        <span>SDK 源码实证：videobuf2-core.c（L1811 __vb2_wait_for_done_vb 与 L1062 vb2_buffer_done）</span>
+        <button class="copy-btn">复制</button>
+      </div>
+      <pre><code>/* 路径 A：进程上下文 — VIDIOC_DQBUF -&gt; vb2_core_dqbuf() -&gt; __vb2_wait_for_done_vb() (L1811-1884) */
+static int __vb2_wait_for_done_vb(struct vb2_queue *q, int nonblocking)
+{
+	for (;;) {
+		if (!q-&gt;streaming) return -EINVAL;
+		if (q-&gt;error)      return -EIO;
+		if (!list_empty(&amp;q-&gt;done_list))
+			break;                              /* 已有完成帧，立刻跳出取帧！ */
+		if (nonblocking)
+			return -EAGAIN;                     /* O_NONBLOCK 非阻塞模式直接返回 -EAGAIN */
+
+		q-&gt;waiting_in_dqbuf = 1;
+		call_void_qop(q, wait_prepare, q);          /* ① 关键：睡眠前释放驱动互斥锁 q-&gt;lock，避免堵死其他线程 QBUF/STREAMOFF！ */
+		ret = wait_event_interruptible(q-&gt;done_wq,
+			!list_empty(&amp;q-&gt;done_list) || !q-&gt;streaming || q-&gt;error);
+		call_void_qop(q, wait_finish, q);           /* ② 唤醒后重新加回驱动互斥锁 */
+		q-&gt;waiting_in_dqbuf = 0;
+		if (ret) return ret;                        /* 收到信号中断返回 -ERESTARTSYS */
+	}
+	return 0;
+}
+
+/* 路径 B：硬中断上下文 — ISP 帧完成 ISR -&gt; vb2_buffer_done() (L1062-1114) */
+void vb2_buffer_done(struct vb2_buffer *vb, enum vb2_buffer_state state)
+{
+	struct vb2_queue *q = vb-&gt;vb2_queue;
+	unsigned long flags;
+
+	if (state != VB2_BUF_STATE_QUEUED)
+		__vb2_buf_mem_finish(vb);                   /* ① 流式 DMA 同步 Cache (Invalidate)，确保 CPU 读到最新像素 */
+
+	spin_lock_irqsave(&amp;q-&gt;done_lock, flags);        /* ② 关本地中断加自旋锁，与进程上下文取帧互斥 */
+	list_add_tail(&amp;vb-&gt;done_entry, &amp;q-&gt;done_list);  /* ③ 挂入已完成链表，状态置 VB2_BUF_STATE_DONE */
+	vb-&gt;state = state;
+	atomic_dec(&amp;q-&gt;owned_by_drv_count);
+	spin_unlock_irqrestore(&amp;q-&gt;done_lock, flags);
+
+	wake_up(&amp;q-&gt;done_wq);                           /* ④ 唤醒在 done_wq 上睡眠的 DQBUF / poll 进程！ */
+}</code></pre>
+      <div class="callout info">
+        <strong>双锁协同设计精髓（驱动并发教科书级范例）</strong>
+        <ul>
+          <li><strong>为什么 <code>wait_prepare()</code> 必须在 <code>wait_event_interruptible()</code> 前释放 <code>q-&gt;lock</code>（mutex）？</strong> 如果带着 <code>mutex</code> 睡死在 <code>done_wq</code> 上，当另一个控制线程想调用 <code>VIDIOC_STREAMOFF</code> 停流或 <code>VIDIOC_QBUF</code> 归还缓冲时，就会卡死在抢 <code>mutex</code> 上形成永久互锁！先放 <code>mutex</code> 再睡眠、醒来重拿 <code>mutex</code> 彻底解开了这个死结；</li>
+          <li><strong>内外两把锁分工</strong>：外层 <code>q-&gt;lock</code>（<code>mutex</code>）用于串行化用户态并发的 <code>ioctl</code>（可睡眠）；内层 <code>q-&gt;done_lock</code>（<code>spinlock_t</code>，配 <code>spin_lock_irqsave</code>）只保护微秒级的 <code>done_list</code> 链表摘挂，供硬中断上下文的 <code>vb2_buffer_done()</code> 安全并发访问；</li>
+          <li><strong>自动 Cache 一致性保障</strong>：L1084 <code>__vb2_buf_mem_finish(vb)</code> 在把帧推给用户态前自动回调 <code>mem_ops-&gt;finish()</code> 失效 CPU Cache（若该缓冲开启了 Cache），无缝呼应 2.5 节流式 DMA 同步原理。</li>
         </ul>
       </div>
 
